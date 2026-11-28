@@ -1,11 +1,11 @@
-# Publicacao do OpenVNC.
+# OpenVNC publishing.
 #
-#   make all            gera todos os pacotes em dist/
-#   make release        make all + cria a release vVERSION no GitHub com dist/*
-#   make windows|linux|macos|android|ios   uma plataforma so
+#   make all            builds every package into dist/
+#   make release        make all + creates the vVERSION release on GitHub with dist/*
+#   make windows|linux|macos|android|ios   a single platform
 #
-# A versao vem do arquivo VERSION (ou: make all VERSION=0.5.0).
-# Requisitos por plataforma: ver packaging/README.md.
+# The version comes from the VERSION file (or: make all VERSION=0.5.0).
+# Per-platform requirements: see packaging/README.md.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -17,7 +17,7 @@ DIST    := dist
 .PHONY: all release windows linux macos android ios clean check-tag
 
 all: windows linux macos android ios
-	@echo "==> pacotes em $(DIST)/:"; ls -la $(DIST)
+	@echo "==> packages in $(DIST)/:"; ls -la $(DIST)
 
 windows:
 	bash packaging/windows/build.sh "$(VERSION)" "$(DIST)"
@@ -35,7 +35,7 @@ ios:
 	bash packaging/ios/build.sh "$(VERSION)" "$(DIST)"
 
 check-tag:
-	@git diff --quiet HEAD || { echo "ha mudancas nao commitadas: commite antes de publicar"; exit 1; }
+	@git diff --quiet HEAD || { echo "there are uncommitted changes: commit before publishing"; exit 1; }
 	git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null || git tag "v$(VERSION)"
 	git push origin HEAD "v$(VERSION)"
 

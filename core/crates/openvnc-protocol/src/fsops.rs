@@ -1,74 +1,74 @@
-//! Explorador de arquivos remoto e bloqueio de entrada (mensagens 0x005x e
+//! Remote file explorer and input lock (messages 0x005x and
 //! 0x006x).
 //!
-//! O explorador e um protocolo de pedido e resposta: o cliente manda
-//! [`super::Message::FsRequest`] com um id e uma [`FsOp`]; o servidor
-//! responde [`super::Message::FsResponse`] com o mesmo id e um [`FsReply`].
-//! Transferencias recursivas sao conduzidas pelo cliente (lista, cria
-//! pastas, le e escreve blocos), entao o servidor so precisa validar cada
-//! caminho isoladamente.
+//! The explorer is a request and response protocol: the client sends
+//! [`super::Message::FsRequest`] with an id and an [`FsOp`]; the server
+//! replies [`super::Message::FsResponse`] with the same id and an [`FsReply`].
+//! Recursive transfers are driven by the client (lists, creates
+//! folders, reads and writes chunks), so the server only needs to validate each
+//! path on its own.
 
 use super::{check_limit, Error, Result, MAX_FILE_CHUNK, R, W};
 
-/// Numero maximo de entradas numa listagem.
+/// Maximum number of entries in a listing.
 pub const MAX_FS_ENTRIES: usize = 10_000;
 
-/// Numero maximo de raizes (unidades) numa resposta.
+/// Maximum number of roots (drives) in a reply.
 pub const MAX_FS_ROOTS: usize = 64;
 
-/// Operacao pedida pelo cliente.
+/// Operation requested by the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsOp {
-    /// Lista as raizes navegaveis (unidades no Windows, `/` ou a raiz
-    /// configurada).
+    /// Lists the browsable roots (drives on Windows, `/` or the configured
+    /// root).
     Roots,
-    /// Lista um diretorio.
+    /// Lists a directory.
     List {
-        /// Caminho absoluto no servidor.
+        /// Absolute path on the server.
         path: String,
     },
-    /// Cria um diretorio (o pai precisa existir).
+    /// Creates a directory (the parent must exist).
     Mkdir {
-        /// Caminho do novo diretorio.
+        /// Path of the new directory.
         path: String,
     },
-    /// Renomeia ou move dentro da area permitida.
+    /// Renames or moves within the allowed area.
     Rename {
-        /// Origem.
+        /// Source.
         from: String,
-        /// Destino (nao pode existir).
+        /// Destination (must not exist).
         to: String,
     },
-    /// Apaga arquivo ou diretorio (recursivo).
+    /// Deletes a file or directory (recursive).
     Delete {
-        /// Caminho.
+        /// Path.
         path: String,
     },
-    /// Le um bloco de um arquivo.
+    /// Reads a chunk of a file.
     Read {
-        /// Caminho.
+        /// Path.
         path: String,
-        /// Posicao.
+        /// Offset.
         offset: u64,
-        /// Tamanho maximo (limitado a [`MAX_FILE_CHUNK`]).
+        /// Maximum size (capped at [`MAX_FILE_CHUNK`]).
         len: u32,
     },
-    /// Escreve um bloco. Com `offset == 0` o arquivo e criado (ou truncado
-    /// se `overwrite`); depois, os blocos devem vir em ordem.
+    /// Writes a chunk. With `offset == 0` the file is created (or truncated
+    /// if `overwrite`); after that, the chunks must come in order.
     Write {
-        /// Caminho.
+        /// Path.
         path: String,
-        /// Posicao.
+        /// Offset.
         offset: u64,
-        /// Pode substituir um arquivo existente.
+        /// May replace an existing file.
         overwrite: bool,
-        /// Dados.
+        /// Data.
         data: Vec<u8>,
     },
 }
 
 impl FsOp {
-    /// Nome curto (auditoria e logs).
+    /// Short name (audit and logs).
     pub fn name(&self) -> &'static str {
         match self {
             FsOp::Roots => "roots",
@@ -82,46 +82,46 @@ impl FsOp {
     }
 }
 
-/// Entrada de diretorio.
+/// Directory entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsEntry {
-    /// Nome (sem diretorio).
+    /// Name (without directory).
     pub name: String,
-    /// E diretorio.
+    /// Is a directory.
     pub is_dir: bool,
-    /// Tamanho em bytes (0 para diretorios).
+    /// Size in bytes (0 for directories).
     pub size: u64,
-    /// Modificacao em segundos Unix (0 = desconhecido).
+    /// Modification time in Unix seconds (0 = unknown).
     pub modified: u64,
 }
 
-/// Resposta do servidor.
+/// Server reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsReply {
-    /// Sucesso sem dados.
+    /// Success without data.
     Ok,
-    /// Falha (permissao, caminho fora da area, inexistente...).
+    /// Failure (permission, path outside the area, nonexistent...).
     Error {
-        /// Motivo legivel.
+        /// Readable reason.
         message: String,
     },
-    /// Raizes navegaveis.
+    /// Browsable roots.
     Roots {
-        /// Caminhos absolutos.
+        /// Absolute paths.
         roots: Vec<String>,
     },
-    /// Conteudo de um diretorio.
+    /// Contents of a directory.
     Entries {
-        /// Caminho canonico listado.
+        /// Canonical path listed.
         path: String,
-        /// Entradas.
+        /// Entries.
         entries: Vec<FsEntry>,
     },
-    /// Bloco lido.
+    /// Chunk read.
     Data {
-        /// Dados.
+        /// Data.
         data: Vec<u8>,
-        /// Fim do arquivo.
+        /// End of file.
         eof: bool,
     },
 }
@@ -190,7 +190,7 @@ pub(super) fn decode_op(r: &mut R<'_>) -> Result<FsOp> {
             overwrite: r.bool()?,
             data: r.bytes32(MAX_FILE_CHUNK)?,
         },
-        k => return Err(Error::Protocol(format!("operacao fs desconhecida: {k}"))),
+        k => return Err(Error::Protocol(format!("unknown fs operation: {k}"))),
     })
 }
 
@@ -257,7 +257,7 @@ pub(super) fn decode_reply(r: &mut R<'_>) -> Result<FsReply> {
                     || name.contains(['/', '\\'])
                     || name.chars().any(char::is_control)
                 {
-                    return Err(Error::Protocol("nome de entrada invalido".into()));
+                    return Err(Error::Protocol("invalid entry name".into()));
                 }
                 entries.push(FsEntry {
                     name,
@@ -275,6 +275,6 @@ pub(super) fn decode_reply(r: &mut R<'_>) -> Result<FsReply> {
                 eof,
             }
         }
-        k => return Err(Error::Protocol(format!("resposta fs desconhecida: {k}"))),
+        k => return Err(Error::Protocol(format!("unknown fs reply: {k}"))),
     })
 }

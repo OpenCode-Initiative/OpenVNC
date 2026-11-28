@@ -1,12 +1,12 @@
-//! Captura Windows por DXGI Desktop Duplication (um monitor por vez).
+//! Windows capture through DXGI Desktop Duplication (one monitor at a time).
 //!
-//! A GPU compoe o quadro; copiamos para uma textura de staging e lemos
-//! so quando o DWM apresentou algo novo. Sem mudanca na tela,
-//! `AcquireNextFrame` expira e o framebuffer fica como estava.
+//! The GPU composes the frame; we copy it to a staging texture and read it
+//! only when the DWM has presented something new. With no change on screen,
+//! `AcquireNextFrame` times out and the framebuffer stays as it was.
 //!
-//! Limites: um monitor por vez (os do adaptador padrao), sem rotacao.
-//! Em sessoes sem GPU (servico, alguns RDP) a criacao falha e o
-//! chamador cai para GDI.
+//! Limits: one monitor at a time (those of the default adapter), no rotation.
+//! In sessions without a GPU (service, some RDP) creation fails and the
+//! caller falls back to GDI.
 #![allow(unsafe_code)]
 
 use openvnc_core::{Error, Result};
@@ -30,7 +30,7 @@ fn err(what: &str, e: windows::core::Error) -> Error {
     Error::Unsupported(format!("DXGI {what}: {e}"))
 }
 
-/// Captura por Desktop Duplication.
+/// Capture through Desktop Duplication.
 pub struct DxgiCapture {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -46,12 +46,12 @@ pub struct DxgiCapture {
     row: Vec<[u8; 4]>,
 }
 
-// SAFETY: o device D3D11 e free-threaded; o contexto imediato e a
-// duplicacao so sao usados por quem tem `&mut self`, uma thread por vez.
+// SAFETY: the D3D11 device is free threaded; the immediate context and the
+// duplication are only used by whoever holds `&mut self`, one thread at a time.
 unsafe impl Send for DxgiCapture {}
 
 fn open_output(adapter: &IDXGIAdapter, i: u8) -> Result<IDXGIOutput1> {
-    // SAFETY: chamadas COM em interface valida.
+    // SAFETY: COM calls on a valid interface.
     unsafe {
         adapter
             .EnumOutputs(u32::from(i))
@@ -62,15 +62,15 @@ fn open_output(adapter: &IDXGIAdapter, i: u8) -> Result<IDXGIOutput1> {
 }
 
 fn count_outputs(adapter: &IDXGIAdapter) -> u8 {
-    // SAFETY: EnumOutputs devolve erro quando acaba a lista.
+    // SAFETY: EnumOutputs returns an error when the list ends.
     (0u8..16)
         .take_while(|i| unsafe { adapter.EnumOutputs(u32::from(*i)) }.is_ok())
         .count() as u8
 }
 
-/// Publica a origem do monitor para o injetor de mouse.
+/// Publishes the monitor origin for the mouse injector.
 fn publish_view(o: &IDXGIOutput1) {
-    // SAFETY: GetDesc so escreve na struct devolvida.
+    // SAFETY: GetDesc only writes to the returned struct.
     if let Ok(d) = unsafe { o.GetDesc() } {
         let r = d.DesktopCoordinates;
         crate::windows::set_view(Some((r.left, r.top)));
@@ -78,24 +78,22 @@ fn publish_view(o: &IDXGIOutput1) {
 }
 
 fn output_size(o: &IDXGIOutput1) -> Result<(u16, u16)> {
-    // SAFETY: GetDesc so escreve na struct devolvida.
+    // SAFETY: GetDesc only writes to the returned struct.
     let d = unsafe { o.GetDesc() }.map_err(|e| err("GetDesc", e))?;
     let r = d.DesktopCoordinates;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     match (u16::try_from(w), u16::try_from(h)) {
         (Ok(w), Ok(h)) if w > 0 && h > 0 => Ok((w, h)),
-        _ => Err(Error::Unsupported(format!(
-            "DXGI: tamanho invalido {w}x{h}"
-        ))),
+        _ => Err(Error::Unsupported(format!("DXGI: invalid size {w}x{h}"))),
     }
 }
 
 impl DxgiCapture {
-    /// Abre a duplicacao do monitor primario.
+    /// Opens the duplication of the primary monitor.
     pub fn new() -> Result<Self> {
         let mut device = None;
         let mut ctx = None;
-        // SAFETY: ponteiros de saida validos; o resto sao valores simples.
+        // SAFETY: valid output pointers; the rest are plain values.
         unsafe {
             D3D11CreateDevice(
                 None,
@@ -111,17 +109,17 @@ impl DxgiCapture {
         }
         .map_err(|e| err("D3D11CreateDevice", e))?;
         let device: ID3D11Device =
-            device.ok_or_else(|| Error::Unsupported("DXGI: sem device".into()))?;
-        let ctx = ctx.ok_or_else(|| Error::Unsupported("DXGI: sem contexto".into()))?;
+            device.ok_or_else(|| Error::Unsupported("DXGI: no device".into()))?;
+        let ctx = ctx.ok_or_else(|| Error::Unsupported("DXGI: no context".into()))?;
         let dxgi: IDXGIDevice = device.cast().map_err(|e| err("IDXGIDevice", e))?;
-        // SAFETY: chamadas COM em interfaces validas.
-        // SAFETY: chamada COM em interface valida.
+        // SAFETY: COM calls on valid interfaces.
+        // SAFETY: COM call on a valid interface.
         let adapter = unsafe { dxgi.GetAdapter() }.map_err(|e| err("GetAdapter", e))?;
         let output = open_output(&adapter, 0)?;
         let count = count_outputs(&adapter).max(1);
         let (w, h) = output_size(&output)?;
         publish_view(&output);
-        // SAFETY: device e output validos.
+        // SAFETY: valid device and output.
         let dup =
             unsafe { output.DuplicateOutput(&device) }.map_err(|e| err("DuplicateOutput", e))?;
         Ok(DxgiCapture {
@@ -141,7 +139,7 @@ impl DxgiCapture {
     }
 
     fn reopen(&mut self) -> Result<()> {
-        // SAFETY: device e output validos.
+        // SAFETY: valid device and output.
         self.dup = unsafe { self.output.DuplicateOutput(&self.device) }
             .map_err(|e| err("DuplicateOutput", e))?;
         self.have_frame = false;
@@ -153,7 +151,7 @@ impl DxgiCapture {
             return Ok(s.clone());
         }
         let mut d = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: GetDesc so escreve em `d`.
+        // SAFETY: GetDesc only writes to `d`.
         unsafe { src.GetDesc(&mut d) };
         d.Usage = D3D11_USAGE_STAGING;
         d.BindFlags = 0;
@@ -162,10 +160,10 @@ impl DxgiCapture {
         d.MipLevels = 1;
         d.ArraySize = 1;
         let mut t = None;
-        // SAFETY: descricao valida, ponteiro de saida valido.
+        // SAFETY: valid description, valid output pointer.
         unsafe { self.device.CreateTexture2D(&d, None, Some(&mut t)) }
             .map_err(|e| err("CreateTexture2D", e))?;
-        let t = t.ok_or_else(|| Error::Unsupported("DXGI: sem textura".into()))?;
+        let t = t.ok_or_else(|| Error::Unsupported("DXGI: no texture".into()))?;
         self.staging = Some(t.clone());
         Ok(t)
     }
@@ -186,7 +184,7 @@ impl ScreenCapture for DxgiCapture {
             return Ok(());
         }
         let output = open_output(&self.adapter, index)?;
-        // SAFETY: device e output validos.
+        // SAFETY: valid device and output.
         let dup = unsafe { output.DuplicateOutput(&self.device) }
             .map_err(|e| err("DuplicateOutput", e))?;
         (self.w, self.h) = output_size(&output)?;
@@ -214,33 +212,33 @@ impl ScreenCapture for DxgiCapture {
         }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
-        // ate 100 ms; o laco do servidor ja controla o ritmo
+        // up to 100 ms; the server loop already controls the pace
         let timeout = if self.have_frame { 100 } else { 500 };
-        // SAFETY: ponteiros de saida validos.
+        // SAFETY: valid output pointers.
         match unsafe { self.dup.AcquireNextFrame(timeout, &mut info, &mut res) } {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(true),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                // troca de modo, UAC, tela de bloqueio
+                // mode change, UAC, lock screen
                 self.reopen()?;
                 return Ok(true);
             }
             Err(e) => return Err(err("AcquireNextFrame", e)),
         }
         let out = (|| -> Result<()> {
-            // so o cursor mexeu: imagem igual
+            // only the cursor moved: same image
             if info.LastPresentTime == 0 && self.have_frame {
                 return Ok(());
             }
             let tex: ID3D11Texture2D = res
                 .as_ref()
-                .ok_or_else(|| Error::Unsupported("DXGI: quadro vazio".into()))?
+                .ok_or_else(|| Error::Unsupported("DXGI: empty frame".into()))?
                 .cast()
                 .map_err(|e| err("textura", e))?;
             let st = self.staging_for(&tex)?;
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            // SAFETY: texturas do mesmo tamanho/formato; o Map e desfeito
-            // abaixo; leitura restrita a `RowPitch * h` bytes mapeados.
+            // SAFETY: textures of the same size/format; the Map is undone
+            // below; reads limited to the `RowPitch * h` mapped bytes.
             unsafe {
                 self.ctx.CopyResource(&st, &tex);
                 self.ctx
@@ -262,7 +260,7 @@ impl ScreenCapture for DxgiCapture {
             self.have_frame = true;
             Ok(())
         })();
-        // SAFETY: quadro adquirido acima.
+        // SAFETY: frame acquired above.
         let _ = unsafe { self.dup.ReleaseFrame() };
         out.map(|()| true)
     }
@@ -277,7 +275,7 @@ mod tests {
     use super::*;
     use openvnc_framebuffer::DEFAULT_MAX_BYTES;
 
-    /// Toca a tela real: so roda com `--ignored`. Nao inspeciona o conteudo.
+    /// Touches the real screen: only runs with `--ignored`. Does not inspect the content.
     #[test]
     #[ignore]
     fn captures_primary_output() {
@@ -288,7 +286,7 @@ mod tests {
         for _ in 0..10 {
             assert!(c.capture(&mut fb).unwrap());
         }
-        eprintln!("{w}x{h}, 10 capturas em {:?}", t.elapsed());
+        eprintln!("{w}x{h}, 10 captures in {:?}", t.elapsed());
         assert!(c.have_frame);
     }
 }

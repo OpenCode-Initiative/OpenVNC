@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-central"
-description = "Servidor central OpenVNC (on-premises): usuarios, grupos, maquinas, permissoes e tickets."
+description = "OpenVNC central server (on-premises): users, groups, machines, permissions and tickets."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-transport"
-description = "Transportes: TCP, TLS 1.3 e QUIC."
+description = "Transports: TCP, TLS 1.3 and QUIC."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

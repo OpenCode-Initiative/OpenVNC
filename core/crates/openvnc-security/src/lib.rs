@@ -1,10 +1,10 @@
-//! Autenticacao RFB.
+//! RFB authentication.
 //!
-//! **VNC Authentication (tipo 2) e insegura**: DES com chave de 56 bits
-//! derivada de no maximo 8 caracteres e trafego sem criptografia. Existe
-//! apenas por compatibilidade e a UI deve sinalizar isso ao usuario.
-//! Deve ficar **desligada por padrao** em toda configuracao que a ofereca;
-//! so ligue para clientes VNC legados em rede confiavel.
+//! **VNC Authentication (type 2) is insecure**: DES with a 56-bit key
+//! derived from at most 8 characters and unencrypted traffic. It exists
+//! only for compatibility and the UI must flag this to the user.
+//! It must be **off by default** in every configuration that offers it;
+//! only turn it on for legacy VNC clients on a trusted network.
 
 pub mod audit;
 pub mod central;
@@ -17,19 +17,19 @@ use des::cipher::{BlockEncrypt, KeyInit};
 use des::Des;
 use zeroize::{Zeroize, Zeroizing};
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Senha mantida em memoria e zerada ao ser descartada. Nunca e logada.
+/// Password kept in memory and zeroed when dropped. Never logged.
 #[derive(Clone, Default)]
 pub struct Password(Zeroizing<String>);
 
 impl Password {
-    /// Cria a partir de uma string.
+    /// Creates it from a string.
     pub fn new(s: impl Into<String>) -> Self {
         Password(Zeroizing::new(s.into()))
     }
-    /// Acesso ao conteudo.
+    /// Access to the contents.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -41,13 +41,13 @@ impl std::fmt::Debug for Password {
     }
 }
 
-/// Resposta ao desafio de 16 bytes da VNC Authentication.
+/// Response to the 16-byte VNC Authentication challenge.
 ///
-/// **Inseguro**: DES de 56 bits, so 8 caracteres de senha, sem cifra do
-/// trafego. Use apenas quando o legado for habilitado explicitamente.
+/// **Insecure**: 56-bit DES, only 8 password characters, no traffic
+/// encryption. Use only when legacy mode is explicitly enabled.
 ///
-/// A chave e a senha (truncada/preenchida com zeros ate 8 bytes) com os
-/// bits de cada byte invertidos, conforme implementacoes historicas.
+/// The key is the password (truncated/zero-padded to 8 bytes) with the
+/// bits of each byte reversed, as in historical implementations.
 pub fn vnc_auth_response(password: &Password, challenge: &[u8; 16]) -> [u8; 16] {
     let mut key = [0u8; 8];
     for (k, b) in key.iter_mut().zip(password.expose().bytes()) {
@@ -68,8 +68,8 @@ mod tests {
 
     #[test]
     fn des_known_vector() {
-        // Vetor classico FIPS: chave 0123456789ABCDEF, "Now is t" -> 3FA40E8A984D4815.
-        // A senha e escolhida para que reverse_bits produza essa chave.
+        // Classic FIPS vector: key 0123456789ABCDEF, "Now is t" -> 3FA40E8A984D4815.
+        // The password is chosen so that reverse_bits produces that key.
         let key = [0x01u8, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
         let bytes: Vec<u8> = key.iter().map(|b| b.reverse_bits()).collect();
         assert_eq!(bytes, [0x80, 0xC4, 0xA2, 0xE6, 0x91, 0xD5, 0xB3, 0xF7]);
@@ -85,7 +85,7 @@ mod tests {
         let a = vnc_auth_response(&Password::new("secret"), &ch);
         assert_eq!(a, vnc_auth_response(&Password::new("secret"), &ch));
         assert_ne!(a, vnc_auth_response(&Password::new("secreT"), &ch));
-        // apenas 8 primeiros caracteres contam
+        // only the first 8 characters count
         assert_eq!(
             vnc_auth_response(&Password::new("12345678"), &ch),
             vnc_auth_response(&Password::new("123456789"), &ch)

@@ -1,8 +1,8 @@
-//! Cliente do protocolo nativo OpenVNC (RFC 0001).
+//! OpenVNC native protocol client (RFC 0001).
 //!
-//! Tenta QUIC primeiro e, se falhar (UDP bloqueado, por exemplo), cai para
-//! TCP+TLS na mesma porta. A verificacao do certificado e a mesma nos dois
-//! transportes ([`ClientTls`]), entao o fallback nunca reduz a seguranca.
+//! Tries QUIC first and, if it fails (UDP blocked, for example), falls back
+//! to TCP+TLS on the same port. Certificate verification is the same on both
+//! transports ([`ClientTls`]), so the fallback never reduces security.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -22,36 +22,36 @@ use openvnc_transport::{connect_tcp, quic};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-/// Transporte desejado.
+/// Desired transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NativeTransport {
-    /// QUIC, com fallback para TCP+TLS.
+    /// QUIC, with fallback to TCP+TLS.
     #[default]
     Auto,
-    /// Somente QUIC.
+    /// QUIC only.
     Quic,
-    /// Somente TCP+TLS.
+    /// TCP+TLS only.
     Tcp,
 }
 
-/// Credenciais.
+/// Credentials.
 #[derive(Clone, Default)]
 pub enum NativeAuth {
-    /// Sem autenticacao (o servidor precisa permitir).
+    /// No authentication (the server must allow it).
     #[default]
     None,
-    /// Senha.
+    /// Password.
     Password(String),
-    /// Conta da empresa (o servidor confere com `auth_command`: LDAP, SSO...).
+    /// Company account (the server checks it with `auth_command`: LDAP, SSO...).
     User {
-        /// Usuario.
+        /// User.
         user: String,
-        /// Senha.
+        /// Password.
         password: String,
     },
-    /// SSO: ID token obtido com [`NativeClient::oidc_login`].
+    /// SSO: ID token obtained with [`NativeClient::oidc_login`].
     OidcToken(String),
-    /// Dispositivo pareado: id e token.
+    /// Paired device: id and token.
     Device {
         /// Id (`dev-...`).
         id: String,
@@ -62,7 +62,7 @@ pub enum NativeAuth {
 
 impl std::fmt::Debug for NativeAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // nunca mostra segredos
+        // never shows secrets
         match self {
             NativeAuth::None => f.write_str("None"),
             NativeAuth::Password(_) => f.write_str("Password(***)"),
@@ -73,22 +73,22 @@ impl std::fmt::Debug for NativeAuth {
     }
 }
 
-/// Opcoes de conexao nativa.
+/// Native connection options.
 #[derive(Debug, Clone)]
 pub struct NativeOptions {
-    /// `host:porta`.
+    /// `host:port`.
     pub address: String,
-    /// Politica de confianca TLS.
+    /// TLS trust policy.
     pub tls: ClientTls,
-    /// Transporte.
+    /// Transport.
     pub transport: NativeTransport,
-    /// Credenciais.
+    /// Credentials.
     pub auth: NativeAuth,
-    /// Timeout de cada tentativa de conexao.
+    /// Timeout of each connection attempt.
     pub timeout: Duration,
 }
 
-/// Canal de saida (no TCP todos vao pelo mesmo stream).
+/// Outgoing channel (on TCP they all go over the same stream).
 #[derive(Debug, Clone, Copy)]
 enum Chan {
     Control,
@@ -96,58 +96,58 @@ enum Chan {
     Graphics,
 }
 
-/// Envia entrada e clipboard para uma [`NativeClient`].
+/// Sends input and clipboard to a [`NativeClient`].
 #[derive(Clone)]
 pub struct NativeSender(mpsc::UnboundedSender<(Chan, Message)>);
 
 impl NativeSender {
-    /// Evento de entrada.
+    /// Input event.
     pub fn input(&self, ev: Input) -> Result<()> {
         self.0
             .send((Chan::Input, Message::InputEvent(ev)))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 
-    /// Clipboard local para o servidor.
+    /// Local clipboard to the server.
     pub fn clipboard(&self, text: String) -> Result<()> {
         self.0
             .send((Chan::Control, Message::Clipboard { text }))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 
-    /// Pedido ao explorador de arquivos; a resposta chega como
-    /// [`NativeEvent::FsResponse`] com o mesmo `id`.
+    /// Request to the file explorer; the response arrives as
+    /// [`NativeEvent::FsResponse`] with the same `id`.
     pub fn fs(&self, id: u32, op: openvnc_protocol::FsOp) -> Result<()> {
         self.0
             .send((Chan::Control, Message::FsRequest { id, op }))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 
-    /// Liga ou desliga o bloqueio de mouse e teclado do computador remoto.
-    /// Com o bloqueio ligado, mande [`Self::ping`] a cada poucos segundos:
-    /// o servidor solta o bloqueio apos 10 s sem trafego.
+    /// Turns the remote computer's mouse and keyboard lock on or off.
+    /// With the lock on, send [`Self::ping`] every few seconds:
+    /// the server releases the lock after 10 s without traffic.
     pub fn input_lock(&self, on: bool) -> Result<()> {
         self.0
             .send((Chan::Control, Message::InputLock { on }))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 
-    /// Pede para mostrar outro monitor do servidor (255 = o proximo).
+    /// Asks to show another server monitor (255 = the next one).
     pub fn select_screen(&self, index: u8) -> Result<()> {
         self.0
             .send((Chan::Control, Message::ScreenSelect { index }))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 
-    /// Sinal de vida (PING).
+    /// Keepalive (PING).
     pub fn ping(&self, nonce: u64) -> Result<()> {
         self.0
             .send((Chan::Control, Message::Ping { nonce }))
-            .map_err(|_| perr("conexao encerrada"))
+            .map_err(|_| perr("connection closed"))
     }
 }
 
-/// Sessao nativa estabelecida e autenticada.
+/// Established and authenticated native session.
 pub struct NativeClient {
     fb: Framebuffer,
     display_name: String,
@@ -161,16 +161,16 @@ pub struct NativeClient {
     files_only: bool,
 }
 
-/// Estado da transferencia de arquivos da sessao.
+/// File transfer state of the session.
 struct Transfers {
-    /// Pasta e limite de recebimento (`None`: recusa ofertas).
+    /// Receive folder and limit (`None`: rejects offers).
     inbound: Option<Inbound>,
-    /// Ofertas do servidor aguardando decisao: id -> (nome, tamanho).
+    /// Server offers awaiting a decision: id -> (name, size).
     offered: HashMap<u32, (String, u64)>,
-    /// Nossas ofertas aguardando FILE_ACCEPT.
+    /// Our offers awaiting FILE_ACCEPT.
     pending: HashMap<u32, PathBuf>,
     next: u32,
-    /// Eventos das tarefas de envio em segundo plano.
+    /// Events from the background send tasks.
     ev_tx: mpsc::UnboundedSender<NativeEvent>,
     ev_rx: mpsc::UnboundedReceiver<NativeEvent>,
 }
@@ -198,87 +198,87 @@ impl std::fmt::Debug for NativeClient {
     }
 }
 
-/// Atualizacao recebida.
+/// Update received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeEvent {
-    /// Retangulos aplicados ao framebuffer.
+    /// Rectangles applied to the framebuffer.
     Frame(Vec<Rect>),
-    /// Tela redimensionada (framebuffer recriado).
+    /// Screen resized (framebuffer recreated).
     Resized(u16, u16),
-    /// Clipboard do servidor.
+    /// Server clipboard.
     Clipboard(String),
-    /// O servidor oferece um arquivo: responda com
-    /// [`NativeClient::accept_file`] ou [`NativeClient::reject_file`].
+    /// The server offers a file: answer with
+    /// [`NativeClient::accept_file`] or [`NativeClient::reject_file`].
     FileOffer {
-        /// Identificador da oferta.
+        /// Offer identifier.
         id: u32,
-        /// Nome (ja saneado pelo protocolo).
+        /// Name (already sanitized by the protocol).
         name: String,
-        /// Tamanho anunciado em bytes.
+        /// Announced size in bytes.
         size: u64,
     },
-    /// Progresso de um recebimento.
+    /// Progress of a receive.
     FileProgress {
-        /// Identificador da oferta.
+        /// Offer identifier.
         id: u32,
-        /// Bytes recebidos ate agora.
+        /// Bytes received so far.
         done: u64,
-        /// Tamanho total.
+        /// Total size.
         total: u64,
     },
-    /// Arquivo recebido e conferido (SHA-256).
+    /// File received and verified (SHA-256).
     FileReceived {
-        /// Identificador da oferta.
+        /// Offer identifier.
         id: u32,
-        /// Caminho final.
+        /// Final path.
         path: PathBuf,
-        /// Tamanho em bytes.
+        /// Size in bytes.
         size: u64,
     },
-    /// Resposta do servidor a uma oferta nossa.
+    /// Server answer to one of our offers.
     FileAnswer {
-        /// Identificador da nossa oferta.
+        /// Identifier of our offer.
         id: u32,
-        /// Aceitou?
+        /// Accepted?
         accepted: bool,
     },
-    /// Envio concluido.
+    /// Send finished.
     FileSent {
-        /// Identificador da nossa oferta.
+        /// Identifier of our offer.
         id: u32,
-        /// Bytes enviados.
+        /// Bytes sent.
         bytes: u64,
     },
-    /// Falha em uma transferencia (em qualquer sentido).
+    /// Failure in a transfer (in either direction).
     FileFailed {
-        /// Identificador da oferta.
+        /// Offer identifier.
         id: u32,
-        /// Motivo.
+        /// Reason.
         reason: String,
     },
-    /// Resposta do explorador de arquivos (ver [`NativeSender::fs`]).
+    /// File explorer response (see [`NativeSender::fs`]).
     FsResponse {
-        /// Id do pedido.
+        /// Request id.
         id: u32,
-        /// Resultado.
+        /// Result.
         reply: openvnc_protocol::FsReply,
     },
-    /// Estado do bloqueio de mouse e teclado do computador remoto.
+    /// State of the remote computer's mouse and keyboard lock.
     InputLockState {
-        /// Bloqueado?
+        /// Locked?
         on: bool,
-        /// Motivo (vazio quando tudo certo).
+        /// Reason (empty when all is well).
         reason: String,
     },
-    /// Monitor mostrado e quantos o servidor tem.
+    /// Monitor shown and how many the server has.
     ScreenInfo {
-        /// Indice do monitor atual.
+        /// Index of the current monitor.
         index: u8,
-        /// Total de monitores.
+        /// Total monitors.
         count: u8,
     },
-    /// Aviso do servidor ao operador (ex.: Ctrl+Alt+Del recusado pelo
-    /// Windows). Texto vindo da rede: mostre sem interpretar.
+    /// Server notice to the operator (e.g. Ctrl+Alt+Del refused by
+    /// Windows). Text from the network: show it without interpreting.
     Notice(String),
 }
 
@@ -306,7 +306,7 @@ async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: mpsc::UnboundedReceiver
     let _ = tokio::io::AsyncWriteExt::shutdown(&mut w).await;
 }
 
-/// Roteia a saida para os escritores de cada canal.
+/// Routes output to the writers of each channel.
 fn router(
     mut rx: mpsc::UnboundedReceiver<(Chan, Message)>,
     ctrl: mpsc::UnboundedSender<Message>,
@@ -337,7 +337,7 @@ async fn link_quic(o: &NativeOptions) -> Result<Link> {
     let addr = tokio::net::lookup_host(&o.address)
         .await?
         .next()
-        .ok_or_else(|| perr(format!("endereco sem IP: {}", o.address)))?;
+        .ok_or_else(|| perr(format!("address without IP: {}", o.address)))?;
     let (ep, s) = tokio::time::timeout(
         o.timeout,
         quic::connect(addr, host_of(&o.address), &o.address, &o.tls),
@@ -376,14 +376,14 @@ async fn link_tcp(o: &NativeOptions) -> Result<Link> {
     Ok((in_rx, out, None))
 }
 
-/// Configuracao de SSO anunciada pelo servidor.
+/// SSO configuration announced by the server.
 #[derive(Debug, Clone)]
 pub struct OidcInfo {
-    /// Emissor.
+    /// Issuer.
     pub issuer: String,
     /// Client id.
     pub client_id: String,
-    /// Escopos.
+    /// Scopes.
     pub scope: String,
 }
 
@@ -394,7 +394,7 @@ async fn open_link(o: &NativeOptions) -> Result<(Link, &'static str)> {
         NativeTransport::Auto => match link_quic(o).await {
             Ok(l) => (l, "quic"),
             Err(e) => {
-                tracing::info!("QUIC indisponivel ({e}); tentando TCP+TLS");
+                tracing::info!("QUIC unavailable ({e}); trying TCP+TLS");
                 (link_tcp(o).await?, "tcp-tls")
             }
         },
@@ -402,12 +402,12 @@ async fn open_link(o: &NativeOptions) -> Result<(Link, &'static str)> {
 }
 
 impl NativeClient {
-    /// Pergunta ao servidor como fazer SSO (abre e fecha uma conexao).
+    /// Asks the server how to do SSO (opens and closes a connection).
     pub async fn oidc_info(o: &NativeOptions) -> Result<OidcInfo> {
         let ((mut inbox, out, _quic), _) = open_link(o).await?;
         let send = |m: Message| {
             out.send((Chan::Control, m))
-                .map_err(|_| perr("conexao encerrada"))
+                .map_err(|_| perr("connection closed"))
         };
         send(Message::ClientHello {
             min_version: PROTOCOL_VERSION,
@@ -443,12 +443,12 @@ impl NativeClient {
             code: close_code::NORMAL,
             reason: String::new(),
         });
-        info.ok_or_else(|| perr("o servidor nao oferece SSO"))
+        info.ok_or_else(|| perr("the server does not offer SSO"))
     }
 
-    /// SSO completo: descobre o provedor pelo servidor e faz o login por
-    /// codigo de dispositivo. `show` exibe o codigo ao usuario. Devolve
-    /// opcoes com [`NativeAuth::OidcToken`] prontas para [`Self::connect`].
+    /// Full SSO: discovers the provider through the server and logs in with
+    /// a device code. `show` displays the code to the user. Returns
+    /// options with [`NativeAuth::OidcToken`] ready for [`Self::connect`].
     pub async fn oidc_login(
         o: &NativeOptions,
         show: impl FnMut(&openvnc_security::oidc::DeviceCode) + Send + 'static,
@@ -475,13 +475,13 @@ impl NativeClient {
         Ok(o)
     }
 
-    /// Conecta, autentica e espera o DISPLAY_INFO.
+    /// Connects, authenticates and waits for DISPLAY_INFO.
     pub async fn connect(o: &NativeOptions) -> Result<Self> {
         let (link, transport) = open_link(o).await?;
         let (mut inbox, out, quic) = link;
         let send = |m: Message| {
             out.send((Chan::Control, m))
-                .map_err(|_| perr("conexao encerrada"))
+                .map_err(|_| perr("connection closed"))
         };
         send(Message::ClientHello {
             min_version: PROTOCOL_VERSION,
@@ -513,16 +513,16 @@ impl NativeClient {
         let recv = |m: Option<Message>| -> Result<Message> {
             match m {
                 Some(Message::Close { code, reason }) => {
-                    Err(perr(format!("servidor fechou ({code}): {reason}")))
+                    Err(perr(format!("server closed ({code}): {reason}")))
                 }
                 Some(m) => Ok(m),
-                None => Err(perr("conexao encerrada")),
+                None => Err(perr("connection closed")),
             }
         };
         let deadline = o.timeout;
         let Message::ServerHello { auth_methods, .. } = recv(next(&mut inbox, deadline).await?)?
         else {
-            return Err(perr("esperava SERVER_HELLO"));
+            return Err(perr("expected SERVER_HELLO"));
         };
         let (method, user, secret) = match &o.auth {
             NativeAuth::None => (auth_method::NONE, String::new(), Vec::new()),
@@ -541,7 +541,7 @@ impl NativeClient {
         };
         if !auth_methods.contains(&method) {
             return Err(perr(format!(
-                "servidor nao aceita este metodo de autenticacao (aceita {auth_methods:?})"
+                "server does not accept this authentication method (accepts {auth_methods:?})"
             )));
         }
         send(Message::AuthRequest {
@@ -552,9 +552,9 @@ impl NativeClient {
         match recv(next(&mut inbox, deadline).await?)? {
             Message::AuthResult { ok: true, .. } => {}
             Message::AuthResult { reason, .. } => {
-                return Err(perr(format!("autenticacao recusada: {reason}")))
+                return Err(perr(format!("authentication rejected: {reason}")))
             }
-            _ => return Err(perr("esperava AUTH_RESULT")),
+            _ => return Err(perr("expected AUTH_RESULT")),
         }
         let Message::DisplayInfo {
             width,
@@ -562,7 +562,7 @@ impl NativeClient {
             name,
         } = recv(next(&mut inbox, deadline).await?)?
         else {
-            return Err(perr("esperava DISPLAY_INFO"));
+            return Err(perr("expected DISPLAY_INFO"));
         };
         Ok(NativeClient {
             fb: Framebuffer::new(width, height, DEFAULT_MAX_BYTES)?,
@@ -578,31 +578,31 @@ impl NativeClient {
         })
     }
 
-    /// Framebuffer atual (RGBA8).
+    /// Current framebuffer (RGBA8).
     pub fn framebuffer(&self) -> &Framebuffer {
         &self.fb
     }
 
-    /// Nome do display.
+    /// Display name.
     pub fn display_name(&self) -> &str {
         &self.display_name
     }
 
-    /// Transporte em uso: `"quic"` ou `"tcp-tls"`.
+    /// Transport in use: `"quic"` or `"tcp-tls"`.
     pub fn transport(&self) -> &'static str {
         self.transport
     }
 
-    /// RTT estimado (so QUIC).
+    /// Estimated RTT (QUIC only).
     pub fn rtt(&self) -> Option<Duration> {
         self.quic.as_ref().map(|(_, c)| c.rtt())
     }
 
-    /// Espera a proxima atualizacao, aplica e confirma.
+    /// Waits for the next update, applies it and acknowledges it.
     pub async fn next_event(&mut self) -> Result<NativeEvent> {
         loop {
             let m = tokio::select! {
-                m = self.inbox.recv() => m.ok_or_else(|| perr("conexao encerrada"))?,
+                m = self.inbox.recv() => m.ok_or_else(|| perr("connection closed"))?,
                 Some(ev) = self.xfer.ev_rx.recv() => return Ok(ev),
             };
             match m {
@@ -682,7 +682,7 @@ impl NativeClient {
                 Message::Notice { text } => return Ok(NativeEvent::Notice(text)),
                 Message::Ping { nonce } => self.send(Chan::Control, Message::Pong { nonce })?,
                 Message::Close { code, reason } => {
-                    return Err(perr(format!("servidor fechou ({code}): {reason}")))
+                    return Err(perr(format!("server closed ({code}): {reason}")))
                 }
                 _ => {}
             }
@@ -697,7 +697,7 @@ impl NativeClient {
         {
             let (w, h) = (self.fb.width(), self.fb.height());
             if (r.x, r.y, r.width, r.height) != (0, 0, w, h) {
-                return Err(perr("quadro H.264 precisa cobrir a tela inteira"));
+                return Err(perr("H.264 frame must cover the whole screen"));
             }
             let dec = match &mut self.video {
                 Some(d) => d,
@@ -710,38 +710,38 @@ impl NativeClient {
             Ok(Rect::new(0, 0, w, h))
         }
         #[cfg(not(feature = "h264"))]
-        Err(perr("H.264 nao habilitado neste build"))
+        Err(perr("H.264 not enabled in this build"))
     }
 
     fn send(&self, c: Chan, m: Message) -> Result<()> {
-        self.out.send((c, m)).map_err(|_| perr("conexao encerrada"))
+        self.out.send((c, m)).map_err(|_| perr("connection closed"))
     }
 
-    /// Sessao usada so para arquivos: quadros sao descartados sem
-    /// FRAME_ACK, e o servidor para de enviar video apos a janela inicial.
+    /// Session used only for files: frames are discarded without
+    /// FRAME_ACK, and the server stops sending video after the initial window.
     pub fn set_files_only(&mut self, on: bool) {
         self.files_only = on;
     }
 
-    /// Habilita o recebimento de arquivos em `dir`, com limite por arquivo.
-    /// Sem isso, ofertas do servidor sao recusadas automaticamente.
+    /// Enables receiving files into `dir`, with a per-file limit.
+    /// Without it, server offers are rejected automatically.
     pub fn set_download_dir(&mut self, dir: PathBuf, max_bytes: u64) {
         self.xfer.inbound = Some(Inbound::new(dir, max_bytes));
     }
 
-    /// Aceita uma oferta recebida em [`NativeEvent::FileOffer`]. Retorna o
-    /// caminho temporario onde os blocos serao gravados.
+    /// Accepts an offer received in [`NativeEvent::FileOffer`]. Returns the
+    /// temporary path where the chunks will be written.
     pub fn accept_file(&mut self, id: u32) -> Result<PathBuf> {
         let (name, size) = self
             .xfer
             .offered
             .remove(&id)
-            .ok_or_else(|| perr("oferta desconhecida"))?;
+            .ok_or_else(|| perr("unknown offer"))?;
         let inb = self
             .xfer
             .inbound
             .as_mut()
-            .ok_or_else(|| perr("recebimento desabilitado"))?;
+            .ok_or_else(|| perr("receiving disabled"))?;
         match inb.offer(id, &name, size) {
             Ok(p) => {
                 self.send(Chan::Control, Message::FileAccept { id, accept: true })?;
@@ -754,26 +754,26 @@ impl NativeClient {
         }
     }
 
-    /// Recusa uma oferta recebida.
+    /// Rejects a received offer.
     pub fn reject_file(&mut self, id: u32) -> Result<()> {
         self.xfer.offered.remove(&id);
         self.send(Chan::Control, Message::FileAccept { id, accept: false })
     }
 
-    /// Oferece um arquivo ao servidor. A resposta chega como
-    /// [`NativeEvent::FileAnswer`] e, se aceito, o envio segue em segundo
-    /// plano ate [`NativeEvent::FileSent`] ou [`NativeEvent::FileFailed`].
+    /// Offers a file to the server. The answer arrives as
+    /// [`NativeEvent::FileAnswer`] and, if accepted, the send continues in the
+    /// background until [`NativeEvent::FileSent`] or [`NativeEvent::FileFailed`].
     pub fn offer_file(&mut self, path: PathBuf) -> Result<u32> {
         let meta = std::fs::metadata(&path)?;
         if !meta.is_file() {
-            return Err(perr("nao e um arquivo"));
+            return Err(perr("not a file"));
         }
         if self.xfer.pending.len() >= 16 {
-            return Err(perr("ofertas demais aguardando resposta"));
+            return Err(perr("too many offers awaiting an answer"));
         }
         let name = path
             .file_name()
-            .ok_or_else(|| perr("caminho sem nome"))?
+            .ok_or_else(|| perr("path without a name"))?
             .to_string_lossy()
             .into_owned();
         let name = openvnc_protocol::sanitize_file_name(&name).map_err(|e| perr(e.to_string()))?;
@@ -795,7 +795,7 @@ impl NativeClient {
         let out = self.out.clone();
         let ev = self.xfer.ev_tx.clone();
         let (tx, mut rx) = mpsc::channel::<Message>(4);
-        // ponte: canal limitado (contrapressao na leitura) -> canal de controle
+        // bridge: bounded channel (backpressure on read) -> control channel
         tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 if out.send((Chan::Control, m)).is_err() {
@@ -812,18 +812,18 @@ impl NativeClient {
         });
     }
 
-    /// Canal de envio independente do `&mut self` de [`Self::next_event`]
-    /// (para mandar entrada e clipboard enquanto espera quadros).
+    /// Send channel independent of the `&mut self` of [`Self::next_event`]
+    /// (to send input and clipboard while waiting for frames).
     pub fn sender(&self) -> NativeSender {
         NativeSender(self.out.clone())
     }
 
-    /// Envia um evento de entrada.
+    /// Sends an input event.
     pub fn send_input(&self, ev: Input) -> Result<()> {
         self.send(Chan::Input, Message::InputEvent(ev))
     }
 
-    /// Encerra a sessao.
+    /// Closes the session.
     pub async fn close(self) {
         let _ = self.send(
             Chan::Control,
@@ -834,9 +834,9 @@ impl NativeClient {
         );
         drop(self.out);
         if let Some((ep, conn)) = self.quic {
-            // da tempo do CLOSE sair antes de fechar a conexao
+            // give the CLOSE time to go out before closing the connection
             tokio::time::sleep(Duration::from_millis(50)).await;
-            conn.close(0u32.into(), b"fim");
+            conn.close(0u32.into(), b"bye");
             let _ = tokio::time::timeout(Duration::from_secs(1), ep.wait_idle()).await;
         }
     }
@@ -845,17 +845,17 @@ impl NativeClient {
 async fn next(inbox: &mut mpsc::Receiver<Message>, d: Duration) -> Result<Option<Message>> {
     tokio::time::timeout(d, inbox.recv())
         .await
-        .map_err(|_| perr("timeout no handshake"))
+        .map_err(|_| perr("handshake timeout"))
 }
 
-/// Decodifica e aplica um retangulo, validando limites.
+/// Decodes and applies a rectangle, validating bounds.
 fn apply(fb: &mut Framebuffer, r: &FrameRect) -> Result<Rect> {
     let (x1, y1) = (
         u32::from(r.x) + u32::from(r.width),
         u32::from(r.y) + u32::from(r.height),
     );
     if x1 > u32::from(fb.width()) || y1 > u32::from(fb.height()) {
-        return Err(perr("retangulo fora da tela"));
+        return Err(perr("rectangle outside the screen"));
     }
     let need = usize::from(r.width) * usize::from(r.height) * 4;
     let px = match r.encoding {
@@ -868,10 +868,10 @@ fn apply(fb: &mut Framebuffer, r: &FrameRect) -> Result<Rect> {
                 .map_err(|e| perr(format!("zlib: {e}")))?;
             v
         }
-        e => return Err(perr(format!("encoding {e} nao suportado"))),
+        e => return Err(perr(format!("encoding {e} not supported"))),
     };
     if px.len() != need {
-        return Err(perr("tamanho de pixels incorreto"));
+        return Err(perr("wrong pixel data size"));
     }
     put(fb, r, &px);
     Ok(Rect::new(r.x, r.y, r.width, r.height))
@@ -895,7 +895,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aplica_raw_e_zlib_e_recusa_fora_da_tela() {
+    fn applies_raw_and_zlib_and_rejects_off_screen() {
         use std::io::Write as _;
         let mut fb = Framebuffer::new(4, 4, DEFAULT_MAX_BYTES).unwrap();
         let px = vec![7u8; 2 * 2 * 4];
@@ -920,15 +920,15 @@ mod tests {
         };
         apply(&mut fb, &zr).unwrap();
         assert_eq!(fb.pixel(0, 0), Some([9, 9, 9, 9]));
-        let fora = FrameRect {
+        let outside = FrameRect {
             x: 3,
             ..raw.clone()
         };
-        assert!(apply(&mut fb, &fora).is_err());
-        let curto = FrameRect {
+        assert!(apply(&mut fb, &outside).is_err());
+        let short = FrameRect {
             data: vec![0; 3],
             ..raw
         };
-        assert!(apply(&mut fb, &curto).is_err());
+        assert!(apply(&mut fb, &short).is_err());
     }
 }

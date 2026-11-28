@@ -1,19 +1,19 @@
-//! Eventos de entrada do cliente.
+//! Client input events.
 
-/// Evento de teclado (keysym X11).
+/// Keyboard event (X11 keysym).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// Tecla pressionada (true) ou solta.
+    /// Key pressed (true) or released.
     pub down: bool,
-    /// Keysym X11.
+    /// X11 keysym.
     pub keysym: u32,
 }
 
-/// Evento de ponteiro.
+/// Pointer event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PointerEvent {
-    /// Mascara de botoes: bit0 esquerdo, bit1 meio, bit2 direito,
-    /// bit3/bit4 roda para cima/baixo.
+    /// Button mask: bit0 left, bit1 middle, bit2 right,
+    /// bit3/bit4 wheel up/down.
     pub buttons: u8,
     /// X.
     pub x: u16,
@@ -21,7 +21,7 @@ pub struct PointerEvent {
     pub y: u16,
 }
 
-/// Keysyms X11 usados pelo cliente.
+/// X11 keysyms used by the client.
 pub mod keysym {
     #![allow(missing_docs)]
     pub const BACKSPACE: u32 = 0xff08;
@@ -44,7 +44,7 @@ pub mod keysym {
     pub const ALT_L: u32 = 0xffe9;
     pub const SUPER_L: u32 = 0xffeb;
 
-    /// Keysym de um caractere Unicode (Latin-1 direto; demais 0x0100_0000 + U).
+    /// Keysym of a Unicode character (Latin-1 directly; others 0x0100_0000 + U).
     pub fn from_char(c: char) -> u32 {
         let u = c as u32;
         match u {

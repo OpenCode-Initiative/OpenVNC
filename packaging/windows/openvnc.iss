@@ -1,5 +1,5 @@
-; Instalador do OpenVNC para Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<pasta com os exes> /DAppVersion=0.8.1 openvnc.iss
+; OpenVNC installer for Windows (Inno Setup 6).
+;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.8.1 openvnc.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
@@ -26,7 +26,7 @@ CloseApplications=force
 UninstallDisplayIcon={app}\openvnc-desktop.exe
 
 [Languages]
-Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "{#BinDir}\openvnc-server.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -36,23 +36,23 @@ Source: "{#BinDir}\openvnc-config.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\OpenVNC Cliente"; Filename: "{app}\openvnc-desktop.exe"
-Name: "{group}\OpenVNC Configuracoes"; Filename: "{app}\openvnc-config.exe"
-Name: "{group}\Desinstalar OpenVNC"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\OpenVNC Cliente"; Filename: "{app}\openvnc-desktop.exe"; Tasks: desktopicon
+Name: "{group}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"
+Name: "{group}\OpenVNC Config"; Filename: "{app}\openvnc-config.exe"
+Name: "{group}\Uninstall OpenVNC"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "Criar atalho na area de trabalho"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup.ps1"" -Install -Dir ""{app}"""; StatusMsg: "Configurando o servidor..."; Flags: runhidden waituntilterminated
-Filename: "{app}\openvnc-config.exe"; Description: "Configurar o servidor agora (assistente)"; Flags: postinstall nowait skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup.ps1"" -Install -Dir ""{app}"""; StatusMsg: "Configuring the server..."; Flags: runhidden waituntilterminated
+Filename: "{app}\openvnc-config.exe"; Description: "Configure the server now (wizard)"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup.ps1"" -Uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "OpenVNCUninstall"
 
 [Code]
-// Para o servidor antes de copiar (o .exe em uso bloquearia a atualizacao)
+// Stops the server before copying (the .exe in use would block the update)
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   R: Integer;

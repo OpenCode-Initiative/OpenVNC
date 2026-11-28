@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-config"
-description = "Assistente e configuracoes do OpenVNC Server (Windows)."
+description = "Setup wizard and settings for OpenVNC Server (Windows)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

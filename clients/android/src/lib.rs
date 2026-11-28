@@ -1,23 +1,23 @@
-//! App Android: reaproveita a GUI do cliente desktop (`clients/desktop`)
-//! inteira e liga o mouse virtual e o teclado do sistema.
+//! Android app: reuses the whole desktop client GUI (`clients/desktop`)
+//! and wires up the virtual mouse and the system keyboard.
 
-// `unused_attributes`: o `#![windows_subsystem]` do main.rs do desktop so
-// vale na raiz do crate e aqui ele e um modulo
+// `unused_attributes`: the desktop main.rs `#![windows_subsystem]` only
+// applies at the crate root, and here it is a module
 #[allow(dead_code, unused_imports, unused_attributes)]
 #[path = "../../desktop/src/main.rs"]
 mod desktop;
-// os modulos do desktop usam `crate::explorer` e `crate::transfer`
+// the desktop modules use `crate::explorer` and `crate::transfer`
 #[allow(unused_imports)]
 use desktop::{explorer, transfer};
 
-/// Ponto de entrada chamado pelo `android-activity` (NativeActivity).
+/// Entry point called by `android-activity` (NativeActivity).
 #[cfg(target_os = "android")]
-// `no_mangle` conta como unsafe_code: o simbolo precisa ter exatamente este
-// nome para o android-activity achar, e nenhum outro simbolo o usa
+// `no_mangle` counts as unsafe_code: the symbol must have exactly this
+// name for android-activity to find it, and no other symbol uses it
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    // known_hosts e downloads vao para a pasta privada do app
+    // known_hosts and downloads go to the app's private folder
     if let Some(p) = app.internal_data_path() {
         std::env::set_var("HOME", &p);
         std::env::set_var("USERPROFILE", &p);
@@ -27,7 +27,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     let kb = app.clone();
     let opts = eframe::NativeOptions {
         android_app: Some(app),
-        // OpenGL ES funciona em qualquer GPU de celular (e no emulador)
+        // OpenGL ES works on any phone GPU (and in the emulator)
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -42,8 +42,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
                 kb.hide_soft_input(true);
             }
         }
-        // area livre das barras do sistema (pixels) -> faixas em pontos;
-        // le o tamanho atual da janela a cada quadro (muda ao girar)
+        // area free of the system bars (pixels) -> insets in points;
+        // reads the current window size every frame (it changes on rotation)
         let r = kb.content_rect();
         let (w, h) = kb
             .native_window()
@@ -51,7 +51,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             .unwrap_or((0, 0));
         let ppp = ctx.pixels_per_point().max(0.1);
         let px = |v: i32| v.max(0) as f32 / ppp;
-        // retangulo vazio ou de outra orientacao (ainda nao atualizado): sem faixas
+        // empty rectangle or one from another orientation (not updated yet): no insets
         if w <= 0 || h <= 0 || r.right <= r.left || r.bottom <= r.top || r.right > w || r.bottom > h
         {
             return [0.0; 4];

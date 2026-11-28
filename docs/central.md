@@ -1,353 +1,354 @@
-# Servidor central OpenVNC (on-premises)
+# OpenVNC central server (on-premises)
 
-`openvnc-central` e um servidor da propria empresa que concentra usuarios,
-grupos, maquinas e permissoes. Ele nao depende de internet nem de nuvem:
-roda numa maquina da rede interna, so fala HTTPS e tem a propria CA.
+`openvnc-central` is a server run by the company itself that holds users,
+groups, machines and permissions. It does not depend on the internet or the
+cloud: it runs on a machine in the internal network, speaks only HTTPS and
+has its own CA.
 
-Fluxo:
+Flow:
 
-1. O usuario entra no central (usuario e senha, ou codigo de dispositivo).
-2. O central lista as maquinas liberadas para ele, com as permissoes.
-3. Ao escolher uma maquina, o cliente pede um **ticket**: um JWT ES256 de
-   vida curta (padrao 120 s) com `iss`, `aud=openvnc`, `sub`,
+1. The user signs in to the central server (username and password, or device code).
+2. The central server lists the machines the user is allowed to access, with their permissions.
+3. When a machine is chosen, the client requests a **ticket**: a short-lived
+   ES256 JWT (default 120 s) with `iss`, `aud=openvnc`, `sub`,
    `preferred_username`, `groups`, `openvnc_machine`, `openvnc_perms`,
-   `exp` e `jti`.
-4. O cliente conecta no protocolo nativo e envia o ticket como token OIDC.
-5. O servidor da maquina confere a assinatura pelo `/jwks` do central,
-   confere que `openvnc_machine` e ele mesmo e aplica as permissoes.
+   `exp` and `jti`.
+4. The client connects over the native protocol and sends the ticket as an OIDC token.
+5. The machine's server verifies the signature using the central server's `/jwks`,
+   checks that `openvnc_machine` is itself and applies the permissions.
 
-## Instalacao
+## Installation
 
 ```toml
 # central.toml
 listen = "0.0.0.0:8443"
-issuer = "https://central.empresa.local:8443"   # URL que clientes e servidores usam
-state_dir = "central-state"                      # CA, chave ES256 e store.json
-# tls_names = ["central.empresa.local", "10.0.0.2"]  # vazio = host do issuer
-# client_id = "openvnc"      # aud dos tickets
-# ticket_ttl = 120           # segundos
-# session_ttl = 900          # sessao de login, segundos
-# audit_log = "audit.log"    # vazio = state_dir/audit.log
-# lockout_free = 5           # falhas livres antes do bloqueio progressivo
+issuer = "https://central.corp.local:8443"   # URL that clients and servers use
+state_dir = "central-state"                   # CA, ES256 key and store.json
+# tls_names = ["central.corp.local", "10.0.0.2"]  # empty = issuer host
+# client_id = "openvnc"      # aud of the tickets
+# ticket_ttl = 120           # seconds
+# session_ttl = 900          # login session, seconds
+# audit_log = "audit.log"    # empty = state_dir/audit.log
+# lockout_free = 5           # free failures before progressive lockout
 # max_connections = 256
 ```
 
 ```sh
-openvnc-central -c central.toml init                 # CA, chaves e banco vazio
+openvnc-central -c central.toml init                 # CA, keys and empty database
 openvnc-central -c central.toml export-ca --out ca.pem
 openvnc-central -c central.toml serve
 ```
 
-Distribua `ca.pem` para clientes e servidores (ou instale no sistema).
-Tambem fica disponivel em `GET /ca.pem`, mas so confie nela por um canal
-seguro.
+Distribute `ca.pem` to clients and servers (or install it in the system store).
+It is also available at `GET /ca.pem`, but only trust it through a secure
+channel.
 
-## Administracao (CLI)
+## Administration (CLI)
 
-As senhas vem da variavel `OPENVNC_CENTRAL_PASSWORD` ou de um prompt, nunca
-da linha de comando. Senhas sao guardadas com Argon2id.
+Passwords come from the `OPENVNC_CENTRAL_PASSWORD` variable or from a prompt,
+never from the command line. Passwords are stored with Argon2id.
 
 ```sh
-openvnc-central -c central.toml group add suporte
-openvnc-central -c central.toml user add alice --group suporte
+openvnc-central -c central.toml group add support
+openvnc-central -c central.toml user add alice --group support
 openvnc-central -c central.toml user add root --admin
 openvnc-central -c central.toml user passwd|disable|enable|del alice
-openvnc-central -c central.toml machine add pc-01 --name "Financeiro" \
+openvnc-central -c central.toml machine add pc-01 --name "Finance" \
     --address 10.0.0.5 --port 5901 --fingerprint AA:BB:...
-#   imprime o segredo da maquina (ultima linha): guarde, nao aparece de novo
+#   prints the machine secret (last line): save it, it is not shown again
 openvnc-central -c central.toml machine reset-secret pc-01
-openvnc-central -c central.toml grant --group suporte --machine pc-01 --perms view,control,files
+openvnc-central -c central.toml grant --group support --machine pc-01 --perms view,control,files
 openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view --ask true
 openvnc-central -c central.toml revoke --user carol --machine pc-01
 openvnc-central -c central.toml grants
 openvnc-central -c central.toml audit --limit 100
 ```
 
-Permissoes: `view` (obrigatoria para abrir a sessao), `control` (teclado e
-mouse), `files` (transferencia de arquivos), `clipboard` (reservada).
-`--ask true|false` sobrepoe a aprovacao local de quem esta na maquina.
-A `--fingerprint` e a saida de `openvnc-server -c s.toml fingerprint`; o
-cliente fixa o TLS por ela.
+Permissions: `view` (required to open the session), `control` (keyboard and
+mouse), `files` (file transfer), `clipboard` (reserved).
+`--ask true|false` overrides the local approval by whoever is at the machine.
+`--fingerprint` is the output of `openvnc-server -c s.toml fingerprint`; the
+client pins TLS to it.
 
-## Configuracao do servidor da maquina
+## Machine server configuration
 
 ```toml
-oidc_issuer = "https://central.empresa.local:8443"
+oidc_issuer = "https://central.corp.local:8443"
 oidc_client_id = "openvnc"
 oidc_ca = "ca.pem"
-central_machine_id = "pc-01"      # recusa tickets de outras maquinas e aplica perms
-central_url = "https://central.empresa.local:8443"   # opcional: envia auditoria
-central_secret_env = "OPENVNC_CENTRAL_SECRET"         # ou central_secret = "..."
+central_machine_id = "pc-01"      # rejects tickets for other machines and applies perms
+central_url = "https://central.corp.local:8443"   # optional: sends audit events
+central_secret_env = "OPENVNC_CENTRAL_SECRET"      # or central_secret = "..."
 ```
 
-Com `central_machine_id`, um ticket sem `openvnc_perms` e recusado. Sem
-`control`, a entrada e ignorada (evento `input_denied`, uma vez por
-sessao); sem `files`, a transferencia e recusada. O evento `session_perms`
-registra as permissoes de cada sessao. Com `central_url`, os eventos de
-auditoria sao enviados em lotes para `POST /api/audit` (melhor esforco; o
-segredo nunca vai para o log).
+With `central_machine_id`, a ticket without `openvnc_perms` is rejected. Without
+`control`, input is ignored (event `input_denied`, once per
+session); without `files`, transfers are rejected. The `session_perms` event
+records the permissions of each session. With `central_url`, audit events
+are sent in batches to `POST /api/audit` (best effort; the
+secret never goes to the log).
 
-## Clientes
+## Clients
 
-Desktop: marque **Servidor central da empresa**, informe URL e CA
-(opcional). Numa maquina do dominio com o `[kerberos]` ligado no central, o
-cliente mostra "Conectado como EMPRESA\fulano" e **Entrar** usa a conta da
-sessao (SSPI no Windows, cache Kerberos via GSSAPI no Linux), sem pedir
-senha. **Usar outra conta** volta para usuario e senha. Depois clique em
-uma maquina da lista.
+Desktop: check **Company central server**, enter the URL and CA
+(optional). On a domain-joined machine with `[kerberos]` enabled on the central
+server, the client shows "Signed in as CORP\jdoe" and **Sign in** uses the
+session account (SSPI on Windows, Kerberos cache via GSSAPI on Linux), without
+asking for a password. **Use another account** switches back to username and
+password. Then click a machine in the list.
 
 CLI:
 
 ```sh
-# conta da sessao (Kerberos), sem senha
+# session account (Kerberos), no password
 openvnc central-login https://central:8443 --ca ca.pem
-# usuario e senha
+# username and password
 OPENVNC_CENTRAL_PASSWORD=... openvnc central-login https://central:8443 --user alice --ca ca.pem
-openvnc native pc-01 --central https://central:8443 --central-ca ca.pem --user alice -o tela.png
+openvnc native pc-01 --central https://central:8443 --central-ca ca.pem --user alice -o screen.png
 ```
 
-Sem `--user`, a CLI tenta o Kerberos com a conta da sessao; `--no-kerberos`
-desliga essa tentativa. Com `--user` e sem a variavel, a senha e pedida no
-terminal (`--password-stdin` le uma linha da entrada padrao).
+Without `--user`, the CLI tries Kerberos with the session account; `--no-kerberos`
+disables that attempt. With `--user` and without the variable, the password is
+prompted for in the terminal (`--password-stdin` reads one line from standard input).
 
-Kerberos no cliente: so por `https://`, sempre com autenticacao mutua (o
-login falha se a resposta do central nao provar a identidade do servico),
-sem NTLM e sem delegar a credencial. No Linux, sem ticket valido
-(`klist` vazio), rode `kinit` ou faca login no dominio; a biblioteca
-`libgssapi_krb5.so.2` (pacote `libgssapi-krb5-2` ou `krb5-libs`) precisa
-estar instalada. O celular nao tem conta de dominio: continua com usuario
-e senha.
+Kerberos on the client: only over `https://`, always with mutual authentication (the
+login fails if the central server's response does not prove the service identity),
+no NTLM and no credential delegation. On Linux, without a valid ticket
+(empty `klist`), run `kinit` or log in to the domain; the
+`libgssapi_krb5.so.2` library (package `libgssapi-krb5-2` or `krb5-libs`) must
+be installed. The phone has no domain account: it keeps using username
+and password.
 
 ## API
 
-| Metodo | Caminho | Uso |
+| Method | Path | Use |
 |---|---|---|
-| GET | `/.well-known/openid-configuration`, `/jwks` | descoberta OIDC e chave ES256 |
-| GET | `/ca.pem`, `/health` | CA e saude |
-| POST | `/api/login` | `{"user","password"}` devolve `session` |
-| POST | `/api/login/negotiate` | Kerberos, `Authorization: Negotiate` (ver abaixo) |
-| GET | `/api/machines` | catalogo (Bearer sessao) |
-| POST | `/api/ticket` | `{"machine"}` devolve `ticket` (403 sem concessao) |
-| POST | `/api/audit` | ndjson, `Authorization: Machine <id> <segredo>` |
-| GET | `/api/audit?limit=N` | auditoria, so administradores |
-| POST | `/oauth/device`, `/oauth/token`; GET/POST `/device` | fluxo por codigo de dispositivo |
+| GET | `/.well-known/openid-configuration`, `/jwks` | OIDC discovery and ES256 key |
+| GET | `/ca.pem`, `/health` | CA and health |
+| POST | `/api/login` | `{"user","password"}` returns `session` |
+| POST | `/api/login/negotiate` | Kerberos, `Authorization: Negotiate` (see below) |
+| GET | `/api/machines` | catalog (Bearer session) |
+| POST | `/api/ticket` | `{"machine"}` returns `ticket` (403 without a grant) |
+| POST | `/api/audit` | ndjson, `Authorization: Machine <id> <secret>` |
+| GET | `/api/audit?limit=N` | audit log, administrators only |
+| POST | `/oauth/device`, `/oauth/token`; GET/POST `/device` | device code flow |
 
-Falhas de login seguidas geram bloqueio progressivo em tres chaves:
+Consecutive login failures trigger progressive lockout on three keys:
 
-- usuario + IP: apos `lockout_free` falhas, 30 s dobrando ate 15 min;
-- so IP (mais forte contra varredura de varios usuarios): apos 3x `lockout_free` falhas, ate 15 min; um login correto nao zera;
-- so usuario (global): apos 4x `lockout_free` falhas, no maximo 60 s, para que ninguem consiga travar a conta de outra pessoa por muito tempo.
+- user + IP: after `lockout_free` failures, 30 s doubling up to 15 min;
+- IP only (stronger against sweeps across many users): after 3x `lockout_free` failures, up to 15 min; a successful login does not reset it;
+- user only (global): after 4x `lockout_free` failures, at most 60 s, so that nobody can lock someone else's account for long.
 
-Na pagina `/device` o usuario primeiro informa o codigo; so entao ve a
-maquina alvo e o `client_id` do pedido e precisa marcar a confirmacao
-antes de aprovar. Nunca aprove um codigo que voce nao iniciou.
+On the `/device` page the user first enters the code; only then do they see the
+target machine and the request's `client_id`, and they must check the confirmation
+box before approving. Never approve a code you did not start.
 
-## Active Directory e Kerberos
+## Active Directory and Kerberos
 
-### Rede permitida
+### Allowed networks
 
 ```toml
 allowed_networks = ["10.0.0.0/8", "192.168.10.0/24", "fd00::/8"]
 ```
 
-Conexões de IPs fora das faixas são fechadas logo no `accept`, antes do
-handshake TLS. Cada recusa gera o evento `central_net_denied` na
-auditoria, com limite de frequência (os excedentes são contados em
-`suppressed`). Lista vazia aceita qualquer rede.
+Connections from IPs outside the ranges are closed right at `accept`, before the
+TLS handshake. Each rejection generates the `central_net_denied` event in the
+audit log, rate limited (the excess events are counted in
+`suppressed`). An empty list accepts any network.
 
-### `[ldap]`: login com usuário e senha do AD
+### `[ldap]`: login with AD username and password
 
 ```toml
-# local_users = true   # padrão: false quando há [ldap] (ligue só para uma conta de emergência)
-# user_precedence = "ad"   # "ad" (padrao), "local" ou "deny": nome igual no local e no AD
+# local_users = true   # default: false when [ldap] is present (enable only for an emergency account)
+# user_precedence = "ad"   # "ad" (default), "local" or "deny": same name in local and AD
 
 [ldap]
-url = "ldaps://dc01.empresa.local:636"     # só ldaps:// (ldap:// e StartTLS são recusados)
-domain = "empresa.local"
-netbios = "EMPRESA"
-base_dn = "DC=empresa,DC=local"
-ca_file = "ca-interna.pem"                  # opcional; sem ele, raízes do sistema
-bind_dn = "svc-openvnc@empresa.local"       # conta de serviço, só leitura
-bind_password_env = "OPENVNC_LDAP_PASSWORD" # a senha fica na variável, nunca no arquivo
-group_cache_ttl = 300                       # segundos; 0 = consulta o AD sempre
-timeout = 5                                 # segundos por operação (1 a 20)
-upn_suffixes = ["empresa.com.br"]           # opcional; sufixos UPN alternativos aceitos
+url = "ldaps://dc01.corp.local:636"        # ldaps:// only (ldap:// and StartTLS are rejected)
+domain = "corp.local"
+netbios = "CORP"
+base_dn = "DC=corp,DC=local"
+ca_file = "internal-ca.pem"                 # optional; without it, system roots
+bind_dn = "svc-openvnc@corp.local"          # service account, read only
+bind_password_env = "OPENVNC_LDAP_PASSWORD" # the password lives in the variable, never in the file
+group_cache_ttl = 300                       # seconds; 0 = always query AD
+timeout = 5                                 # seconds per operation (1 to 20)
+upn_suffixes = ["corp.com"]                 # optional; accepted alternative UPN suffixes
 
 [[ldap.group_map]]
-ad_group = "CN=Suporte N1,OU=Grupos,DC=empresa,DC=local"
-group = "suporte"
+ad_group = "CN=Support L1,OU=Groups,DC=corp,DC=local"
+group = "support"
 
 [[ldap.group_map]]
-ad_group = "CN=Admins OpenVNC,OU=Grupos,DC=empresa,DC=local"
+ad_group = "CN=OpenVNC Admins,OU=Groups,DC=corp,DC=local"
 group = "admins"
 admin = true
 ```
 
-- O usuário pode digitar `maria`, `maria@empresa.local` ou `EMPRESA\maria`.
-  A identidade canônica é `maria@empresa.local` (minúsculas) e o nome
-  exibido é `EMPRESA\maria`.
-- A senha é conferida por bind da própria conta. Senha vazia é recusada
-  antes de qualquer conexão (no AD ela viraria bind anônimo).
-- Status e grupos são lidos pela conta de serviço, com grupos aninhados
-  (`memberOf:1.2.840.113556.1.4.1941:`). Os DNs do `group_map` são
-  comparados sem diferença de maiúsculas. Quem não cai em nenhum grupo
-  mapeado é recusado (`sem_grupo`).
-- Contas desabilitadas, bloqueadas, expiradas ou com troca de senha
-  obrigatória são recusadas (`desabilitada`, `bloqueada`, `expirada`,
-  `senha_expirada`).
-- A cada sessão usada e a cada ticket emitido a conta é revalidada (com o
-  cache de `group_cache_ttl`). Se o AD estiver fora do ar, o acesso é
-  negado (HTTP 503) e a auditoria registra `ad_indisponivel`.
-- Concessões aceitam `group:<grupo do central>` e também
-  `user:maria@empresa.local`.
-- Os bloqueios progressivos valem também para o AD (chave pela identidade
-  canônica).
-- A auditoria de login registra `user`, `display`, `ip`, `via`
-  (`local`, `ldap` ou `kerberos`), `flow` (`api` ou `device`), `result` e
-  `reason`. A senha nunca é registrada.
+- The user can type `maria`, `maria@corp.local` or `CORP\maria`.
+  The canonical identity is `maria@corp.local` (lowercase) and the display
+  name is `CORP\maria`.
+- The password is checked by binding as the account itself. An empty password is
+  rejected before any connection (in AD it would become an anonymous bind).
+- Status and groups are read through the service account, including nested groups
+  (`memberOf:1.2.840.113556.1.4.1941:`). The `group_map` DNs are
+  compared case-insensitively. Anyone who does not fall into any mapped
+  group is rejected (`no_group`).
+- Accounts that are disabled, locked out, expired or required to change their
+  password are rejected (`disabled`, `locked`, `expired`,
+  `password_expired`).
+- On every session use and every ticket issued the account is revalidated (with the
+  `group_cache_ttl` cache). If AD is down, access is
+  denied (HTTP 503) and the audit log records `ad_unavailable`.
+- Grants accept `group:<central group>` and also
+  `user:maria@corp.local`.
+- Progressive lockouts also apply to AD (keyed by the canonical
+  identity).
+- The login audit records `user`, `display`, `ip`, `via`
+  (`local`, `ldap` or `kerberos`), `flow` (`api` or `device`), `result` and
+  `reason`. The password is never recorded.
 
-#### Login por UPN
+#### Login by UPN
 
-- O usuario pode entrar com o UPN (`joao.silva@empresa.com.br`) mesmo
-  quando ele difere do sAMAccountName (`jsilva`). O central busca a conta
-  pela conta de servico com
+- The user can sign in with the UPN (`john.smith@corp.com`) even
+  when it differs from the sAMAccountName (`jsmith`). The central server looks up
+  the account through the service account with
   `(&(objectCategory=person)(objectClass=user)(userPrincipalName=...))`
-  (valor escapado conforme RFC 4515) e usa o sAMAccountName encontrado.
-  A identidade canonica continua `jsilva@empresa.local`.
-- Sufixos aceitos: o proprio `domain` e os de `upn_suffixes` (sem `@`,
-  comparados sem caixa). UPN com outro sufixo e recusado.
-- UPN que nao existe no AD e recusado (`nao_encontrada`); UPN repetido em
-  mais de uma conta e recusado (`upn_ambiguo`).
-- Sem `bind_password_env` definido (sem conta de servico), so o sufixo do
-  proprio dominio funciona, usando a parte antes do `@` como
-  sAMAccountName (comportamento antigo). Sufixo alternativo exige a conta
-  de servico.
-- No Kerberos vale o mesmo: um principal enterprise
-  (`joao.silva\@empresa.com.br@EMPRESA.LOCAL`) e resolvido pelo UPN.
+  (value escaped per RFC 4515) and uses the sAMAccountName it finds.
+  The canonical identity is still `jsmith@corp.local`.
+- Accepted suffixes: the `domain` itself and those in `upn_suffixes` (without `@`,
+  compared case-insensitively). A UPN with any other suffix is rejected.
+- A UPN that does not exist in AD is rejected (`not_found`); a UPN shared by
+  more than one account is rejected (`ambiguous_upn`).
+- Without `bind_password_env` set (no service account), only the domain's own
+  suffix works, using the part before the `@` as the
+  sAMAccountName (old behavior). An alternative suffix requires the service
+  account.
+- The same applies to Kerberos: an enterprise principal
+  (`john.smith\@corp.com@CORP.LOCAL`) is resolved by UPN.
 
-#### Usuario local com o mesmo nome de uma conta do AD (`user_precedence`)
+#### Local user with the same name as an AD account (`user_precedence`)
 
-Com `local_users = true`, um nome pode existir nos dois lados. A chave
-`user_precedence` (no topo do arquivo, padrao `"ad"`) decide:
+With `local_users = true`, a name can exist on both sides. The
+`user_precedence` key (at the top of the file, default `"ad"`) decides:
 
-- `"ad"` (padrao): o central consulta o AD. Se a conta existe no AD, o
-  login vai para o AD; o usuario local so e usado quando o AD responde que
-  a conta nao existe. Se o AD estiver fora do ar, o login e negado
-  (HTTP 503, `ad_indisponivel`): nunca cai para o local na duvida.
-- `"local"`: o usuario local vence sem consultar o AD (comportamento
-  antigo). Use so quando a conta local e intencionalmente uma sombra.
-- `"deny"`: se o nome existe nos dois lados, o login e recusado (HTTP 401,
-  motivo `colisao`). Se o AD responder que a conta nao existe, vale o
-  local; AD fora do ar tambem nega.
+- `"ad"` (default): the central server queries AD. If the account exists in AD, the
+  login goes to AD; the local user is only used when AD answers that
+  the account does not exist. If AD is down, the login is denied
+  (HTTP 503, `ad_unavailable`): it never falls back to local when in doubt.
+- `"local"`: the local user wins without querying AD (old
+  behavior). Use it only when the local account is intentionally a shadow.
+- `"deny"`: if the name exists on both sides, the login is rejected (HTTP 401,
+  reason `collision`). If AD answers that the account does not exist, the local
+  account applies; AD being down also denies.
 
-Cada decisao gera o evento `central_user_precedence` na auditoria, com
-`user`, `ip`, `flow`, `precedence`, `decision` e `reason`
-(`existe_no_ad`, `ausente_no_ad`, `colisao`, `ad_indisponivel` ou
-`local_explicito`). A senha nunca e registrada.
+Each decision generates the `central_user_precedence` event in the audit log, with
+`user`, `ip`, `flow`, `precedence`, `decision` and `reason`
+(`exists_in_ad`, `absent_from_ad`, `collision`, `ad_unavailable` or
+`explicit_local`). The password is never recorded.
 
-Conta de serviço: crie um usuário comum (por exemplo `svc-openvnc`), sem
-privilégios além de leitura do diretório, senha longa e sem expiração
-interativa. Não use uma conta administrativa.
+Service account: create a regular user (for example `svc-openvnc`), with no
+privileges beyond reading the directory, a long password and no interactive
+expiration. Do not use an administrative account.
 
-### `[kerberos]`: login sem senha (`POST /api/login/negotiate`)
+### `[kerberos]`: passwordless login (`POST /api/login/negotiate`)
 
 ```toml
 [kerberos]
 enabled = true
-realm = "EMPRESA.LOCAL"
-spn = "HTTP/central.empresa.local"
-keytab = "/etc/openvnc/central.keytab"  # só Linux; no Windows vale a conta do serviço
+realm = "CORP.LOCAL"
+spn = "HTTP/central.corp.local"
+keytab = "/etc/openvnc/central.keytab"  # Linux only; on Windows the service account applies
 ```
 
-Exige `[ldap]` (status e grupos vêm do AD). O cliente envia
-`Authorization: Negotiate <token>` com corpo vazio ou `{}`. Respostas:
+Requires `[ldap]` (status and groups come from AD). The client sends
+`Authorization: Negotiate <token>` with an empty body or `{}`. Responses:
 
-- 200 com o mesmo JSON de `/api/login` mais `display`, e
-  `WWW-Authenticate: Negotiate <token>` quando há autenticação mútua;
-- 401 com `WWW-Authenticate: Negotiate` e `{"error"}` em falha; NTLM ou
-  troca em várias etapas recebe "apenas Kerberos e aceito";
-- 404 quando o Kerberos não está ligado.
+- 200 with the same JSON as `/api/login` plus `display`, and
+  `WWW-Authenticate: Negotiate <token>` when there is mutual authentication;
+- 401 with `WWW-Authenticate: Negotiate` and `{"error"}` on failure; NTLM or a
+  multi-step exchange gets "only Kerberos is accepted";
+- 404 when Kerberos is not enabled.
 
-`spn` e opcional. Sem ele o central aceita qualquer servico da keytab (ou
-da conta do servico no Windows), como antes. Com ele:
+`spn` is optional. Without it the central server accepts any service in the keytab (or
+in the service account on Windows), as before. With it:
 
-- o valor precisa ter a forma `HTTP/<fqdn>` (o `@REALM` e opcional e, se
-  presente, tem de ser o `realm`); valor invalido impede a partida;
-- no Linux o central adquire credencial de aceitacao so para
-  `HTTP/<fqdn>@REALM`: ticket emitido para outro SPN da keytab e recusado.
-  Se a credencial nao puder ser obtida, o central nao sobe;
-- no Windows o central confere o nome do servidor do contexto
-  (`SECPKG_ATTR_NATIVE_NAMES`) contra o `spn`, sem caixa e com `@REALM`
-  opcional. Divergencia e recusada; se o Windows nao informar o nome, o
-  login e negado (fecha na duvida);
-- o cliente precisa acessar o central pelo mesmo FQDN do SPN (nao use IP
-  nem nome curto, senao o ticket sai para outro SPN e e recusado).
+- the value must have the form `HTTP/<fqdn>` (the `@REALM` is optional and, if
+  present, must be the `realm`); an invalid value prevents startup;
+- on Linux the central server acquires an acceptor credential only for
+  `HTTP/<fqdn>@REALM`: a ticket issued for another SPN in the keytab is rejected.
+  If the credential cannot be obtained, the central server does not start;
+- on Windows the central server checks the context's server name
+  (`SECPKG_ATTR_NATIVE_NAMES`) against `spn`, case-insensitively and with optional
+  `@REALM`. A mismatch is rejected; if Windows does not report the name, the
+  login is denied (fail closed);
+- the client must reach the central server by the same FQDN as the SPN (do not use an IP
+  or a short name, otherwise the ticket is issued for another SPN and rejected).
 
-Registre o SPN na conta de serviço que roda o central:
+Register the SPN on the service account that runs the central server:
 
 ```bat
-setspn -S HTTP/central.empresa.local EMPRESA\svc-openvnc
+setspn -S HTTP/central.corp.local CORP\svc-openvnc
 ```
 
-No Linux, gere a keytab no AD com `ktpass` (ou no próprio Linux com
-`msktutil`) e restrinja a permissão:
+On Linux, generate the keytab in AD with `ktpass` (or on Linux itself with
+`msktutil`) and restrict its permissions:
 
 ```sh
-ktpass -princ HTTP/central.empresa.local@EMPRESA.LOCAL -mapuser EMPRESA\svc-openvnc \
+ktpass -princ HTTP/central.corp.local@CORP.LOCAL -mapuser CORP\svc-openvnc \
   -crypto AES256-SHA1 -ptype KRB5_NT_PRINCIPAL -pass * -out central.keytab
-# ou: msktutil --create --service HTTP/central.empresa.local --keytab /etc/openvnc/central.keytab --enctypes 0x18
+# or: msktutil --create --service HTTP/central.corp.local --keytab /etc/openvnc/central.keytab --enctypes 0x18
 chown openvnc:openvnc /etc/openvnc/central.keytab && chmod 600 /etc/openvnc/central.keytab
 ```
 
-Cuidados:
+Precautions:
 
-- **Relógio**: o Kerberos recusa tickets com diferença maior que 5 minutos.
-  Sincronize o central com o NTP do domínio.
-- **Criptografia**: habilite só AES (marque "Esta conta oferece suporte a
-  criptografia AES 256" na conta de serviço) e desative RC4 por GPO.
-- **Replay**: a biblioteca Kerberos (SSPI ou MIT krb5) mantém o cache de
-  replay; além disso o token só vale dentro de TLS.
-- O cabeçalho aceita token de até 64 KiB em base64 válido.
+- **Clock**: Kerberos rejects tickets with a skew greater than 5 minutes.
+  Sync the central server with the domain's NTP.
+- **Encryption**: enable AES only (check "This account supports Kerberos
+  AES 256 bit encryption" on the service account) and disable RC4 via GPO.
+- **Replay**: the Kerberos library (SSPI or MIT krb5) keeps the replay
+  cache; in addition the token is only valid inside TLS.
+- The header accepts a token of up to 64 KiB in valid base64.
 
-## Limitacoes
+## Limitations
 
-- Sem pagina web de administracao (so a CLI).
-- O servidor da maquina guarda os `jti` usados em disco
-  (`<state_dir>/oidc-replay`, com validade e limpeza): reiniciar nao permite
-  reuso. Se o arquivo nao puder ser lido ou gravado, o ticket e recusado.
-- O caminho GSSAPI (central no Linux com keytab) nao foi testado em dominio
-  real nesta versao; o SSPI (central no Windows) e o caminho principal.
-- `clipboard` ainda nao e aplicada (nao ha canal de area de transferencia).
-- Sessoes de login ficam em memoria: reiniciar o central encerra todas.
+- No web administration page (CLI only).
+- The machine server stores used `jti` values on disk
+  (`<state_dir>/oidc-replay`, with expiry and cleanup): restarting does not allow
+  reuse. If the file cannot be read or written, the ticket is rejected.
+- The GSSAPI path (central server on Linux with a keytab) has not been tested on a real
+  domain in this version; SSPI (central server on Windows) is the main path.
+- `clipboard` is not enforced yet (there is no clipboard channel).
+- Login sessions are kept in memory: restarting the central server ends all of them.
 
-## Testes manuais em dominio real
+## Manual tests on a real domain
 
-Precisam de um dominio AD de teste (nao rodam na CI). Acompanhe a auditoria
-do central (eventos `central_login`, `central_user_precedence`).
+They need a test AD domain (they do not run in CI). Watch the central server's
+audit log (events `central_login`, `central_user_precedence`).
 
-1. **UPN diferente do `sAMAccountName`.** Crie um usuario com
-   `sAMAccountName = fsilva` e UPN `fulano.silva@empresa.com.br` (sufixo em
-   `upn_suffixes`). Entre por senha com o UPN e pela sessao do Windows
-   (Kerberos): os dois resolvem para `fsilva` pelo LDAP e recebem as
-   permissoes dos grupos dele. Um UPN com sufixo fora da lista e recusado.
-2. **SPN.** Com `spn = "HTTP/central.empresa.local"`, conecte pelo nome
-   certo: aceito. Registre um segundo SPN na mesma conta
-   (`setspn -S HTTP/outro.empresa.local ...`) e acesse pelo outro nome: o
-   central recusa (SPN do ticket diferente do configurado). Um `spn` que
-   nao seja `HTTP/<host>` faz o central recusar a configuracao ao subir.
-3. **Precedencia local x AD.** Crie um usuario local `ana` e uma conta
-   `ana` no AD, com `local_users = true`:
-   - `user_precedence = "ad"` (padrao): a senha do AD entra, a local nao;
-   - `"local"`: a senha local entra; o evento registra a escolha;
-   - `"deny"`: o login e recusado ("colisao"), conta para o bloqueio por
-     forca bruta e gera evento.
-   Com o AD fora do ar, o login de `ana` e recusado com 503 (nunca cai para
-   a conta local por falta do AD).
-4. **Conta desabilitada no meio.** Desabilite a conta no AD e peca outro
-   ticket: recusado.
+1. **UPN different from `sAMAccountName`.** Create a user with
+   `sAMAccountName = jdoe` and UPN `john.doe@corp.com` (suffix in
+   `upn_suffixes`). Sign in by password with the UPN and through the Windows session
+   (Kerberos): both resolve to `jdoe` via LDAP and receive the
+   permissions of that user's groups. A UPN with a suffix outside the list is rejected.
+2. **SPN.** With `spn = "HTTP/central.corp.local"`, connect using the right
+   name: accepted. Register a second SPN on the same account
+   (`setspn -S HTTP/other.corp.local ...`) and connect using the other name: the
+   central server rejects it (ticket SPN differs from the configured one). An `spn` that
+   is not `HTTP/<host>` makes the central server reject the configuration at startup.
+3. **Local vs AD precedence.** Create a local user `ana` and an `ana`
+   account in AD, with `local_users = true`:
+   - `user_precedence = "ad"` (default): the AD password works, the local one does not;
+   - `"local"`: the local password works; the event records the choice;
+   - `"deny"`: the login is rejected ("collision"), counts toward the brute force
+     lockout and generates an event.
+   With AD down, the login for `ana` is rejected with 503 (it never falls back to
+   the local account because AD is missing).
+4. **Account disabled midway.** Disable the account in AD and request another
+   ticket: rejected.
 
-## Teste ponta a ponta
+## End-to-end test
 
 ```sh
-python -I tests/security/central_e2e.py <dir com openvnc-central, openvnc-server e openvnc>
+python -I tests/security/central_e2e.py <dir with openvnc-central, openvnc-server and openvnc>
 ```

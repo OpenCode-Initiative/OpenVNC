@@ -1,18 +1,18 @@
 //! TLS 1.3 (rustls, provider `ring`).
 //!
-//! Tres modos de confianca no cliente, sempre explicitos:
+//! Three trust modes on the client, always explicit:
 //!
-//! - [`Trust::WebPki`]: cadeia validada contra as raizes Mozilla (e CAs
-//!   extras) e nome do host conferido. E o padrao.
-//! - [`Trust::Pinned`]: o certificado do servidor tem que ter exatamente
-//!   este SHA-256 (auto-assinados, pinning manual).
-//! - [`Trust::Tofu`]: *trust on first use* com arquivo `known_hosts`. Um
-//!   host desconhecido so e aceito com `accept_new`; um fingerprint
-//!   diferente do gravado e **sempre** erro (nunca sobrescreve sozinho).
+//! - [`Trust::WebPki`]: chain validated against the Mozilla roots (and extra
+//!   CAs) and host name checked. This is the default.
+//! - [`Trust::Pinned`]: the server certificate must have exactly
+//!   this SHA-256 (self-signed, manual pinning).
+//! - [`Trust::Tofu`]: *trust on first use* with a `known_hosts` file. An
+//!   unknown host is only accepted with `accept_new`; a fingerprint
+//!   different from the stored one is **always** an error (never overwritten silently).
 //!
-//! Em todos os modos a assinatura do handshake e verificada com a chave do
-//! certificado, entao o servidor prova que possui a chave privada.
-//! So TLS 1.3 e negociado.
+//! In every mode the handshake signature is verified with the certificate
+//! key, so the server proves it holds the private key.
+//! Only TLS 1.3 is negotiated.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// SHA-256 do certificado (DER) em hex minusculo separado por `:`.
+/// SHA-256 of the certificate (DER) in lowercase hex separated by `:`.
 pub fn fingerprint(cert_der: &[u8]) -> String {
     let d = Sha256::digest(cert_der);
     d.iter()
@@ -47,7 +47,7 @@ pub fn fingerprint(cert_der: &[u8]) -> String {
         .join(":")
 }
 
-/// Normaliza um fingerprint digitado (aceita com ou sem `:`, maiusculas).
+/// Normalizes a typed fingerprint (accepts it with or without `:`, uppercase).
 pub fn normalize_fingerprint(s: &str) -> Result<String> {
     let hex: String = s
         .trim()
@@ -58,7 +58,7 @@ pub fn normalize_fingerprint(s: &str) -> Result<String> {
         .to_ascii_lowercase();
     if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(Error::Protocol(
-            "fingerprint SHA-256 invalido (esperado 32 bytes em hex)".into(),
+            "invalid SHA-256 fingerprint (expected 32 bytes in hex)".into(),
         ));
     }
     Ok(hex
@@ -69,19 +69,19 @@ pub fn normalize_fingerprint(s: &str) -> Result<String> {
         .join(":"))
 }
 
-/// Arquivo `known_hosts`: uma linha `host:porta fingerprint` por servidor.
+/// `known_hosts` file: one `host:port fingerprint` line per server.
 #[derive(Debug, Clone)]
 pub struct KnownHosts {
     path: PathBuf,
 }
 
 impl KnownHosts {
-    /// Usa o arquivo `path` (criado na primeira gravacao).
+    /// Uses the file `path` (created on the first write).
     pub fn new(path: impl Into<PathBuf>) -> Self {
         KnownHosts { path: path.into() }
     }
 
-    /// Caminho padrao: `$OPENVNC_KNOWN_HOSTS`, senao
+    /// Default path: `$OPENVNC_KNOWN_HOSTS`, otherwise
     /// `~/.config/openvnc/known_hosts` (`%APPDATA%\openvnc\known_hosts`).
     pub fn default_path() -> Option<PathBuf> {
         if let Some(p) = std::env::var_os("OPENVNC_KNOWN_HOSTS") {
@@ -97,12 +97,12 @@ impl KnownHosts {
         base.map(|b| b.join("openvnc").join("known_hosts"))
     }
 
-    /// Caminho do arquivo.
+    /// File path.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Fingerprint gravado para `host`.
+    /// Fingerprint stored for `host`.
     pub fn get(&self, host: &str) -> Result<Option<String>> {
         let f = match std::fs::File::open(&self.path) {
             Ok(f) => f,
@@ -124,14 +124,14 @@ impl KnownHosts {
         Ok(None)
     }
 
-    /// Grava `host` (falha se ja houver outro fingerprint para ele).
+    /// Stores `host` (fails if there is already another fingerprint for it).
     pub fn add(&self, host: &str, fp: &str) -> Result<()> {
         let fp = normalize_fingerprint(fp)?;
         match self.get(host)? {
             Some(old) if old == fp => return Ok(()),
             Some(_) => {
                 return Err(Error::Protocol(format!(
-                    "{host} ja tem outro fingerprint em {}; remova a linha manualmente",
+                    "{host} already has another fingerprint in {}; remove the line manually",
                     self.path.display()
                 )))
             }
@@ -149,21 +149,21 @@ impl KnownHosts {
     }
 }
 
-/// Politica de confianca do cliente.
+/// Client trust policy.
 #[derive(Debug, Clone)]
 pub enum Trust {
-    /// Raizes Mozilla (webpki-roots) mais CAs extras em PEM.
+    /// Mozilla roots (webpki-roots) plus extra CAs in PEM.
     WebPki {
-        /// Certificados de CA adicionais (DER).
+        /// Additional CA certificates (DER).
         extra_roots: Vec<CertificateDer<'static>>,
     },
-    /// Fingerprint SHA-256 fixo.
+    /// Fixed SHA-256 fingerprint.
     Pinned(String),
     /// Trust on first use.
     Tofu {
-        /// Arquivo de hosts conhecidos.
+        /// Known hosts file.
         store: KnownHosts,
-        /// Aceitar (e gravar) um host ainda desconhecido.
+        /// Accept (and store) a host not yet known.
         accept_new: bool,
     },
 }
@@ -176,16 +176,16 @@ impl Default for Trust {
     }
 }
 
-/// Configuracao TLS do cliente.
+/// Client TLS configuration.
 #[derive(Debug, Clone, Default)]
 pub struct ClientTls {
-    /// Politica de confianca.
+    /// Trust policy.
     pub trust: Trust,
 }
 
 impl ClientTls {
-    /// Monta a configuracao rustls. `host_key` identifica o servidor no
-    /// `known_hosts` (normalmente `host:porta`).
+    /// Builds the rustls configuration. `host_key` identifies the server in
+    /// `known_hosts` (usually `host:port`).
     pub fn rustls_config(
         &self,
         host_key: &str,
@@ -233,18 +233,18 @@ impl ClientTls {
         Ok((Arc::new(cfg), observed))
     }
 
-    /// Depois de um handshake bem-sucedido em modo TOFU, grava o host novo.
+    /// After a successful handshake in TOFU mode, stores the new host.
     pub fn commit(&self, host_key: &str, observed: &Observed) -> Result<()> {
         if let (Trust::Tofu { store, .. }, Some(fp)) = (&self.trust, observed.get()) {
             if store.get(host_key)?.is_none() {
-                tracing::warn!(host = host_key, fingerprint = %fp, "TOFU: novo host gravado");
+                tracing::warn!(host = host_key, fingerprint = %fp, "TOFU: new host stored");
                 store.add(host_key, &fp)?;
             }
         }
         Ok(())
     }
 
-    /// Faz o handshake TLS sobre `stream`.
+    /// Performs the TLS handshake over `stream`.
     pub async fn connect<S>(
         &self,
         stream: S,
@@ -260,21 +260,21 @@ impl ClientTls {
             .connect(name, stream)
             .await
             .map_err(|e| {
-                // erros do verificador vem como InvalidData com a mensagem
-                Error::Protocol(format!("tls: handshake falhou: {e}"))
+                // verifier errors come as InvalidData with the message
+                Error::Protocol(format!("tls: handshake failed: {e}"))
             })?;
         self.commit(host_key, &observed)?;
         Ok(s)
     }
 }
 
-/// Converte host em `ServerName` (DNS ou IP).
+/// Converts host to `ServerName` (DNS or IP).
 pub fn server_name_of(host: &str) -> Result<ServerName<'static>> {
     let h = host.trim_start_matches('[').trim_end_matches(']');
-    ServerName::try_from(h.to_string()).map_err(|_| tls_err(format!("nome invalido: {host}")))
+    ServerName::try_from(h.to_string()).map_err(|_| tls_err(format!("invalid name: {host}")))
 }
 
-/// Separa `host:porta` em host (sem colchetes).
+/// Splits `host:port` into host (without brackets).
 pub fn host_of(addr: &str) -> &str {
     if let Some(rest) = addr.strip_prefix('[') {
         return rest.split(']').next().unwrap_or(rest);
@@ -282,12 +282,12 @@ pub fn host_of(addr: &str) -> &str {
     addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
 }
 
-/// Fingerprint visto no ultimo handshake.
+/// Fingerprint seen in the last handshake.
 #[derive(Debug, Clone, Default)]
 pub struct Observed(Arc<Mutex<Option<String>>>);
 
 impl Observed {
-    /// Fingerprint observado.
+    /// Observed fingerprint.
     pub fn get(&self) -> Option<String> {
         self.0.lock().expect("mutex").clone()
     }
@@ -320,11 +320,11 @@ impl ServerCertVerifier for PinVerifier {
         match &self.mode {
             PinMode::Fixed(want) if *want == fp => Ok(ServerCertVerified::assertion()),
             PinMode::Fixed(want) => Err(rustls::Error::General(format!(
-                "CERTIFICADO MUDOU: esperado {want}, recebido {fp}"
+                "CERTIFICATE CHANGED: expected {want}, got {fp}"
             ))),
             PinMode::AcceptAny => Ok(ServerCertVerified::assertion()),
             PinMode::RejectUnknown { host } => Err(rustls::Error::General(format!(
-                "host desconhecido {host} (fingerprint {fp}); confira e aceite explicitamente"
+                "unknown host {host} (fingerprint {fp}); verify and accept explicitly"
             ))),
         }
     }
@@ -364,24 +364,24 @@ impl ServerCertVerifier for PinVerifier {
     }
 }
 
-/// Le certificados PEM.
+/// Reads PEM certificates.
 pub fn load_certs(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>> {
     use rustls::pki_types::pem::PemObject;
     let v = CertificateDer::pem_slice_iter(pem)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(tls_err)?;
     if v.is_empty() {
-        return Err(tls_err("nenhum certificado no PEM"));
+        return Err(tls_err("no certificate in the PEM"));
     }
     Ok(v)
 }
 
-/// Identidade do servidor: cadeia de certificados e chave privada.
+/// Server identity: certificate chain and private key.
 #[derive(Debug)]
 pub struct ServerIdentity {
-    /// Cadeia (o primeiro e o certificado do servidor).
+    /// Chain (the first one is the server certificate).
     pub certs: Vec<CertificateDer<'static>>,
-    /// Chave privada.
+    /// Private key.
     pub key: PrivateKeyDer<'static>,
 }
 
@@ -395,16 +395,16 @@ impl Clone for ServerIdentity {
 }
 
 impl ServerIdentity {
-    /// Le cadeia e chave PEM.
+    /// Reads the PEM chain and key.
     pub fn from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let certs = load_certs(cert_pem)?;
         use rustls::pki_types::pem::PemObject;
         let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem)
-            .map_err(|e| tls_err(format!("chave privada PEM: {e}")))?;
+            .map_err(|e| tls_err(format!("PEM private key: {e}")))?;
         Ok(ServerIdentity { certs, key })
     }
 
-    /// Gera um certificado auto-assinado (ECDSA P-256) para `names`.
+    /// Generates a self-signed certificate (ECDSA P-256) for `names`.
     pub fn self_signed(names: &[String]) -> Result<Self> {
         let ck = rcgen::generate_simple_self_signed(names.to_vec()).map_err(tls_err)?;
         let key = PrivateKeyDer::try_from(ck.key_pair.serialize_der()).map_err(tls_err)?;
@@ -414,8 +414,8 @@ impl ServerIdentity {
         })
     }
 
-    /// Le `cert`/`key` de disco; se nao existirem, gera auto-assinado e
-    /// grava (a chave com permissao restrita onde o SO permitir).
+    /// Reads `cert`/`key` from disk; if they do not exist, generates a self-signed
+    /// one and stores it (the key with restricted permissions where the OS allows).
     pub fn load_or_create(cert: &Path, key: &Path, names: &[String]) -> Result<Self> {
         if cert.exists() && key.exists() {
             return Self::from_pem(&std::fs::read(cert)?, &std::fs::read(key)?);
@@ -431,12 +431,12 @@ impl ServerIdentity {
         Self::from_pem(&std::fs::read(cert)?, &std::fs::read(key)?)
     }
 
-    /// Fingerprint do certificado do servidor.
+    /// Server certificate fingerprint.
     pub fn fingerprint(&self) -> String {
         fingerprint(&self.certs[0])
     }
 
-    /// Configuracao rustls (TLS 1.3, sem autenticacao de cliente).
+    /// rustls configuration (TLS 1.3, no client authentication).
     pub fn rustls_config(&self, alpn: &[&[u8]]) -> Result<Arc<rustls::ServerConfig>> {
         let mut cfg = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -483,7 +483,7 @@ mod tests {
         let acc = id.acceptor()?;
         let srv = tokio::spawn(async move {
             if let Ok(mut s) = acc.accept(b).await {
-                let _ = s.write_all(b"ola").await;
+                let _ = s.write_all(b"hello").await;
                 let _ = s.flush().await;
                 let _ = s.shutdown().await;
             }
@@ -515,28 +515,28 @@ mod tests {
         let ok = ClientTls {
             trust: Trust::Pinned(id.fingerprint()),
         };
-        assert_eq!(pair(&id, &ok, "h:1").await.unwrap(), b"ola");
+        assert_eq!(pair(&id, &ok, "h:1").await.unwrap(), b"hello");
         let other = ServerIdentity::self_signed(&["localhost".into()]).unwrap();
         let bad = ClientTls {
             trust: Trust::Pinned(other.fingerprint()),
         };
         let e = pair(&id, &bad, "h:1").await.unwrap_err().to_string();
-        assert!(e.contains("CERTIFICADO MUDOU"), "{e}");
+        assert!(e.contains("CERTIFICATE CHANGED"), "{e}");
     }
 
     #[tokio::test]
     async fn webpki_rejects_self_signed() {
         let id = ServerIdentity::self_signed(&["localhost".into()]).unwrap();
         assert!(pair(&id, &ClientTls::default(), "h:1").await.is_err());
-        // adicionado explicitamente como ancora, passa (escolha do usuario)
+        // added explicitly as an anchor, it passes (the user's choice)
         let tls = ClientTls {
             trust: Trust::WebPki {
                 extra_roots: id.certs.clone(),
             },
         };
-        assert_eq!(pair(&id, &tls, "h:1").await.unwrap(), b"ola");
-        // mas o nome continua sendo conferido
-        let other = ServerIdentity::self_signed(&["outro.example".into()]).unwrap();
+        assert_eq!(pair(&id, &tls, "h:1").await.unwrap(), b"hello");
+        // but the name is still checked
+        let other = ServerIdentity::self_signed(&["other.example".into()]).unwrap();
         let tls = ClientTls {
             trust: Trust::WebPki {
                 extra_roots: other.certs.clone(),
@@ -550,7 +550,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = KnownHosts::new(dir.path().join("kh"));
         let id = ServerIdentity::self_signed(&["localhost".into()]).unwrap();
-        // desconhecido sem accept_new: recusa
+        // unknown without accept_new: rejected
         let strict = ClientTls {
             trust: Trust::Tofu {
                 store: store.clone(),
@@ -558,9 +558,9 @@ mod tests {
             },
         };
         let e = pair(&id, &strict, "h:5900").await.unwrap_err().to_string();
-        assert!(e.contains("desconhecido"), "{e}");
+        assert!(e.contains("unknown host"), "{e}");
         assert!(store.get("h:5900").unwrap().is_none());
-        // aceita e grava
+        // accepts and stores
         let accept = ClientTls {
             trust: Trust::Tofu {
                 store: store.clone(),
@@ -569,12 +569,12 @@ mod tests {
         };
         pair(&id, &accept, "h:5900").await.unwrap();
         assert_eq!(store.get("h:5900").unwrap(), Some(id.fingerprint()));
-        // depois disso o modo estrito aceita
+        // after that the strict mode accepts
         pair(&id, &strict, "h:5900").await.unwrap();
-        // servidor troca de chave: erro mesmo com accept_new, e nada muda
+        // server changes its key: error even with accept_new, and nothing changes
         let id2 = ServerIdentity::self_signed(&["localhost".into()]).unwrap();
         let e = pair(&id2, &accept, "h:5900").await.unwrap_err().to_string();
-        assert!(e.contains("CERTIFICADO MUDOU"), "{e}");
+        assert!(e.contains("CERTIFICATE CHANGED"), "{e}");
         assert_eq!(store.get("h:5900").unwrap(), Some(id.fingerprint()));
         assert!(store.add("h:5900", &id2.fingerprint()).is_err());
     }

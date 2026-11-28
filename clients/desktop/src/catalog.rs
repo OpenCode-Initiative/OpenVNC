@@ -1,33 +1,33 @@
-//! Conexoes salvas (catalogo do cliente).
+//! Saved connections (client catalog).
 //!
-//! Fica num JSON na pasta de configuracao (`catalog.json`, ao lado do
-//! `known_hosts`). A senha so existe nesse arquivo local: no Windows vai
-//! cifrada com a DPAPI do usuario; nos demais sistemas o arquivo e 0600
-//! (no Android, a pasta privada do app). Exportar e sincronizar com o
-//! servidor central nunca leva a senha.
+//! Stored as JSON in the config folder (`catalog.json`, next to
+//! `known_hosts`). The password only exists in this local file: on Windows it is
+//! encrypted with the user's DPAPI; on other systems the file is 0600
+//! (on Android, the app's private folder). Exporting and syncing with the
+//! central server never carry the password.
 
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-/// Maximo de conexoes salvas.
+/// Maximum number of saved connections.
 pub const MAX: usize = 500;
 
-/// Uma conexao salva.
+/// A saved connection.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub host: String,
     pub port: String,
     pub user: String,
-    /// `tofu`, `webpki`, `pin`, `ca` ou `none`.
+    /// `tofu`, `webpki`, `pin`, `ca` or `none`.
     pub security: String,
-    /// Impressao digital (pin) ou caminho do PEM (ca).
+    /// Fingerprint (pin) or PEM path (ca).
     pub tls: String,
     pub files_port: String,
     pub fast: bool,
     pub shared: bool,
-    /// So local; vazio = pedir na hora.
+    /// Local only; empty = prompt when connecting.
     pub password: String,
 }
 
@@ -38,7 +38,7 @@ impl std::fmt::Debug for Entry {
 }
 
 impl Entry {
-    /// Nome para exibir.
+    /// Display name.
     pub fn label(&self) -> String {
         if self.name.trim().is_empty() {
             self.host.clone()
@@ -47,7 +47,7 @@ impl Entry {
         }
     }
 
-    /// Identifica a conexao na lista (nome, senao host e porta).
+    /// Identifies the connection in the list (name, otherwise host and port).
     pub fn key(&self) -> String {
         if self.name.trim().is_empty() {
             format!("{}|{}", self.host.trim(), self.port.trim()).to_lowercase()
@@ -56,7 +56,7 @@ impl Entry {
         }
     }
 
-    /// JSON sem a senha (exportar e servidor central).
+    /// JSON without the password (export and central server).
     pub fn to_public(&self) -> Value {
         json!({
             "name": self.name, "host": self.host, "port": self.port,
@@ -65,7 +65,7 @@ impl Entry {
         })
     }
 
-    /// Le uma conexao (ignora qualquer campo de senha).
+    /// Reads a connection (ignores any password field).
     pub fn from_json(v: &Value) -> Option<Entry> {
         let o = v.as_object()?;
         let s = |k: &str| {
@@ -91,15 +91,15 @@ impl Entry {
     }
 }
 
-/// Caminho do catalogo local.
+/// Path of the local catalog.
 pub fn default_path() -> Option<PathBuf> {
     let kh = openvnc_transport::tls::KnownHosts::default_path()?;
     Some(kh.parent()?.join("catalog.json"))
 }
 
-/// Arquivo sugerido para exportar (pasta Downloads).
+/// Suggested export file (Downloads folder).
 pub fn export_path() -> String {
-    let name = "openvnc-conexoes.json";
+    let name = "openvnc-connections.json";
     if cfg!(target_os = "android") {
         return format!("/storage/emulated/0/Download/{name}");
     }
@@ -114,7 +114,7 @@ pub fn export_path() -> String {
     }
 }
 
-/// Le o catalogo local (vazio se nao existir ou estiver corrompido).
+/// Reads the local catalog (empty if missing or corrupted).
 pub fn load() -> Vec<Entry> {
     let Some(p) = default_path() else {
         return Vec::new();
@@ -123,7 +123,7 @@ pub fn load() -> Vec<Entry> {
         return Vec::new();
     };
     let Ok(v) = serde_json::from_slice::<Value>(&b) else {
-        tracing::warn!("catalogo local invalido: {}", p.display());
+        tracing::warn!("invalid local catalog: {}", p.display());
         return Vec::new();
     };
     let list = v.get("entries").and_then(Value::as_array);
@@ -142,9 +142,9 @@ pub fn load() -> Vec<Entry> {
         .collect()
 }
 
-/// Grava o catalogo local, com as senhas.
+/// Writes the local catalog, with the passwords.
 pub fn save(entries: &[Entry]) -> anyhow::Result<()> {
-    let p = default_path().ok_or_else(|| anyhow::anyhow!("sem pasta de configuracao"))?;
+    let p = default_path().ok_or_else(|| anyhow::anyhow!("no config folder"))?;
     let list: Vec<Value> = entries
         .iter()
         .take(MAX)
@@ -186,28 +186,28 @@ fn write_private(p: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
     std::fs::write(p, body)
 }
 
-/// JSON para exportar (sem senhas).
+/// JSON for export (no passwords).
 pub fn export(entries: &[Entry]) -> String {
     let list: Vec<Value> = entries.iter().map(Entry::to_public).collect();
     serde_json::to_string_pretty(&json!({"openvnc_catalog": 1, "entries": list}))
         .unwrap_or_default()
 }
 
-/// Le um JSON exportado (objeto com `entries` ou lista pura).
+/// Reads an exported JSON (object with `entries` or a bare list).
 pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("JSON invalido: {e}"))?;
+    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON: {e}"))?;
     let list = match &v {
         Value::Array(a) => a,
         _ => v
             .get("entries")
             .and_then(Value::as_array)
-            .ok_or("JSON sem a lista \"entries\"")?,
+            .ok_or("JSON without the \"entries\" list")?,
     };
     Ok(list.iter().take(MAX).filter_map(Entry::from_json).collect())
 }
 
-/// Junta `incoming` em `list`: mesma chave substitui (mantendo a senha
-/// local), as novas entram no fim. Devolve quantas entraram ou mudaram.
+/// Merges `incoming` into `list`: the same key replaces (keeping the local
+/// password), new ones go at the end. Returns how many were added or changed.
 pub fn merge(list: &mut Vec<Entry>, incoming: Vec<Entry>) -> usize {
     let mut n = 0;
     for mut e in incoming {
@@ -230,8 +230,8 @@ pub fn merge(list: &mut Vec<Entry>, incoming: Vec<Entry>) -> usize {
     n
 }
 
-/// Troca a lista pela do servidor central, mantendo as senhas locais das
-/// conexoes que continuam nela.
+/// Replaces the list with the central server's, keeping the local passwords of
+/// the connections that remain in it.
 pub fn replace_from_remote(list: &mut Vec<Entry>, remote: Vec<Entry>) {
     let mut old = std::mem::take(list);
     for mut e in remote.into_iter().take(MAX) {
@@ -242,8 +242,8 @@ pub fn replace_from_remote(list: &mut Vec<Entry>, remote: Vec<Entry>) {
     }
 }
 
-/// Senha guardada: DPAPI do usuario no Windows, texto no arquivo privado
-/// nos demais.
+/// Stored password: the user's DPAPI on Windows, plain text in the private file
+/// elsewhere.
 mod secret {
     use serde_json::{Map, Value};
 
@@ -254,8 +254,8 @@ mod secret {
                 let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
                 o.insert("password_dpapi".into(), Value::String(hex));
             }
-            // sem DPAPI a senha nao e gravada (nunca em texto no Windows)
-            Err(e) => tracing::warn!("nao foi possivel cifrar a senha: {e}"),
+            // without DPAPI the password is not written (never as plain text on Windows)
+            Err(e) => tracing::warn!("could not encrypt the password: {e}"),
         }
     }
 
@@ -284,7 +284,7 @@ mod secret {
             CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
         };
 
-        /// DPAPI do usuario atual (so ele, nesta maquina, consegue abrir).
+        /// Current user's DPAPI (only that user, on this machine, can open it).
         pub fn crypt(data: &[u8], enc: bool) -> std::io::Result<Vec<u8>> {
             let input = CRYPT_INTEGER_BLOB {
                 cbData: u32::try_from(data.len()).map_err(std::io::Error::other)?,
@@ -294,8 +294,8 @@ mod secret {
                 cbData: 0,
                 pbData: std::ptr::null_mut(),
             };
-            // SAFETY: blobs validos durante a chamada; a saida e liberada
-            // com LocalFree depois de copiada
+            // SAFETY: blobs are valid during the call; the output is freed
+            // with LocalFree after being copied
             unsafe {
                 let ok = if enc {
                     CryptProtectData(
@@ -331,7 +331,7 @@ mod secret {
     #[cfg(not(windows))]
     mod imp {
         pub fn crypt(_: &[u8], _: bool) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("DPAPI so existe no Windows"))
+            Err(std::io::Error::other("DPAPI only exists on Windows"))
         }
     }
 }
@@ -351,9 +351,9 @@ mod tests {
     }
 
     #[test]
-    fn exportar_nao_leva_senha() {
-        let out = export(&[e("PC", "10.0.0.5", "segredo")]);
-        assert!(!out.contains("segredo"));
+    fn export_omits_password() {
+        let out = export(&[e("PC", "10.0.0.5", "secret")]);
+        assert!(!out.contains("secret"));
         assert!(!out.contains("password"));
         let back = parse(&out).unwrap();
         assert_eq!(back.len(), 1);
@@ -362,21 +362,21 @@ mod tests {
     }
 
     #[test]
-    fn importar_ignora_senha_e_entrada_sem_host() {
+    fn import_ignores_password_and_entry_without_host() {
         let v = parse(r#"[{"name":"a","host":"h","password":"x"},{"name":"b"}]"#).unwrap();
         assert_eq!(v.len(), 1);
         assert!(v[0].password.is_empty());
     }
 
     #[test]
-    fn juntar_mantem_senha_local() {
-        let mut l = vec![e("PC", "10.0.0.5", "segredo")];
-        let n = merge(&mut l, vec![e("pc", "10.0.0.9", ""), e("Outro", "h", "")]);
+    fn merge_keeps_local_password() {
+        let mut l = vec![e("PC", "10.0.0.5", "secret")];
+        let n = merge(&mut l, vec![e("pc", "10.0.0.9", ""), e("Other", "h", "")]);
         assert_eq!(n, 2);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].host, "10.0.0.9");
-        assert_eq!(l[0].password, "segredo");
-        replace_from_remote(&mut l, vec![e("Outro", "h2", "")]);
+        assert_eq!(l[0].password, "secret");
+        replace_from_remote(&mut l, vec![e("Other", "h2", "")]);
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].host, "h2");
     }

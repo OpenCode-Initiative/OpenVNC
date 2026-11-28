@@ -1,5 +1,5 @@
-//! Cliente VNC desktop: egui + wgpu. A rede roda numa task tokio
-//! (`openvnc-client`); a UI apenas le o quadro compartilhado e envia entrada.
+//! Desktop VNC client: egui + wgpu. Networking runs in a tokio task
+//! (`openvnc-client`); the UI only reads the shared frame and sends input.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -24,10 +24,10 @@ fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    // `openvnc-desktop [host]` conecta direto (senha via OPENVNC_PASSWORD)
+    // `openvnc-desktop [host]` connects directly (password via OPENVNC_PASSWORD)
     let target = std::env::args().nth(1);
-    // Com host na linha de comando o padrao e o renderer nativo (softbuffer,
-    // ~12 MB); OPENVNC_RENDERER=glow|wgpu volta para a GUI egui.
+    // With a host on the command line the default is the native renderer (softbuffer,
+    // ~12 MB); OPENVNC_RENDERER=glow|wgpu goes back to the egui GUI.
     let renderer = std::env::var("OPENVNC_RENDERER").unwrap_or_default();
     if let (Some(t), "" | "native") = (&target, renderer.as_str()) {
         if let Err(e) = run_native_renderer(t) {
@@ -46,8 +46,8 @@ fn main() -> eframe::Result<()> {
                 ))
                 .unwrap_or_default(),
             )),
-        // Padrao: OpenGL (glow), ~100 MB de RAM contra ~360 MB do wgpu
-        // sobre Vulkan medidos no Windows. OPENVNC_RENDERER=wgpu troca.
+        // Default: OpenGL (glow), ~100 MB of RAM versus ~360 MB for wgpu
+        // on Vulkan, measured on Windows. OPENVNC_RENDERER=wgpu switches.
         renderer: match std::env::var("OPENVNC_RENDERER").as_deref() {
             Ok("wgpu") => eframe::Renderer::Wgpu,
             _ => eframe::Renderer::Glow,
@@ -77,8 +77,8 @@ fn run_native_renderer(host: &str) -> anyhow::Result<()> {
     if let Ok(p) = std::env::var("OPENVNC_PASSWORD") {
         o.config.password = Some(Password::new(p));
     }
-    // OPENVNC_TLS=tofu (padrao)|tofu-accept|tls|pin:<sha256>|ca:<arquivo>|none,
-    // OPENVNC_USER=<dispositivo>. Sem TLS so quando pedido explicitamente (none).
+    // OPENVNC_TLS=tofu (default)|tofu-accept|tls|pin:<sha256>|ca:<file>|none,
+    // OPENVNC_USER=<device>. No TLS only when explicitly requested (none).
     let sec = std::env::var("OPENVNC_TLS").unwrap_or_default();
     let (mode, arg) = sec.split_once(':').unwrap_or((sec.as_str(), ""));
     let (mode, accept) = match mode {
@@ -88,25 +88,25 @@ fn run_native_renderer(host: &str) -> anyhow::Result<()> {
         "tofu-accept" => (Security::Tofu, true),
         "pin" => (Security::Pin, false),
         "ca" => (Security::Ca, false),
-        m => anyhow::bail!("OPENVNC_TLS invalido: {m}"),
+        m => anyhow::bail!("invalid OPENVNC_TLS: {m}"),
     };
     o.tls = build_tls(mode, arg, accept)?;
     o.config.username = std::env::var("OPENVNC_USER").ok().filter(|u| !u.is_empty());
     if o.tls.is_none() && o.config.username.is_some() {
-        anyhow::bail!("OPENVNC_USER exige OPENVNC_TLS");
+        anyhow::bail!("OPENVNC_USER requires OPENVNC_TLS");
     }
     native::run(o)
 }
 
-/// Remove caracteres de controle da area de transferencia recebida, exceto
-/// quebra de linha, tab e retorno de carro.
+/// Strips control characters from the received clipboard, except
+/// line feed, tab and carriage return.
 fn clean_clipboard(t: &str) -> String {
     t.chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
         .collect()
 }
 
-/// Modo de seguranca escolhido na tela de conexao.
+/// Security mode chosen on the connection screen.
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum Security {
     None,
@@ -117,7 +117,7 @@ enum Security {
 }
 
 impl Security {
-    /// Nome estavel (conexoes salvas).
+    /// Stable name (saved connections).
     fn id(self) -> &'static str {
         match self {
             Security::None => "none",
@@ -140,11 +140,11 @@ impl Security {
 
     fn label(self) -> &'static str {
         match self {
-            Security::None => "Sem TLS (legado)",
-            Security::WebPki => "TLS (CA publica)",
-            Security::Tofu => "TLS (confiar na 1a conexao)",
-            Security::Pin => "TLS (impressao fixa)",
-            Security::Ca => "TLS (CA propria, PEM)",
+            Security::None => "No TLS (legacy)",
+            Security::WebPki => "TLS (public CA)",
+            Security::Tofu => "TLS (trust on first connection)",
+            Security::Pin => "TLS (pinned fingerprint)",
+            Security::Ca => "TLS (own CA, PEM)",
         }
     }
 }
@@ -160,7 +160,7 @@ fn build_tls(mode: Security, arg: &str, accept_new: bool) -> anyhow::Result<Opti
         Security::Tofu => Trust::Tofu {
             store: KnownHosts::new(
                 KnownHosts::default_path()
-                    .ok_or_else(|| anyhow::anyhow!("sem diretorio para known_hosts"))?,
+                    .ok_or_else(|| anyhow::anyhow!("no directory for known_hosts"))?,
             ),
             accept_new,
         },
@@ -168,19 +168,19 @@ fn build_tls(mode: Security, arg: &str, accept_new: bool) -> anyhow::Result<Opti
     Ok(Some(ClientTls { trust }))
 }
 
-/// Falha de confianca TLS detectada no motivo da desconexao.
+/// TLS trust failure detected in the disconnect reason.
 enum TrustIssue {
-    /// Host novo em TOFU: pedir confirmacao da impressao digital.
+    /// New host under TOFU: ask to confirm the fingerprint.
     Unknown(String),
-    /// Certificado diferente do conhecido: bloqueia.
+    /// Certificate differs from the known one: block.
     Changed(String),
 }
 
 fn trust_issue(reason: &str) -> Option<TrustIssue> {
-    if reason.contains("CERTIFICADO MUDOU") {
+    if reason.contains("CERTIFICATE CHANGED") {
         return Some(TrustIssue::Changed(reason.to_string()));
     }
-    let i = reason.find("host desconhecido")?;
+    let i = reason.find("unknown host")?;
     let fp = reason[i..]
         .split("fingerprint ")
         .nth(1)
@@ -205,43 +205,43 @@ struct Remote {
     encrypted: bool,
     connected: bool,
     ended: bool,
-    /// recebeu ao menos um update de tela (sessao realmente aberta)
+    /// received at least one screen update (session really open)
     got_frame: bool,
     keys: input::KeyState,
     buttons: u8,
     last_pos: (u16, u16),
-    /// Cursor remoto (textura, ponto quente).
+    /// Remote cursor (texture, hotspot).
     cursor: Option<(egui::TextureHandle, egui::Vec2)>,
-    /// Conexao nativa de arquivos (aberta apos o RFB conectar, se houver TLS).
+    /// Native file connection (opened after RFB connects, if TLS is on).
     files: Option<transfer::FileLink>,
-    /// Endereco nativo e credenciais para abrir `files`.
+    /// Native address and credentials to open `files`.
     files_plan: Option<(String, NativeAuth)>,
     show_files: bool,
-    /// Explorador em dois paineis (criado ao abrir).
+    /// Two-pane explorer (created when opened).
     explorer: Option<explorer::Explorer>,
     show_explorer: bool,
     send_path: String,
-    /// Nome exibido na aba (nome do desktop remoto, ou o endereco).
+    /// Name shown on the tab (remote desktop name, or the address).
     label: String,
-    /// Seguranca usada nesta conexao (para abrir a conexao de arquivos).
+    /// Security used for this connection (to open the file connection).
     security: Security,
     tls_arg: String,
-    /// Conectou informando senha/token (para explicar recusas).
+    /// Connected with a password/token (to explain rejections).
     had_password: bool,
-    /// A janela ja foi ajustada ao tamanho remoto.
+    /// The window has already been fitted to the remote size.
     fitted: bool,
-    /// Gesto em andamento no mouse virtual.
+    /// Gesture in progress on the virtual mouse.
     touch: Touch,
-    /// Modificadores presos pela barra de teclas (keysyms ja enviados).
+    /// Modifiers latched by the key bar (keysyms already sent).
     latch: Vec<u32>,
-    /// Modo ultra rapido (8 bits de cor) nesta conexao.
+    /// Ultra fast mode (8-bit color) on this connection.
     fast: bool,
 }
 
-/// Estado do toque no mouse virtual: decide entre toque (clique), toque
-/// longo (botao direito), arrasto (move o cursor) e toque duplo + arrasto
-/// (segura o botao esquerdo).
-/// Liga ou desliga o modo ultra rapido da aba (troca ao vivo, sem reconectar).
+/// Touch state on the virtual mouse: decides between tap (click), long
+/// press (right button), drag (moves the cursor) and double tap + drag
+/// (holds the left button).
+/// Turns the tab's ultra fast mode on or off (switches live, no reconnect).
 fn set_fast(remote: &mut Remote, fast: bool) {
     if remote.fast != fast {
         remote.fast = fast;
@@ -251,31 +251,31 @@ fn set_fast(remote: &mut Remote, fast: bool) {
 
 #[derive(Default)]
 struct Touch {
-    /// Inicio do toque atual (tempo do egui).
+    /// Start of the current touch (egui time).
     start: Option<f64>,
-    /// Distancia percorrida no toque atual (pontos).
+    /// Distance traveled in the current touch (points).
     moved: f32,
-    /// Deslocamento ainda nao aplicado (dentro da folga).
+    /// Offset not yet applied (within the slop).
     pending: egui::Vec2,
     dragging: bool,
-    /// Botao direito ja enviado neste toque.
+    /// Right button already sent in this touch.
     long: bool,
-    /// Toque comecou logo apos outro: arrastar segura o botao esquerdo.
+    /// Touch started right after another: dragging holds the left button.
     hold: bool,
-    /// Botao esquerdo esta preso (arrasto com `hold`).
+    /// Left button is held (drag with `hold`).
     pressed: bool,
-    /// Dois dedos em algum momento deste toque.
+    /// Two fingers at some point during this touch.
     multi: bool,
-    /// Fim do ultimo toque simples.
+    /// End of the last single tap.
     last_tap: f64,
 }
 
 const REMOTE_FOCUS_ID: &str = "openvnc_remote_focus";
 const OSK_ID: &str = "openvnc_osk";
 
-/// Se o teclado virtual do celular deve aparecer: campos de texto sempre;
-/// na tela remota, so quando o botao "Teclado" esta ligado (senao cada
-/// toque do mouse virtual abriria o teclado).
+/// Whether the phone's on-screen keyboard should appear: always for text fields;
+/// on the remote screen, only when the "Keyboard" button is on (otherwise every
+/// virtual mouse tap would open the keyboard).
 #[allow(dead_code)]
 pub fn wants_soft_keyboard(ctx: &egui::Context) -> bool {
     let (remote, osk) = ctx.data(|d| {
@@ -294,15 +294,15 @@ pub fn wants_soft_keyboard(ctx: &egui::Context) -> bool {
     }
 }
 
-/// Chamado a cada quadro no celular; devolve as faixas (topo, base) cobertas
-/// pelas barras do sistema.
-/// Devolve as faixas (pontos) cobertas pelas barras do sistema:
-/// topo, base, esquerda e direita (deitado, a de navegacao fica do lado).
+/// Called every frame on the phone; returns the bands (top, bottom) covered
+/// by the system bars.
+/// Returns the bands (points) covered by the system bars:
+/// top, bottom, left and right (in landscape, the navigation bar is on the side).
 pub type MobileHook = Box<dyn FnMut(&egui::Context) -> [f32; 4]>;
 
-/// Ponto de entrada da GUI compartilhado com o app Android
-/// (`clients/android`): abre a tela de conexao com o mouse virtual ligado e
-/// chama `hook` a cada quadro (ex.: mostrar o teclado virtual).
+/// GUI entry point shared with the Android app
+/// (`clients/android`): opens the connection screen with the virtual mouse on and
+/// calls `hook` every frame (e.g. to show the on-screen keyboard).
 #[allow(dead_code)]
 pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Result<()> {
     struct Mobile {
@@ -311,11 +311,11 @@ pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Resu
     }
     impl eframe::App for Mobile {
         fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-            // o hook devolve as faixas (em pontos) cobertas pela barra de status
-            // e pela de navegacao; reservadas antes da UI para nada ficar por baixo
+            // the hook returns the bands (in points) covered by the status bar
+            // and the navigation bar; reserved before the UI so nothing ends up underneath
             let [top, bottom, left, right] = (self.hook)(ctx);
-            // alguns aparelhos informam uma faixa enorme no topo (deitado);
-            // a barra de status nunca passa de ~28 pontos, a de navegacao de ~56
+            // some devices report a huge band at the top (landscape);
+            // the status bar never exceeds ~28 points, the navigation bar ~56
             let top = top.min(28.0);
             let (bottom, left, right) = (bottom.min(56.0), left.min(56.0), right.min(56.0));
             let fill = egui::Frame::default().fill(ctx.style().visuals.panel_fill);
@@ -357,7 +357,7 @@ pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Resu
         opts,
         Box::new(move |cc| {
             ui_style(&cc.egui_ctx);
-            // telas pequenas: tudo um pouco maior para o dedo
+            // small screens: everything a bit bigger for fingers
             cc.egui_ctx.set_zoom_factor(1.0);
             let mut app = App::new();
             app.touchpad = true;
@@ -369,72 +369,72 @@ pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Resu
 
 struct App {
     rt: tokio::runtime::Runtime,
-    /// Celular: barra compacta e explorador em painel unico.
+    /// Phone: compact bar and single-pane explorer.
     mobile: bool,
     host: String,
     password: String,
     shared: bool,
     scale: Scale,
-    /// Mouse virtual: arrastar move o cursor remoto, toque clica (celular,
-    /// tablet, tela de toque).
+    /// Virtual mouse: dragging moves the remote cursor, tapping clicks (phone,
+    /// tablet, touch screen).
     touchpad: bool,
     touch_seen: bool,
-    /// Teclado virtual do celular para digitar na maquina remota.
+    /// Phone on-screen keyboard for typing on the remote machine.
     osk: bool,
-    /// Barra de teclas extras (Ctrl, Alt, Win, Tab, setas, F1 a F12).
+    /// Extra key bar (Ctrl, Alt, Win, Tab, arrows, F1 to F12).
     keybar: bool,
-    /// Modo ultra rapido nas novas conexoes (formulario).
+    /// Ultra fast mode for new connections (form).
     fast: bool,
     fullscreen: bool,
-    /// Aceita a area de transferencia enviada pelo servidor (so com a janela em foco).
+    /// Accepts the clipboard sent by the server (only while the window has focus).
     recv_clipboard: bool,
-    /// Confirmacao explicita para enviar a senha sem TLS.
+    /// Explicit confirmation to send the password without TLS.
     plain_ok: bool,
     error: Option<String>,
-    /// Conexoes abertas, uma por aba.
+    /// Open connections, one per tab.
     tabs: Vec<Remote>,
-    /// Aba ativa; None = tela de nova conexao.
+    /// Active tab; None = new connection screen.
     active: Option<usize>,
     security: Security,
-    /// Impressao (Pin) ou caminho do PEM (Ca).
+    /// Fingerprint (Pin) or PEM path (Ca).
     tls_arg: String,
     user: String,
-    /// Senha guardada enquanto se decide uma confirmacao TOFU.
+    /// Password kept while a TOFU confirmation is pending.
     pending_password: String,
     trust: Option<TrustIssue>,
-    /// Porta do protocolo nativo (arquivos); vazio = porta + 1.
+    /// Native protocol port (files); empty = port + 1.
     files_port: String,
-    /// Porta VNC usada quando o endereco nao traz uma.
+    /// VNC port used when the address has none.
     port: String,
-    /// Entrar com SSO da empresa (OIDC, protocolo nativo).
+    /// Sign in with company SSO (OIDC, native protocol).
     sso: bool,
-    /// CA extra (PEM) do provedor de identidade; vazio = CAs do sistema.
+    /// Extra CA (PEM) for the identity provider; empty = system CAs.
     sso_ca: String,
-    /// Login SSO em andamento.
+    /// SSO login in progress.
     sso_wait: Option<SsoWait>,
-    /// Modo servidor central da empresa.
+    /// Company central server mode.
     central: CentralUi,
-    /// Conexoes salvas.
+    /// Saved connections.
     cat: CatalogUi,
 }
 
-/// Estado das conexoes salvas.
+/// Saved connections state.
 #[derive(Default)]
 struct CatalogUi {
     list: Vec<catalog::Entry>,
-    /// Nome para salvar a conexao do formulario.
+    /// Name to save the form's connection under.
     name: String,
-    /// Guardar a senha junto (so neste aparelho).
+    /// Store the password too (on this device only).
     with_pw: bool,
-    /// Arquivo para exportar ou importar.
+    /// File to export or import.
     path: String,
-    /// JSON colado para importar.
+    /// Pasted JSON to import.
     paste: String,
-    /// Aviso da ultima acao.
+    /// Notice from the last action.
     msg: Option<String>,
-    /// Item aguardando confirmacao para excluir.
+    /// Item awaiting delete confirmation.
     del: Option<usize>,
-    /// Envio da lista ao servidor central em andamento.
+    /// Upload of the list to the central server in progress.
     sync: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
@@ -443,7 +443,7 @@ type CentralConn = Arc<(
     openvnc_security::central::Session,
 )>;
 
-/// Estado do modo "Servidor central da empresa".
+/// State of the "Company central server" mode.
 #[derive(Default)]
 struct CentralUi {
     on: bool,
@@ -451,44 +451,44 @@ struct CentralUi {
     ca: String,
     user: String,
     password: String,
-    /// Sessao aberta no central.
+    /// Session open on the central server.
     conn: Option<CentralConn>,
-    /// Maquinas liberadas para o usuario.
+    /// Machines allowed for the user.
     machines: Vec<openvnc_security::central::Machine>,
-    /// Tarefa em andamento (login ou ticket).
+    /// Task in progress (login or ticket).
     busy: Option<std::sync::mpsc::Receiver<CentralMsg>>,
-    /// Conta da sessao do sistema (lida uma vez; `Some(None)` = nenhuma
-    /// utilizavel para Kerberos).
+    /// System session account (read once; `Some(None)` = none
+    /// usable for Kerberos).
     account: Option<Option<openvnc_security::negotiate::Account>>,
-    /// "Usar outra conta": mostra usuario e senha mesmo com conta da sessao.
+    /// "Use another account": shows user and password even with a session account.
     other_account: bool,
 }
 
-/// Sessao, maquinas liberadas e conexoes salvas no central (None se o
-/// central nao tiver a rota).
+/// Session, allowed machines and connections saved on the central server (None if
+/// the central server lacks the route).
 type CentralLogin = (
     CentralConn,
     Vec<openvnc_security::central::Machine>,
     Option<Vec<serde_json::Value>>,
 );
 
-/// Respostas das tarefas do modo central.
+/// Replies from the central mode tasks.
 enum CentralMsg {
     Login(Result<CentralLogin, String>),
-    /// Login com a conta da sessao: `Ok(None)` = central sem Kerberos.
+    /// Login with the session account: `Ok(None)` = central server without Kerberos.
     Negotiate(Result<Option<CentralLogin>, String>),
     Ticket(Result<(openvnc_client::native::NativeOptions, String), String>),
 }
 
-/// Mensagens da tarefa de login SSO para a UI.
+/// Messages from the SSO login task to the UI.
 enum SsoMsg {
-    /// Codigo para aprovar: (url, codigo, validade em s).
+    /// Code to approve: (url, code, validity in s).
     Code(String, String, u64),
-    /// Terminou: opcoes autenticadas ou erro.
+    /// Finished: authenticated options or error.
     Done(Result<openvnc_client::native::NativeOptions, String>),
 }
 
-/// Login SSO aguardando aprovacao no navegador.
+/// SSO login awaiting approval in the browser.
 struct SsoWait {
     rx: std::sync::mpsc::Receiver<SsoMsg>,
     code: Option<(String, String, u64)>,
@@ -498,7 +498,7 @@ struct SsoWait {
     tls_arg: String,
 }
 
-/// Textos e campos maiores, com mais respiro.
+/// Larger text and fields, with more breathing room.
 fn ui_style(ctx: &egui::Context) {
     use egui::{FontFamily, FontId, TextStyle};
     ctx.all_styles_mut(|s| {
@@ -576,8 +576,8 @@ impl App {
         }
     }
 
-    /// Endereco final: se o campo ja traz porta ou display, vale como esta;
-    /// senao junta o host com a porta escolhida.
+    /// Final address: if the field already has a port or display, use it as is;
+    /// otherwise join the host with the chosen port.
     fn target(&self) -> String {
         let h = self.host.trim();
         let port = match self.port.trim() {
@@ -592,10 +592,10 @@ impl App {
                 h.to_string()
             }
         } else if colons > 2 || h.starts_with("::") {
-            // IPv6 sem colchetes
+            // IPv6 without brackets
             format!("[{h}]:{port}")
         } else if colons > 0 {
-            // host:display ou host::porta digitados a mao
+            // host:display or host::port typed by hand
             h.to_string()
         } else {
             format!("{h}::{port}")
@@ -625,12 +625,12 @@ impl App {
             }
         };
         if o.tls.is_none() && !self.user.is_empty() {
-            self.error = Some("usuario/dispositivo exige TLS".into());
+            self.error = Some("user/device requires TLS".into());
             return;
         }
         o.config.username = (!self.user.is_empty()).then(|| self.user.clone());
         if self.security == Security::Tofu && !accept_new {
-            // guarda a senha caso seja preciso reconectar apos confirmar o host
+            // keep the password in case we need to reconnect after confirming the host
             self.pending_password = self.password.clone();
         }
         let files_port = match self.files_port.trim() {
@@ -663,14 +663,14 @@ impl App {
         };
         if self.sso {
             let Some(tls) = o.tls.take() else {
-                self.error = Some("SSO exige TLS (escolha uma opcao de seguranca)".into());
+                self.error = Some("SSO requires TLS (choose a security option)".into());
                 return;
             };
             match files_port {
                 Ok(port) if port > 0 => {
                     self.start_sso(ctx, transfer::native_address(&addr, port), tls)
                 }
-                _ => self.error = Some("porta nativa invalida".into()),
+                _ => self.error = Some("invalid native port".into()),
             }
             return;
         }
@@ -689,7 +689,7 @@ impl App {
         self.push_tab(session, addr, label, sec, arg, files_plan, had_password);
     }
 
-    /// Inicia o login SSO (codigo de dispositivo) numa tarefa separada.
+    /// Starts the SSO login (device code) in a separate task.
     fn start_sso(&mut self, ctx: &egui::Context, addr: String, tls: ClientTls) {
         use openvnc_client::native::{NativeClient, NativeOptions, NativeTransport};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -698,7 +698,7 @@ impl App {
             p => match std::fs::read(p) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    self.error = Some(format!("CA do SSO ({p}): {e}"));
+                    self.error = Some(format!("SSO CA ({p}): {e}"));
                     return;
                 }
             },
@@ -743,7 +743,7 @@ impl App {
         });
     }
 
-    /// Tela de espera do SSO. Retorna true enquanto o login esta em andamento.
+    /// SSO waiting screen. Returns true while the login is in progress.
     fn sso_screen(&mut self, ctx: &egui::Context) -> bool {
         use std::sync::atomic::Ordering;
         let Some(w) = self.sso_wait.as_mut() else {
@@ -772,7 +772,7 @@ impl App {
                     self.push_tab(session, addr, w.label, w.security, w.tls_arg, None, false);
                 }
                 Err(e) if w.cancel.load(Ordering::Relaxed) => {
-                    tracing::info!("SSO cancelado: {e}");
+                    tracing::info!("SSO canceled: {e}");
                 }
                 Err(e) => match trust_issue(&e) {
                     Some(t) => self.trust = Some(t),
@@ -785,29 +785,29 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.heading("Entrar com a conta da empresa");
+                ui.heading("Sign in with your company account");
                 ui.add_space(12.0);
                 match &w.code {
                     None => {
                         ui.spinner();
-                        ui.label("consultando o servidor...");
+                        ui.label("contacting the server...");
                     }
                     Some((url, code, exp)) => {
                         ui.label(
-                            "Abra o endereco abaixo, entre com sua conta e confirme o codigo:",
+                            "Open the address below, sign in with your account and confirm the code:",
                         );
                         ui.add_space(8.0);
                         ui.hyperlink(url);
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new(code).size(30.0).strong().monospace());
-                        ui.label(egui::RichText::new(format!("valido por {exp} s")).weak());
+                        ui.label(egui::RichText::new(format!("valid for {exp} s")).weak());
                         ui.add_space(8.0);
                         ui.spinner();
                     }
                 }
                 ui.add_space(16.0);
                 if w.cancel.load(Ordering::Relaxed) {
-                    ui.label("cancelando...");
+                    ui.label("canceling...");
                 } else {
                     cancel = ui.button("Cancelar").clicked();
                 }
@@ -843,7 +843,7 @@ impl App {
             latch: Vec::new(),
             fast: self.fast,
             title: addr,
-            status: "conectando...".into(),
+            status: "connecting...".into(),
             legacy_auth: false,
             encrypted: false,
             connected: false,
@@ -863,7 +863,7 @@ impl App {
         self.active = Some(self.tabs.len() - 1);
     }
 
-    /// Remove a aba `i` e ajusta a aba ativa.
+    /// Removes tab `i` and adjusts the active tab.
     fn close_tab(&mut self, i: usize) {
         self.tabs.remove(i);
         self.active = match self.active {
@@ -874,7 +874,7 @@ impl App {
         };
     }
 
-    /// Processa os eventos de todas as conexoes (inclusive abas em segundo plano).
+    /// Processes events from all connections (including background tabs).
     fn pump(&mut self, ctx: &egui::Context) {
         let mut i = 0;
         while i < self.tabs.len() {
@@ -902,7 +902,7 @@ impl App {
                                         ctx.clone(),
                                     ));
                                 }
-                                Err(e) => tracing::warn!("arquivos: {e:#}"),
+                                Err(e) => tracing::warn!("files: {e:#}"),
                             }
                         }
                         remote.legacy_auth = legacy_auth;
@@ -913,7 +913,7 @@ impl App {
                         remote.status = format!("{name} ({width}x{height})");
                     }
                     SessionEvent::Disconnected { reason, .. } if trust_issue(&reason).is_some() => {
-                        // falha de confianca nunca e repetida em silencio
+                        // a trust failure is never retried silently
                         self.trust = trust_issue(&reason);
                         drop_tab = true;
                         break;
@@ -921,27 +921,29 @@ impl App {
                     SessionEvent::Disconnected { reason, retrying } => {
                         remote.connected = false;
                         remote.status = if retrying {
-                            format!("conexao perdida ({reason}); reconectando...")
+                            format!("connection lost ({reason}); reconnecting...")
                         } else {
                             remote.ended = true;
                             let r = reason.to_string();
-                            if r.contains("sub-tipo VeNCrypt") && !remote.had_password {
-                                "Este computador exige senha. Digite a senha de acesso \
-                                 remoto definida no servidor."
+                            if r.contains("VeNCrypt subtype") && !remote.had_password {
+                                "This computer requires a password. Enter the remote access \
+                                 password set on the server."
                                     .to_string()
                             } else if !remote.got_frame
-                                && (r.contains("close_notify") || r.contains("recusad"))
+                                && (r.contains("close_notify")
+                                    || r.contains("authentication rejected"))
                             {
-                                "O computador remoto recusou ou nao aprovou a conexao                                  (a pessoa na maquina precisa clicar em Permitir)."
+                                "The remote computer rejected or did not approve the connection \
+                                 (the person at the machine needs to click Allow)."
                                     .to_string()
                             } else {
-                                format!("desconectado: {r}")
+                                format!("disconnected: {r}")
                             }
                         };
                     }
                     SessionEvent::CutText(t) => {
-                        // so com a janela em foco, para o servidor nao trocar a area de
-                        // transferencia local em segundo plano
+                        // only while the window has focus, so the server cannot replace the
+                        // local clipboard in the background
                         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
                         if self.recv_clipboard && focused {
                             ctx.copy_text(clean_clipboard(&t));
@@ -972,7 +974,7 @@ impl App {
                 }
             }
             if !drop_tab && remote.ended && !remote.connected && !remote.got_frame {
-                // nunca chegou a mostrar a tela: volta ao formulario com o erro
+                // never got to show the screen: back to the form with the error
                 self.error = Some(remote.status.clone());
                 drop_tab = true;
             }
@@ -989,7 +991,7 @@ impl App {
         }
     }
 
-    /// Barra de abas: uma por conexao, mais "+" para abrir outra.
+    /// Tab bar: one per connection, plus "+" to open another.
     fn tab_bar(&mut self, ctx: &egui::Context) {
         let mut close = None;
         egui::TopBottomPanel::top("tabs")
@@ -1034,7 +1036,7 @@ impl App {
                                         }
                                         if ui
                                             .add(egui::Button::new("\u{2715}").frame(false))
-                                            .on_hover_text("Desconectar e fechar a aba")
+                                            .on_hover_text("Disconnect and close the tab")
                                             .clicked()
                                         {
                                             close = Some(i);
@@ -1048,7 +1050,7 @@ impl App {
                                     .selected(self.active.is_none())
                                     .min_size(egui::vec2(36.0, 30.0)),
                             )
-                            .on_hover_text("Nova conexao (Ctrl+T)");
+                            .on_hover_text("New connection (Ctrl+T)");
                         if plus.clicked() {
                             self.active = None;
                         }
@@ -1060,7 +1062,7 @@ impl App {
         }
     }
 
-    /// Dialogos de confianca TLS. Retorna true se um dialogo esta aberto.
+    /// TLS trust dialogs. Returns true if a dialog is open.
     fn trust_dialog(&mut self, ctx: &egui::Context) -> bool {
         let Some(issue) = &self.trust else {
             return false;
@@ -1069,19 +1071,19 @@ impl App {
         let mut accept = false;
         match issue {
             TrustIssue::Unknown(fp) => {
-                egui::Window::new("Servidor desconhecido")
+                egui::Window::new("Unknown server")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        ui.label(format!("Primeira conexao com {}.", self.host));
-                        ui.label("Confira a impressao digital SHA-256 com o administrador do servidor:");
+                        ui.label(format!("First connection to {}.", self.host));
+                        ui.label("Verify the SHA-256 fingerprint with the server administrator:");
                         ui.add_space(6.0);
                         ui.monospace(fp);
                         ui.add_space(6.0);
-                        ui.label("Ao aceitar, ela fica gravada em known_hosts e toda conexao futura exige o mesmo certificado.");
+                        ui.label("Once accepted, it is saved in known_hosts and every future connection requires the same certificate.");
                         ui.horizontal(|ui| {
-                            if ui.button("Aceitar e conectar").clicked() {
+                            if ui.button("Accept and connect").clicked() {
                                 accept = true;
                             }
                             if ui.button("Cancelar").clicked() {
@@ -1091,18 +1093,18 @@ impl App {
                     });
             }
             TrustIssue::Changed(reason) => {
-                egui::Window::new("CERTIFICADO DO SERVIDOR MUDOU")
+                egui::Window::new("SERVER CERTIFICATE CHANGED")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        ui.colored_label(egui::Color32::RED, "Conexao bloqueada.");
-                        ui.label("O certificado apresentado nao e o mesmo da conexao anterior. Pode ser um ataque (man-in-the-middle) ou uma troca legitima de certificado.");
+                        ui.colored_label(egui::Color32::RED, "Connection blocked.");
+                        ui.label("The certificate presented is not the same as on the previous connection. This may be an attack (man-in-the-middle) or a legitimate certificate change.");
                         ui.add_space(6.0);
                         ui.monospace(reason);
                         ui.add_space(6.0);
                         if let Some(p) = KnownHosts::default_path() {
-                            ui.label(format!("Se a troca foi legitima, confirme com o administrador e remova a linha do host em {}.", p.display()));
+                            ui.label(format!("If the change was legitimate, confirm with the administrator and remove the host line from {}.", p.display()));
                         }
                         if ui.button("Fechar").clicked() {
                             close = true;
@@ -1126,7 +1128,7 @@ impl App {
             return;
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Cartao centralizado: largura acompanha a janela (ate 460 px)
+            // Centered card: width follows the window (up to 460 px)
             let avail = ui.available_size();
             let w = (avail.x - 32.0).clamp(280.0, 520.0);
             let est = if self.security == Security::None {
@@ -1159,21 +1161,21 @@ impl App {
         });
     }
 
-    /// CA do central lida do arquivo (vazio = sistema); erro vai para a UI.
+    /// Central server CA read from the file (empty = system); errors go to the UI.
     fn central_ca(&mut self) -> Result<Option<Vec<u8>>, ()> {
         match self.central.ca.trim() {
             "" => Ok(None),
             p => match std::fs::read(p) {
                 Ok(b) => Ok(Some(b)),
                 Err(e) => {
-                    self.error = Some(format!("CA do servidor central ({p}): {e}"));
+                    self.error = Some(format!("central server CA ({p}): {e}"));
                     Err(())
                 }
             },
         }
     }
 
-    /// Login com a conta da sessao (Kerberos, sem senha) numa thread.
+    /// Login with the session account (Kerberos, no password) in a thread.
     fn central_login_negotiate(&mut self, ctx: &egui::Context) {
         let Ok(ca) = self.central_ca() else {
             return;
@@ -1199,7 +1201,7 @@ impl App {
         self.central.busy = Some(rx);
     }
 
-    /// Login no servidor central numa thread (chamadas HTTP bloqueantes).
+    /// Login to the central server in a thread (blocking HTTP calls).
     fn central_login(&mut self, ctx: &egui::Context) {
         let Ok(ca) = self.central_ca() else {
             return;
@@ -1226,8 +1228,8 @@ impl App {
         self.central.busy = Some(rx);
     }
 
-    /// Pede o ticket da maquina e prepara a conexao nativa (TLS fixado
-    /// pela impressao digital do catalogo, quando houver).
+    /// Requests the machine ticket and prepares the native connection (TLS pinned
+    /// to the catalog fingerprint, when present).
     fn central_open(&mut self, ctx: &egui::Context, m: openvnc_security::central::Machine) {
         use openvnc_client::native::{NativeOptions, NativeTransport};
         let Some(conn) = self.central.conn.clone() else {
@@ -1270,7 +1272,7 @@ impl App {
         self.central.busy = Some(rx);
     }
 
-    /// Processa a resposta pendente do modo central.
+    /// Processes the pending central mode reply.
     fn central_poll(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.central.busy else {
             return;
@@ -1287,13 +1289,13 @@ impl App {
         let msg = match msg {
             CentralMsg::Negotiate(Ok(Some(l))) => CentralMsg::Login(Ok(l)),
             CentralMsg::Negotiate(Ok(None)) => {
-                // central sem Kerberos: usuario e senha, sem alarde
+                // central server without Kerberos: user and password, quietly
                 self.central.other_account = true;
                 return;
             }
             CentralMsg::Negotiate(Err(e)) => {
                 self.central.other_account = true;
-                CentralMsg::Login(Err(format!("{e} (entre com usuario e senha)")))
+                CentralMsg::Login(Err(format!("{e} (sign in with user and password)")))
             }
             m => m,
         };
@@ -1304,7 +1306,7 @@ impl App {
                 if let Some(r) = remote {
                     let r: Vec<_> = r.iter().filter_map(catalog::Entry::from_json).collect();
                     if r.is_empty() {
-                        // primeira vez: leva a lista local para o central
+                        // first time: push the local list to the central server
                         if !self.cat.list.is_empty() {
                             self.catalog_push(ctx);
                         }
@@ -1312,10 +1314,10 @@ impl App {
                         catalog::replace_from_remote(&mut self.cat.list, r);
                         self.cat.del = None;
                         if let Err(e) = catalog::save(&self.cat.list) {
-                            self.cat.msg = Some(format!("conexoes salvas: {e:#}"));
+                            self.cat.msg = Some(format!("saved connections: {e:#}"));
                         } else {
                             self.cat.msg =
-                                Some("Conexoes salvas sincronizadas com o servidor central".into());
+                                Some("Saved connections synced with the central server".into());
                         }
                     }
                 }
@@ -1339,13 +1341,13 @@ impl App {
                 );
             }
             CentralMsg::Login(Err(e)) | CentralMsg::Ticket(Err(e)) => {
-                self.error = Some(format!("servidor central: {e}"));
+                self.error = Some(format!("central server: {e}"));
             }
             CentralMsg::Negotiate(_) => {}
         }
     }
 
-    /// Formulario do modo servidor central.
+    /// Central server mode form.
     fn central_form(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.central_poll(&ctx);
@@ -1355,20 +1357,20 @@ impl App {
         };
         let busy = self.central.busy.is_some();
         if self.central.conn.is_none() {
-            field(ui, "Endereco do servidor central");
+            field(ui, "Central server address");
             ui.add(
                 egui::TextEdit::singleline(&mut self.central.url)
-                    .hint_text("https://central.empresa.local:8443")
+                    .hint_text("https://central.company.local:8443")
                     .desired_width(f32::INFINITY),
             );
-            field(ui, "CA do servidor central (PEM, opcional)");
+            field(ui, "Central server CA (PEM, optional)");
             ui.add(
                 egui::TextEdit::singleline(&mut self.central.ca)
-                    .hint_text("vazio = certificados do sistema")
+                    .hint_text("empty = system certificates")
                     .desired_width(f32::INFINITY),
             );
-            // conta da sessao (maquina no dominio ou ticket Kerberos): entra
-            // sem senha; no Android nunca ha conta
+            // session account (domain-joined machine or Kerberos ticket): signs in
+            // without a password; Android never has one
             let account = self
                 .central
                 .account
@@ -1378,27 +1380,27 @@ impl App {
                 .clone();
             if let Some(a) = account.as_ref().filter(|_| !self.central.other_account) {
                 ui.add_space(8.0);
-                ui.label(format!("Conectado como {}", a.display));
+                ui.label(format!("Signed in as {}", a.display));
                 ui.add_space(8.0);
                 let ok = !busy && !self.central.url.trim().is_empty();
                 let btn =
-                    egui::Button::new("Entrar").min_size(egui::vec2(ui.available_width(), 40.0));
+                    egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
                 if ui
                     .add_enabled(ok, btn)
-                    .on_hover_text("Entra com a conta da sessao (Kerberos), sem pedir senha.")
+                    .on_hover_text("Signs in with the session account (Kerberos), without asking for a password.")
                     .clicked()
                 {
                     self.central_login_negotiate(&ctx);
                 }
-                if ui.link("Usar outra conta").clicked() {
+                if ui.link("Use another account").clicked() {
                     self.central.other_account = true;
                 }
                 self.central_status(ui, busy);
                 return;
             }
-            field(ui, "Usuario");
+            field(ui, "User");
             ui.add(egui::TextEdit::singleline(&mut self.central.user).desired_width(f32::INFINITY));
-            field(ui, "Senha");
+            field(ui, "Password");
             let p = ui.add(
                 egui::TextEdit::singleline(&mut self.central.password)
                     .password(true)
@@ -1410,13 +1412,13 @@ impl App {
                 && !self.central.user.trim().is_empty()
                 && !self.central.password.is_empty();
             let enter = p.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let btn = egui::Button::new("Entrar").min_size(egui::vec2(ui.available_width(), 40.0));
+            let btn = egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
             if (ui.add_enabled(ok, btn).clicked() || enter) && ok {
                 self.central_login(&ctx);
             }
             if let Some(a) = &account {
                 if ui
-                    .link(format!("Usar a conta da sessao ({})", a.display))
+                    .link(format!("Use the session account ({})", a.display))
                     .clicked()
                 {
                     self.central.other_account = false;
@@ -1430,15 +1432,15 @@ impl App {
                 .map(|c| c.1.display.clone().unwrap_or_else(|| c.1.user.clone()))
                 .unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.label(format!("Conectado como {who}"));
-                if ui.button("Sair").clicked() {
+                ui.label(format!("Signed in as {who}"));
+                if ui.button("Sign out").clicked() {
                     self.central.conn = None;
                     self.central.machines.clear();
                 }
             });
-            field(ui, "Maquinas liberadas");
+            field(ui, "Allowed machines");
             if self.central.machines.is_empty() {
-                ui.label(egui::RichText::new("nenhuma maquina liberada").weak());
+                ui.label(egui::RichText::new("no machines allowed").weak());
             }
             let mut pick = None;
             for m in &self.central.machines {
@@ -1461,7 +1463,7 @@ impl App {
         self.central_status(ui, busy);
     }
 
-    /// Indicador de tarefa em andamento e ultimo erro do modo central.
+    /// Progress indicator and last error of the central mode.
     fn central_status(&self, ui: &mut egui::Ui, busy: bool) {
         if busy {
             ui.add_space(8.0);
@@ -1473,7 +1475,7 @@ impl App {
         }
     }
 
-    /// Conexao do formulario como item do catalogo.
+    /// The form's connection as a catalog entry.
     fn form_entry(&self) -> catalog::Entry {
         catalog::Entry {
             name: self.cat.name.trim().to_string(),
@@ -1493,7 +1495,7 @@ impl App {
         }
     }
 
-    /// Preenche o formulario com uma conexao salva.
+    /// Fills the form with a saved connection.
     fn apply_entry(&mut self, e: &catalog::Entry) {
         self.cat.name = e.name.clone();
         self.host = e.host.clone();
@@ -1514,15 +1516,15 @@ impl App {
         self.error = None;
     }
 
-    /// Grava a lista local e, com sessao no central, envia para la.
+    /// Saves the local list and, with a central server session, uploads it there.
     fn catalog_changed(&mut self, ctx: &egui::Context) {
         if let Err(e) = catalog::save(&self.cat.list) {
-            self.cat.msg = Some(format!("nao foi possivel gravar as conexoes: {e:#}"));
+            self.cat.msg = Some(format!("could not save the connections: {e:#}"));
         }
         self.catalog_push(ctx);
     }
 
-    /// Envia a lista (sem senhas) ao servidor central, se houver sessao.
+    /// Sends the list (without passwords) to the central server, if there is a session.
     fn catalog_push(&mut self, ctx: &egui::Context) {
         let Some(conn) = self.central.conn.clone() else {
             return;
@@ -1554,13 +1556,13 @@ impl App {
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Ok(Err(e)) => {
                 self.cat.sync = None;
-                self.cat.msg = Some(format!("sincronizar com o servidor central: {e}"));
+                self.cat.msg = Some(format!("sync with the central server: {e}"));
             }
             _ => self.cat.sync = None,
         }
     }
 
-    /// Lista das conexoes salvas (topo do formulario).
+    /// Saved connections list (top of the form).
     fn saved_list(&mut self, ui: &mut egui::Ui) {
         self.catalog_poll();
         if self.cat.list.is_empty() {
@@ -1568,7 +1570,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let (mut open, mut edit, mut del) = (None, None, None);
-        let title = format!("Conexoes salvas ({})", self.cat.list.len());
+        let title = format!("Saved connections ({})", self.cat.list.len());
         let max_h = if self.mobile { 180.0 } else { 240.0 };
         let mut ask = self.cat.del;
         egui::CollapsingHeader::new(title)
@@ -1582,13 +1584,13 @@ impl App {
                             let layout = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(layout, |ui| {
                                 if ask == Some(i) {
-                                    if ui.button("Excluir?").clicked() {
+                                    if ui.button("Delete?").clicked() {
                                         del = Some(i);
                                     }
-                                } else if ui.button("X").on_hover_text("Excluir").clicked() {
+                                } else if ui.button("X").on_hover_text("Delete").clicked() {
                                     ask = Some(i);
                                 }
-                                if ui.button("Editar").clicked() {
+                                if ui.button("Edit").clicked() {
                                     edit = Some(i);
                                 }
                                 let lock = if e.password.is_empty() { "" } else { "  *" };
@@ -1596,7 +1598,7 @@ impl App {
                                 let b = egui::Button::new(t)
                                     .truncate()
                                     .min_size(egui::vec2(ui.available_width(), 32.0));
-                                if ui.add(b).on_hover_text("Conectar").clicked() {
+                                if ui.add(b).on_hover_text("Connect").clicked() {
                                     open = Some(i);
                                 }
                             });
@@ -1607,7 +1609,7 @@ impl App {
         if let Some(i) = del {
             self.cat.list.remove(i);
             self.cat.del = None;
-            self.cat.msg = Some("Conexao excluida".into());
+            self.cat.msg = Some("Connection deleted".into());
             self.catalog_changed(&ctx);
             return;
         }
@@ -1621,13 +1623,13 @@ impl App {
                 self.cat.msg = None;
                 self.connect(&ctx);
             } else if open.is_some() {
-                self.cat.msg = Some("Digite a senha e toque em Conectar".into());
+                self.cat.msg = Some("Enter the password and tap Connect".into());
             }
         }
         ui.add_space(4.0);
     }
 
-    /// Salvar a conexao do formulario e exportar ou importar a lista.
+    /// Save the form's connection and export or import the list.
     fn saved_tools(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.add_space(8.0);
@@ -1635,14 +1637,14 @@ impl App {
             let bw = 80.0;
             ui.add(
                 egui::TextEdit::singleline(&mut self.cat.name)
-                    .hint_text("nome para salvar (opcional)")
+                    .hint_text("name to save as (optional)")
                     .desired_width((ui.available_width() - bw - 10.0).max(60.0)),
             );
             let ok = !self.host.trim().is_empty();
-            let b = egui::Button::new("Salvar").min_size(egui::vec2(bw, 0.0));
+            let b = egui::Button::new("Save").min_size(egui::vec2(bw, 0.0));
             if ui
                 .add_enabled(ok, b)
-                .on_hover_text("Guarda esta conexao na lista")
+                .on_hover_text("Stores this connection in the list")
                 .clicked()
             {
                 let e = self.form_entry();
@@ -1656,66 +1658,66 @@ impl App {
                 }
                 self.cat.del = None;
                 self.cat.msg = Some(if full && !self.cat.list.iter().any(|x| x.key() == key) {
-                    format!("limite de {} conexoes salvas", catalog::MAX)
+                    format!("limit of {} saved connections", catalog::MAX)
                 } else {
-                    format!("Conexao \"{what}\" salva")
+                    format!("Connection \"{what}\" saved")
                 });
                 self.catalog_changed(&ctx);
             }
         });
-        ui.checkbox(&mut self.cat.with_pw, "Guardar a senha neste aparelho")
+        ui.checkbox(&mut self.cat.with_pw, "Store the password on this device")
             .on_hover_text(
-                "A senha fica so neste aparelho (cifrada no Windows). O arquivo \
-                 exportado e o servidor central nunca levam a senha.",
+                "The password stays on this device only (encrypted on Windows). The exported \
+                 file and the central server never get the password.",
             );
-        egui::CollapsingHeader::new("Exportar ou importar conexoes (JSON)").show(ui, |ui| {
-            ui.label(egui::RichText::new("O arquivo nunca leva as senhas.").weak());
+        egui::CollapsingHeader::new("Export or import connections (JSON)").show(ui, |ui| {
+            ui.label(egui::RichText::new("The file never contains the passwords.").weak());
             ui.add(
                 egui::TextEdit::singleline(&mut self.cat.path)
-                    .hint_text("caminho do arquivo .json")
+                    .hint_text("path to the .json file")
                     .desired_width(f32::INFINITY),
             );
             ui.horizontal_wrapped(|ui| {
                 let has_path = !self.cat.path.trim().is_empty();
                 let some = !self.cat.list.is_empty();
                 if ui
-                    .add_enabled(has_path && some, egui::Button::new("Exportar"))
+                    .add_enabled(has_path && some, egui::Button::new("Export"))
                     .clicked()
                 {
                     let p = self.cat.path.trim().to_string();
                     let r = std::fs::write(&p, catalog::export(&self.cat.list));
                     self.cat.msg = Some(match r {
-                        Ok(()) => format!("{} conexoes exportadas para {p}", self.cat.list.len()),
-                        Err(e) => format!("exportar ({p}): {e}"),
+                        Ok(()) => format!("{} connections exported to {p}", self.cat.list.len()),
+                        Err(e) => format!("export ({p}): {e}"),
                     });
                 }
                 if ui
-                    .add_enabled(has_path, egui::Button::new("Importar"))
+                    .add_enabled(has_path, egui::Button::new("Import"))
                     .clicked()
                 {
                     let p = self.cat.path.trim().to_string();
                     match std::fs::read_to_string(&p) {
                         Ok(t) => self.import_text(&ctx, &t),
-                        Err(e) => self.cat.msg = Some(format!("importar ({p}): {e}")),
+                        Err(e) => self.cat.msg = Some(format!("import ({p}): {e}")),
                     }
                 }
                 if ui
-                    .add_enabled(some, egui::Button::new("Copiar JSON"))
+                    .add_enabled(some, egui::Button::new("Copy JSON"))
                     .clicked()
                 {
                     ctx.copy_text(catalog::export(&self.cat.list));
-                    self.cat.msg = Some("JSON copiado (sem senhas)".into());
+                    self.cat.msg = Some("JSON copied (no passwords)".into());
                 }
             });
             ui.add(
                 egui::TextEdit::multiline(&mut self.cat.paste)
-                    .hint_text("ou cole o JSON aqui")
+                    .hint_text("or paste the JSON here")
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
             let pasted = !self.cat.paste.trim().is_empty();
             if ui
-                .add_enabled(pasted, egui::Button::new("Importar o texto colado"))
+                .add_enabled(pasted, egui::Button::new("Import the pasted text"))
                 .clicked()
             {
                 let t = std::mem::take(&mut self.cat.paste);
@@ -1733,7 +1735,7 @@ impl App {
                 let total = v.len();
                 let n = catalog::merge(&mut self.cat.list, v);
                 self.cat.del = None;
-                self.cat.msg = Some(format!("{n} de {total} conexoes importadas"));
+                self.cat.msg = Some(format!("{n} of {total} connections imported"));
                 if n > 0 {
                     self.catalog_changed(ctx);
                 }
@@ -1752,11 +1754,11 @@ impl App {
         }
         ui.vertical_centered(|ui| {
             ui.heading(egui::RichText::new("OpenVNC").size(26.0).strong());
-            ui.label(egui::RichText::new("Acesse outro computador").weak());
+            ui.label(egui::RichText::new("Access another computer").weak());
         });
         ui.add_space(6.0);
         if self.central.on {
-            if ui.button("< Conexao direta").clicked() {
+            if ui.button("< Direct connection").clicked() {
                 self.central.on = false;
             }
             self.central_form(ui);
@@ -1764,18 +1766,18 @@ impl App {
         }
         ui.add_space(4.0);
         self.saved_list(ui);
-        field(ui, "Endereco do computador");
+        field(ui, "Computer address");
         let r = ui
             .horizontal(|ui| {
                 let pw = 90.0;
                 let r = ui.add(big(egui::TextEdit::singleline(&mut self.host)
-                    .hint_text("ex.: 192.168.0.10 ou nome-do-pc")
+                    .hint_text("e.g. 192.168.0.10 or pc-name")
                     .desired_width(ui.available_width() - pw - 10.0)));
                 ui.add(big(egui::TextEdit::singleline(&mut self.port)
                     .hint_text("5900")
                     .desired_width(pw)))
                     .on_hover_text(
-                        "Porta do servidor (padrao 5900). So mude se o servidor usar outra.",
+                        "Server port (default 5900). Only change it if the server uses another one.",
                     );
                 r
             })
@@ -1783,20 +1785,20 @@ impl App {
         field(
             ui,
             if self.user.is_empty() {
-                "Senha"
+                "Password"
             } else {
-                "Token do dispositivo"
+                "Device token"
             },
         );
         let p = ui.add(big(egui::TextEdit::singleline(&mut self.password)
             .password(true)
-            .hint_text("senha de acesso remoto")
+            .hint_text("remote access password")
             .desired_width(f32::INFINITY)));
         ui.add_space(10.0);
-        egui::CollapsingHeader::new("Opcoes avancadas").show(ui, |ui| {
-            ui.checkbox(&mut self.central.on, "Servidor central da empresa")
-                .on_hover_text("Entra no servidor central OpenVNC e lista as maquinas liberadas.");
-            field(ui, "Seguranca");
+        egui::CollapsingHeader::new("Advanced options").show(ui, |ui| {
+            ui.checkbox(&mut self.central.on, "Company central server")
+                .on_hover_text("Signs in to the OpenVNC central server and lists the allowed machines.");
+            field(ui, "Security");
             egui::ComboBox::from_id_salt("sec")
                 .width(ui.available_width())
                 .selected_text(self.security.label())
@@ -1813,7 +1815,7 @@ impl App {
                 });
             match self.security {
                 Security::Pin => {
-                    field(ui, "Impressao digital SHA-256");
+                    field(ui, "SHA-256 fingerprint");
                     ui.add(big(egui::TextEdit::singleline(&mut self.tls_arg)
                         .hint_text("AB:CD:...")
                         .desired_width(f32::INFINITY)));
@@ -1821,44 +1823,44 @@ impl App {
                 Security::Ca => {
                     field(ui, "CA (PEM)");
                     ui.add(big(egui::TextEdit::singleline(&mut self.tls_arg)
-                        .hint_text("caminho do arquivo")
+                        .hint_text("file path")
                         .desired_width(f32::INFINITY)));
                 }
                 _ => {}
             }
             if self.security != Security::None {
                 ui.add_space(6.0);
-                ui.checkbox(&mut self.sso, "Entrar com a conta da empresa (SSO)")
+                ui.checkbox(&mut self.sso, "Sign in with your company account (SSO)")
                     .on_hover_text(
-                        "Login OIDC no navegador (Entra ID, Okta, Keycloak...). Usa o \
-                         protocolo nativo na porta de arquivos; a senha nao e usada.",
+                        "OIDC login in the browser (Entra ID, Okta, Keycloak...). Uses the \
+                         native protocol on the files port; the password is not used.",
                     );
                 if self.sso {
-                    field(ui, "CA do provedor SSO (opcional)");
+                    field(ui, "SSO provider CA (optional)");
                     ui.add(big(egui::TextEdit::singleline(&mut self.sso_ca)
-                        .hint_text("vazio = certificados do sistema")
+                        .hint_text("empty = system certificates")
                         .desired_width(f32::INFINITY)));
                 }
-                field(ui, "Usuario do dispositivo pareado");
+                field(ui, "Paired device user");
                 ui.add(big(egui::TextEdit::singleline(&mut self.user)
-                    .hint_text("vazio = entrar com a senha")
+                    .hint_text("empty = sign in with the password")
                     .desired_width(f32::INFINITY)));
-                field(ui, "Porta de arquivos");
+                field(ui, "Files port");
                 ui.add(big(egui::TextEdit::singleline(&mut self.files_port)
-                    .hint_text("automatica (porta + 1)")
+                    .hint_text("automatic (port + 1)")
                     .desired_width(f32::INFINITY)));
             }
             ui.add_space(6.0);
-            ui.checkbox(&mut self.shared, "Sessao compartilhada")
-                .on_hover_text("Permite que outras pessoas fiquem conectadas ao mesmo tempo.");
-            ui.checkbox(&mut self.fast, "Modo ultra rapido")
-                .on_hover_text("256 cores: imagem mais feia, mas bem mais leve e rapida (bom para jogos e redes lentas).");
+            ui.checkbox(&mut self.shared, "Shared session")
+                .on_hover_text("Lets other people stay connected at the same time.");
+            ui.checkbox(&mut self.fast, "Ultra fast mode")
+                .on_hover_text("256 colors: uglier image, but much lighter and faster (good for games and slow networks).");
         });
         let enter =
             (r.lost_focus() || p.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(16.0);
         let btn = egui::Button::new(
-            egui::RichText::new("Conectar")
+            egui::RichText::new("Connect")
                 .size(17.0)
                 .strong()
                 .color(egui::Color32::WHITE),
@@ -1870,7 +1872,7 @@ impl App {
         if plain_pw {
             ui.checkbox(
                 &mut self.plain_ok,
-                "Entendo que a senha sera enviada sem criptografia (sem TLS)",
+                "I understand the password will be sent unencrypted (no TLS)",
             );
         } else {
             self.plain_ok = false;
@@ -1884,8 +1886,8 @@ impl App {
             ui.add_space(10.0);
             ui.colored_label(
                 egui::Color32::from_rgb(220, 160, 0),
-                "Conexoes VNC legadas NAO sao criptografadas. Use um tunel SSH \
-                 (ssh -L 5901:localhost:5901 host) em redes nao confiaveis.",
+                "Legacy VNC connections are NOT encrypted. Use an SSH tunnel \
+                 (ssh -L 5901:localhost:5901 host) on untrusted networks.",
             );
         }
         if let Some(e) = &self.error {
@@ -1897,13 +1899,13 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // marcados de novo neste quadro pela sessao, se houver
+        // set again this frame by the session, if any
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new(REMOTE_FOCUS_ID), false);
             d.insert_temp(egui::Id::new(OSK_ID), false);
         });
         self.pump(ctx);
-        // Ctrl+T: nova conexao; Ctrl+Tab: proxima aba
+        // Ctrl+T: new connection; Ctrl+Tab: next tab
         let (new_tab, next_tab) = ctx.input(|i| {
             (
                 i.modifiers.ctrl && i.key_pressed(egui::Key::T),
@@ -1916,7 +1918,7 @@ impl eframe::App for App {
         if next_tab && !self.tabs.is_empty() {
             self.active = Some(self.active.map_or(0, |a| (a + 1) % self.tabs.len()));
         }
-        // celular conectado: tela cheia, as abas ficam no menu flutuante
+        // phone connected: full screen, the tabs live in the floating menu
         if !self.tabs.is_empty() && !(self.mobile && self.active.is_some()) {
             self.tab_bar(ctx);
         }
@@ -1941,13 +1943,13 @@ impl eframe::App for App {
             self.fullscreen = !self.fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
-        // tela de toque: liga o mouse virtual na primeira vez que tocarem
+        // touch screen: turn on the virtual mouse the first time it is touched
         if touched && !self.touch_seen {
             self.touch_seen = true;
             self.touchpad = true;
         }
         let remote = &mut self.tabs[i];
-        // primeira imagem: janela do tamanho remoto (limitada pela tela)
+        // first image: window sized to the remote (limited by the screen)
         if !remote.fitted && !self.fullscreen {
             if let Some(t) = &remote.texture {
                 remote.fitted = true;
@@ -2004,11 +2006,11 @@ impl eframe::App for App {
             let osk = self.osk;
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
         }
-        // aviso do servidor (ex.: Ctrl+Alt+Del recusado): fica ate fechar
+        // server notice (e.g. Ctrl+Alt+Del refused): stays until closed
         if let Some(f) = &remote.files {
             if let Some(text) = f.notice() {
                 let mut close = false;
-                egui::Window::new("Aviso do servidor")
+                egui::Window::new("Server notice")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
@@ -2021,7 +2023,7 @@ impl eframe::App for App {
                 }
             }
         }
-        // barra de teclas extras: ligada no menu ou junto com o teclado
+        // extra key bar: turned on in the menu or along with the keyboard
         if self.keybar || (self.osk && self.touch_seen) {
             for k in keybar::show(ctx, &mut remote.latch) {
                 remote.session.send(Command::Key(k));
@@ -2029,23 +2031,23 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("bar").show_animated(ctx, !mobile, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Desconectar").clicked() {
+                if ui.button("Disconnect").clicked() {
                     disconnect = true;
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.scale, Scale::Fit, "Ajustar");
+                ui.selectable_value(&mut self.scale, Scale::Fit, "Fit");
                 ui.selectable_value(&mut self.scale, Scale::Native, "1:1");
                 if let Some(t) = &remote.texture {
                     if ui
-                        .button("Janela")
-                        .on_hover_text("Ajusta a janela a resolucao remota, sem passar da tela")
+                        .button("Window")
+                        .on_hover_text("Fits the window to the remote resolution, without exceeding the screen")
                         .clicked()
                     {
                         fit_window(ui.ctx(), t.size_vec2());
                     }
                 }
                 if ui
-                    .toggle_value(&mut self.fullscreen, "Tela cheia")
+                    .toggle_value(&mut self.fullscreen, "Full screen")
                     .on_hover_text("F11")
                     .changed()
                 {
@@ -2053,28 +2055,28 @@ impl eframe::App for App {
                         .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 ui.toggle_value(&mut self.touchpad, "Touchpad").on_hover_text(
-                    "Mouse virtual: arraste para mover, toque para clicar, toque longo = botao direito, dois dedos = rolagem",
+                    "Virtual mouse: drag to move, tap to click, long press = right button, two fingers = scroll",
                 );
                 if self.touch_seen {
-                    ui.toggle_value(&mut self.osk, "Teclado")
-                        .on_hover_text("Abre o teclado do celular para digitar no computador remoto");
+                    ui.toggle_value(&mut self.osk, "Keyboard")
+                        .on_hover_text("Opens the phone keyboard to type on the remote computer");
                 }
-                ui.toggle_value(&mut self.keybar, "Teclas")
-                    .on_hover_text("Barra com Ctrl, Alt, Win, Tab, Esc, setas e F1 a F12");
+                ui.toggle_value(&mut self.keybar, "Keys")
+                    .on_hover_text("Bar with Ctrl, Alt, Win, Tab, Esc, arrows and F1 to F12");
                 let mut fast = remote.fast;
-                ui.toggle_value(&mut fast, "Ultra rapido")
-                    .on_hover_text("256 cores: imagem mais feia, mas bem mais leve e rapida (jogos, redes lentas)");
+                ui.toggle_value(&mut fast, "Ultra fast")
+                    .on_hover_text("256 colors: uglier image, but much lighter and faster (games, slow networks)");
                 set_fast(remote, fast);
                 let osk = self.osk;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
-                ui.toggle_value(&mut self.recv_clipboard, "Receber area de transferencia")
+                ui.toggle_value(&mut self.recv_clipboard, "Receive clipboard")
                     .on_hover_text(
-                        "Copia para este computador o texto copiado na maquina remota (so com a janela em foco)",
+                        "Copies text copied on the remote machine to this computer (only while the window has focus)",
                     );
                 ui.separator();
                 if remote.files.is_some() {
-                    ui.toggle_value(&mut remote.show_files, "Arquivos");
-                    ui.toggle_value(&mut remote.show_explorer, "Explorador");
+                    ui.toggle_value(&mut remote.show_files, "Files");
+                    ui.toggle_value(&mut remote.show_explorer, "Explorer");
                     if let Some(link) = &remote.files {
                         explorer::lock_toggle(ui, link, false);
                     }
@@ -2085,10 +2087,10 @@ impl eframe::App for App {
                 if remote.encrypted {
                     ui.colored_label(egui::Color32::from_rgb(80, 180, 80), "TLS");
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "sem criptografia");
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "unencrypted");
                 }
                 if remote.legacy_auth {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "VNC Auth (DES) fraca");
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "weak VNC Auth (DES)");
                 }
             });
         });
@@ -2151,7 +2153,7 @@ impl eframe::App for App {
                     if touchpad {
                         draw_virtual_cursor(ui, remote, rect, size);
                     }
-                    // cursor remoto (pseudo-encoding Cursor) desenhado localmente
+                    // remote cursor (Cursor pseudo-encoding) drawn locally
                     let hover = resp.hover_pos().filter(|_| !touchpad);
                     if let (Some((cur, hot)), Some(pos)) = (&remote.cursor, hover) {
                         let min = pos - *hot * k;
@@ -2185,22 +2187,22 @@ impl eframe::App for App {
     }
 }
 
-/// TLS da conexao de arquivos. No TOFU, fixa o certificado ja aceito para o
-/// endereco RFB (e o mesmo servidor, em outra porta).
+/// TLS for the files connection. With TOFU, pins the certificate already accepted
+/// for the RFB address (same server, different port).
 fn files_tls(mode: Security, arg: &str, rfb_addr: &str) -> anyhow::Result<ClientTls> {
     if mode == Security::Tofu {
         let store = KnownHosts::new(
             KnownHosts::default_path()
-                .ok_or_else(|| anyhow::anyhow!("sem diretorio para known_hosts"))?,
+                .ok_or_else(|| anyhow::anyhow!("no directory for known_hosts"))?,
         );
         let fp = store
             .get(rfb_addr)?
-            .ok_or_else(|| anyhow::anyhow!("host ainda nao confirmado"))?;
+            .ok_or_else(|| anyhow::anyhow!("host not confirmed yet"))?;
         return Ok(ClientTls {
             trust: Trust::Pinned(fp),
         });
     }
-    build_tls(mode, arg, false)?.ok_or_else(|| anyhow::anyhow!("arquivos exigem TLS"))
+    build_tls(mode, arg, false)?.ok_or_else(|| anyhow::anyhow!("files require TLS"))
 }
 
 fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut String) {
@@ -2211,19 +2213,19 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
         .resizable(true)
         .default_width(300.0)
         .show(ctx, |ui| {
-            ui.heading("Arquivos");
+            ui.heading("Files");
             ui.label(egui::RichText::new(&s.status).small().weak());
             ui.separator();
             ui.add_enabled_ui(s.connected, |ui| {
-                ui.label("Enviar ao servidor (ou arraste arquivos para a janela):");
+                ui.label("Upload to the server (or drag files onto the window):");
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(send_path)
-                            .hint_text("caminho do arquivo")
+                            .hint_text("file path")
                             .desired_width(ui.available_width() - 60.0),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Enviar").clicked() || enter) && !send_path.trim().is_empty() {
+                    if (ui.button("Upload").clicked() || enter) && !send_path.trim().is_empty() {
                         let p = send_path.trim().trim_matches('"').to_string();
                         link.offer(std::path::PathBuf::from(p));
                         send_path.clear();
@@ -2232,10 +2234,10 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
             });
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("Recebidos em {}", link.download_dir.display()))
+                    egui::RichText::new(format!("Received in {}", link.download_dir.display()))
                         .small(),
                 );
-                if ui.small_button("Abrir pasta").clicked() {
+                if ui.small_button("Open folder").clicked() {
                     let _ = std::fs::create_dir_all(&link.download_dir);
                     open_path(&link.download_dir);
                 }
@@ -2243,14 +2245,14 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
             for (id, name, size) in &s.offers {
                 ui.separator();
                 ui.label(format!(
-                    "O servidor quer enviar {name} ({})",
+                    "The server wants to send {name} ({})",
                     transfer::human(*size)
                 ));
                 ui.horizontal(|ui| {
-                    if ui.button("Aceitar").clicked() {
+                    if ui.button("Accept").clicked() {
                         link.accept(*id);
                     }
-                    if ui.button("Recusar").clicked() {
+                    if ui.button("Decline").clicked() {
                         link.reject(*id);
                     }
                 });
@@ -2258,12 +2260,12 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if s.items.is_empty() {
-                    ui.label(egui::RichText::new("Nenhuma transferencia ainda.").weak());
+                    ui.label(egui::RichText::new("No transfers yet.").weak());
                 }
                 for i in s.items.iter().rev() {
                     let arrow = match i.dir {
-                        transfer::Dir::Up => "enviar",
-                        transfer::Dir::Down => "receber",
+                        transfer::Dir::Up => "upload",
+                        transfer::Dir::Down => "download",
                     };
                     ui.label(egui::RichText::new(&i.name).strong());
                     let frac = if i.size == 0 {
@@ -2276,14 +2278,14 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
                         i.done as f32 / i.size as f32
                     };
                     ui.add(egui::ProgressBar::new(frac).text(format!(
-                        "{arrow}: {} de {}",
+                        "{arrow}: {} of {}",
                         transfer::human(i.done),
                         transfer::human(i.size)
                     )));
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&i.state).small());
                         if let Some(p) = &i.path {
-                            if ui.small_button("Abrir").clicked() {
+                            if ui.small_button("Open").clicked() {
                                 open_path(p);
                             }
                         }
@@ -2294,7 +2296,7 @@ fn files_panel(ctx: &egui::Context, link: &transfer::FileLink, send_path: &mut S
         });
 }
 
-/// Abre um arquivo ou pasta no gerenciador do sistema.
+/// Opens a file or folder in the system file manager.
 fn open_path(p: &std::path::Path) {
     #[cfg(windows)]
     let r = std::process::Command::new("explorer").arg(p).spawn();
@@ -2303,7 +2305,7 @@ fn open_path(p: &std::path::Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(p).spawn();
     if let Err(e) = r {
-        tracing::warn!("abrir {}: {e}", p.display());
+        tracing::warn!("open {}: {e}", p.display());
     }
 }
 
@@ -2321,13 +2323,13 @@ fn sync_texture(ctx: &egui::Context, remote: &mut Remote) {
         return;
     }
     let damage = std::mem::take(&mut f.damage);
-    let tex = remote.texture.as_mut().expect("textura");
+    let tex = remote.texture.as_mut().expect("texture");
     for r in damage {
         let r = r.clip_to(fb.width(), fb.height());
         if r.is_empty() {
             continue;
         }
-        // atualizacao parcial: so a regiao alterada sobe para a GPU
+        // partial update: only the changed region is uploaded to the GPU
         let mut px = Vec::with_capacity(r.area() as usize * 4);
         for y in r.y..r.y + r.height {
             let o = usize::from(y) * fb.stride() + usize::from(r.x) * 4;
@@ -2341,13 +2343,13 @@ fn sync_texture(ctx: &egui::Context, remote: &mut Remote) {
     }
 }
 
-/// Ajusta a janela ao tamanho remoto `size`, sem passar de 90% do monitor.
+/// Fits the window to the remote size `size`, without exceeding 90% of the monitor.
 fn fit_window(ctx: &egui::Context, size: egui::Vec2) {
     let (monitor, maximized) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().maximized));
     if maximized == Some(true) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
     }
-    // barra de ferramentas e abas
+    // toolbar and tabs
     let chrome = egui::vec2(0.0, 64.0);
     let want = size + chrome;
     let max = monitor.map_or(want, |m| m * 0.9);
@@ -2356,9 +2358,9 @@ fn fit_window(ctx: &egui::Context, size: egui::Vec2) {
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner));
 }
 
-/// Mouse virtual (modo touchpad): arrastar move o cursor remoto de forma
-/// relativa, toque = clique esquerdo, toque longo ou clique secundario =
-/// botao direito, dois dedos = rolagem.
+/// Virtual mouse (touchpad mode): dragging moves the remote cursor
+/// relatively, tap = left click, long press or secondary click =
+/// right button, two fingers = scroll.
 fn touchpad_input(
     ui: &egui::Ui,
     remote: &mut Remote,
@@ -2372,8 +2374,8 @@ fn touchpad_input(
             .session
             .send(Command::Pointer(PointerEvent { buttons, x, y }));
     };
-    // folga de movimento (pontos) que ainda conta como toque parado, tempo
-    // do toque longo e intervalo maximo entre toques do toque duplo
+    // movement slack (points) that still counts as a stationary tap, long
+    // press time and maximum interval between taps of a double tap
     const SLOP: f32 = 14.0;
     const LONG: f64 = 0.55;
     const DOUBLE: f64 = 0.4;
@@ -2386,11 +2388,11 @@ fn touchpad_input(
         }
         return;
     }
-    // Nao usa resp.clicked()/dragged()/long_touched(): o egui decide o alvo
-    // com o layout do quadro anterior (o primeiro toque depois de o teclado
-    // fechar era perdido) e qualquer tremida do dedo acima de 6 px virava
-    // arrasto, movendo o cursor e estragando o clique duplo. Aqui o toque e
-    // decidido pela origem, pelo tempo e pela distancia percorrida.
+    // Does not use resp.clicked()/dragged()/long_touched(): egui picks the target
+    // using the previous frame's layout (the first tap after the keyboard
+    // closed was lost) and any finger jitter above 6 px became a
+    // drag, moving the cursor and breaking the double click. Here the tap is
+    // decided by its origin, its duration and the distance traveled.
     let (down, delta, origin, now) = ui.input(|i| {
         (
             i.pointer.primary_down(),
@@ -2399,7 +2401,7 @@ fn touchpad_input(
             i.time,
         )
     });
-    // o toque comeca na imagem e fora de menus/janelas por cima dela
+    // the touch starts on the image and outside menus/windows on top of it
     let on_image = |o: egui::Pos2| {
         rect.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
     };
@@ -2447,7 +2449,7 @@ fn touchpad_input(
             send(remote, 1);
         }
         if step != egui::Vec2::ZERO {
-            // ganho 1.5: atravessa a tela sem tirar o dedo varias vezes
+            // gain 1.5: crosses the screen without lifting the finger several times
             remote.last_pos = touch_move(remote.last_pos, step, size, rect.width());
             send(remote, if pressed { 1 } else { 0 });
         }
@@ -2455,7 +2457,7 @@ fn touchpad_input(
             send(remote, 4);
             send(remote, 0);
         }
-        // o toque longo dispara sem evento novo: pede outro quadro
+        // the long press fires without a new event: request another frame
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     } else if remote.touch.start.take().is_some() {
@@ -2469,25 +2471,25 @@ fn touchpad_input(
             send(remote, 0);
         }
     }
-    // mouse de verdade com o mouse virtual ligado: botao direito
+    // real mouse with the virtual mouse on: right button
     if resp.secondary_clicked() {
         send(remote, 4);
         send(remote, 0);
     }
 }
 
-/// Shift, Ctrl, Alt, Win e AltGr (nao soltam os presos da barra).
+/// Shift, Ctrl, Alt, Win and AltGr (they do not release the keys latched on the bar).
 fn is_modifier(ks: u32) -> bool {
     matches!(ks, 0xffe1..=0xffee | 0xfe03)
 }
 
-/// Escala que faz a tela remota `size` caber inteira em `avail`, sem distorcer.
+/// Scale that makes the remote screen `size` fit entirely in `avail`, without distortion.
 fn fit_scale(avail: egui::Vec2, size: egui::Vec2) -> f32 {
     (avail.x / size.x).min(avail.y / size.y).max(0.01)
 }
 
-/// Nova posicao do cursor virtual apos arrastar `delta` (pixels da janela)
-/// numa imagem de largura `shown`; ganho 1.5 e limitada a tela remota.
+/// New virtual cursor position after dragging `delta` (window pixels)
+/// on an image of width `shown`; gain 1.5, clamped to the remote screen.
 fn touch_move(last: (u16, u16), delta: egui::Vec2, size: egui::Vec2, shown: f32) -> (u16, u16) {
     let d = delta * (1.5 * size.x / shown.max(1.0));
     let nx = (f32::from(last.0) + d.x).clamp(0.0, size.x - 1.0);
@@ -2495,13 +2497,13 @@ fn touch_move(last: (u16, u16), delta: egui::Vec2, size: egui::Vec2, shown: f32)
     (nx as u16, ny as u16)
 }
 
-/// Botao de rolagem (RFB: 8 = cima, 16 = baixo) para o deslocamento de dois
-/// dedos; ignora tremidas de ate 4 px.
+/// Scroll button (RFB: 8 = up, 16 = down) for a two-finger
+/// movement; ignores jitter of up to 4 px.
 fn scroll_bit(dy: f32) -> Option<u8> {
     (dy.abs() > 4.0).then_some(if dy > 0.0 { 8 } else { 16 })
 }
 
-/// Seta desenhada na posicao remota quando o mouse e virtual.
+/// Arrow drawn at the remote position when the mouse is virtual.
 fn draw_virtual_cursor(ui: &egui::Ui, remote: &Remote, rect: egui::Rect, size: egui::Vec2) {
     let (x, y) = remote.last_pos;
     let p = rect.min
@@ -2533,8 +2535,8 @@ fn handle_input(
     let osk = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(egui::Id::new(OSK_ID)).unwrap_or(false));
-    // Com o teclado do celular ligado, a tela remota recebe o que for
-    // digitado mesmo depois do toque no botao "Teclado".
+    // With the phone keyboard on, the remote screen receives what is
+    // typed even after tapping the "Keyboard" button.
     if resp.clicked() || resp.drag_started() || (osk && !resp.has_focus()) {
         resp.request_focus();
     }
@@ -2554,7 +2556,7 @@ fn handle_input(
             .send(Command::Pointer(PointerEvent { buttons, x, y }));
     };
     let hovered = resp.hovered();
-    tracing::trace!(focus = resp.has_focus(), n = events.len(), "entrada");
+    tracing::trace!(focus = resp.has_focus(), n = events.len(), "input");
     for ev in &events {
         match ev {
             egui::Event::PointerMoved(p) if rect.contains(*p) && !touchpad => {
@@ -2590,7 +2592,7 @@ fn handle_input(
         }
     }
     if resp.has_focus() {
-        // impede que Tab/setas movam o foco do egui
+        // keeps Tab/arrows from moving the egui focus
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 resp.id,
@@ -2605,13 +2607,13 @@ fn handle_input(
         let mods = ui.input(|i| i.modifiers);
         let keys = remote.keys.translate(&events, mods);
         if !keys.is_empty() {
-            tracing::debug!(n = keys.len(), "teclas enviadas");
+            tracing::debug!(n = keys.len(), "keys sent");
         }
         let typed = keys.iter().any(|k| k.down && !is_modifier(k.keysym));
         for k in keys {
             remote.session.send(Command::Key(k));
         }
-        // Ctrl/Alt/Win presos na barra valem so para a proxima tecla
+        // Ctrl/Alt/Win latched on the bar apply only to the next key
         if typed {
             for k in keybar::release(&mut remote.latch) {
                 remote.session.send(Command::Key(k));
@@ -2629,47 +2631,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detecta_falhas_de_confianca() {
-        let r =
-            "tls: host desconhecido h:5900 (fingerprint AA:BB); confira e aceite explicitamente";
+    fn detects_trust_failures() {
+        let r = "tls: unknown host h:5900 (fingerprint AA:BB); verify and accept explicitly";
         assert!(matches!(trust_issue(r), Some(TrustIssue::Unknown(f)) if f == "AA:BB"));
-        let r = "CERTIFICADO MUDOU: esperado AA, recebido BB";
+        let r = "CERTIFICATE CHANGED: expected AA, got BB";
         assert!(matches!(trust_issue(r), Some(TrustIssue::Changed(_))));
         assert!(trust_issue("connection refused").is_none());
     }
 
     #[test]
-    fn ajustar_cabe_na_janela_sem_distorcer() {
-        let tela = egui::vec2(1920.0, 1080.0);
-        // celular em pe: limitado pela largura
-        let k = fit_scale(egui::vec2(390.0, 800.0), tela);
+    fn fit_fits_window_without_distortion() {
+        let screen = egui::vec2(1920.0, 1080.0);
+        // phone in portrait: limited by width
+        let k = fit_scale(egui::vec2(390.0, 800.0), screen);
         assert!((k - 390.0 / 1920.0).abs() < 1e-6);
-        assert!(tela.y * k <= 800.0);
-        // janela maior que a tela remota: amplia
-        assert!((fit_scale(egui::vec2(3840.0, 2160.0), tela) - 2.0).abs() < 1e-6);
-        // janela minimizada nao zera a escala
-        assert!(fit_scale(egui::vec2(0.0, 0.0), tela) > 0.0);
+        assert!(screen.y * k <= 800.0);
+        // window larger than the remote screen: scales up
+        assert!((fit_scale(egui::vec2(3840.0, 2160.0), screen) - 2.0).abs() < 1e-6);
+        // minimized window does not zero the scale
+        assert!(fit_scale(egui::vec2(0.0, 0.0), screen) > 0.0);
     }
 
     #[test]
-    fn mouse_virtual_move_relativo_e_fica_na_tela() {
-        let tela = egui::vec2(1920.0, 1080.0);
-        // imagem exibida com 390 px: 10 px de dedo = 10 * 1.5 * 1920/390
-        let p = touch_move((100, 100), egui::vec2(10.0, 0.0), tela, 390.0);
+    fn virtual_mouse_moves_relative_and_stays_on_screen() {
+        let screen = egui::vec2(1920.0, 1080.0);
+        // image shown at 390 px: 10 px of finger = 10 * 1.5 * 1920/390
+        let p = touch_move((100, 100), egui::vec2(10.0, 0.0), screen, 390.0);
         assert_eq!(p, (100 + (10.0 * 1.5 * 1920.0 / 390.0) as u16, 100));
         assert_eq!(
-            touch_move((5, 5), egui::vec2(-500.0, -500.0), tela, 390.0),
+            touch_move((5, 5), egui::vec2(-500.0, -500.0), screen, 390.0),
             (0, 0)
         );
         assert_eq!(
-            touch_move((1900, 1000), egui::vec2(900.0, 900.0), tela, 390.0),
+            touch_move((1900, 1000), egui::vec2(900.0, 900.0), screen, 390.0),
             (1919, 1079)
         );
-        assert!(touch_move((7, 7), egui::vec2(1.0, 1.0), tela, 0.0).0 > 7);
+        assert!(touch_move((7, 7), egui::vec2(1.0, 1.0), screen, 0.0).0 > 7);
     }
 
     #[test]
-    fn dois_dedos_rolam_e_ignoram_tremida() {
+    fn two_fingers_scroll_and_ignore_jitter() {
         assert_eq!(scroll_bit(3.0), None);
         assert_eq!(scroll_bit(-4.0), None);
         assert_eq!(scroll_bit(12.0), Some(8));

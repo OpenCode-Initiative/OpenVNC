@@ -1,10 +1,10 @@
-//! Protocolo nativo OpenVNC (RFC 0001) sobre QUIC, com fallback TCP+TLS
-//! na mesma porta.
+//! OpenVNC native protocol (RFC 0001) over QUIC, with a TCP+TLS fallback
+//! on the same port.
 //!
-//! No QUIC cada canal logico e um stream proprio (controle, entrada,
-//! graficos); no TCP+TLS todas as mensagens compartilham o stream. Os dois
-//! transportes alimentam a mesma sessao: leitores empurram mensagens numa
-//! fila de entrada e escritores drenam as filas de saida.
+//! On QUIC each logical channel is its own stream (control, input,
+//! graphics); on TCP+TLS all messages share the stream. Both transports
+//! feed the same session: readers push messages into an input queue and
+//! writers drain the output queues.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -28,25 +28,25 @@ use tokio::sync::mpsc;
 
 use crate::{diff, Frame, Input, Shared};
 
-/// Quadros enviados sem confirmacao (controle de fluxo).
+/// Frames sent without acknowledgment (flow control).
 const WINDOW: u64 = 2;
-/// Lado dos tiles do quadro completo.
+/// Tile side for the full frame.
 const TILE: u16 = 64;
-/// Tempo maximo para hello + autenticacao.
-/// Sem mudancas por este tempo apos video, a tela e reenviada sem perdas.
+/// Maximum time for hello + authentication.
+/// With no changes for this long after video, the screen is resent lossless.
 const REFINE_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
-/// Percentual da tela que precisa mudar para usar video.
+/// Percentage of the screen that must change to use video.
 #[cfg(feature = "h264")]
 const VIDEO_THRESHOLD_PCT: u64 = 25;
-/// Taxa alvo do H.264 em bit/s.
+/// H.264 target bitrate in bit/s.
 #[cfg(feature = "h264")]
 const VIDEO_BITRATE: u32 = 8_000_000;
 
-/// Estado de video H.264 de uma sessao.
+/// H.264 video state of a session.
 struct Video {
     #[cfg_attr(not(feature = "h264"), allow(dead_code))]
     enabled: bool,
-    /// O cliente tem uma imagem com perdas ainda nao refinada.
+    /// The client has a lossy image not yet refined.
     lossy: bool,
     #[cfg(feature = "h264")]
     enc: Option<openvnc_codecs::video::H264Encoder>,
@@ -62,8 +62,8 @@ impl Video {
         }
     }
 
-    /// Decide se a mudanca vai como video. Retorna o retangulo H.264 de tela
-    /// inteira, ou `None` para seguir com tiles sem perdas.
+    /// Decides whether the change goes as video. Returns the full-screen H.264
+    /// rectangle, or `None` to continue with lossless tiles.
     #[cfg(feature = "h264")]
     fn frame(
         &mut self,
@@ -110,14 +110,14 @@ impl Video {
     }
 }
 
-/// Payload maximo aceito antes da autenticacao (limita memoria de
-/// clientes anonimos).
+/// Maximum payload accepted before authentication (limits memory of
+/// anonymous clients).
 const PREAUTH_MAX_PAYLOAD: u32 = 64 * 1024;
 
-/// Liga o limite normal de payload depois da autenticacao.
+/// Turns on the normal payload limit after authentication.
 type AuthFlag = Arc<std::sync::atomic::AtomicBool>;
 
-/// Listeners nativos ja ligados.
+/// Native listeners already bound.
 pub struct Listeners {
     endpoint: quinn::Endpoint,
     tcp: TcpListener,
@@ -125,21 +125,21 @@ pub struct Listeners {
 }
 
 impl Listeners {
-    /// Endereco efetivo (UDP e TCP usam a mesma porta).
+    /// Effective address (UDP and TCP use the same port).
     pub fn local_addr(&self) -> anyhow::Result<SocketAddr> {
         Ok(self.endpoint.local_addr()?)
     }
 }
 
-/// Liga QUIC (UDP) em `addr` e TCP+TLS na mesma porta.
+/// Binds QUIC (UDP) on `addr` and TCP+TLS on the same port.
 pub async fn bind(addr: SocketAddr, cfg: &crate::Config) -> anyhow::Result<Listeners> {
     let id = crate::identity(cfg)?;
-    let endpoint = quic::server_endpoint(addr, &id).context("ligando QUIC")?;
+    let endpoint = quic::server_endpoint(addr, &id).context("binding QUIC")?;
     let real = endpoint.local_addr()?;
     let tcp = TcpListener::bind(real)
         .await
-        .with_context(|| format!("ligando TCP+TLS nativo em {real}"))?;
-    tracing::info!(addr = %real, fingerprint = %id.fingerprint(), "protocolo nativo (QUIC + TCP/TLS)");
+        .with_context(|| format!("binding native TCP+TLS on {real}"))?;
+    tracing::info!(addr = %real, fingerprint = %id.fingerprint(), "native protocol (QUIC + TCP/TLS)");
     Ok(Listeners {
         endpoint,
         tcp,
@@ -147,7 +147,7 @@ pub async fn bind(addr: SocketAddr, cfg: &crate::Config) -> anyhow::Result<Liste
     })
 }
 
-/// Aceita conexoes nos dois transportes ate o endpoint fechar.
+/// Accepts connections on both transports until the endpoint closes.
 pub async fn serve(l: Listeners, sh: Arc<Shared>) {
     let Listeners {
         endpoint,
@@ -161,7 +161,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
                 continue;
             };
             if !sh2.cfg.peer_allowed(peer.ip()) {
-                tracing::warn!(%peer, "fora da rede local; recusado (nativo)");
+                tracing::warn!(%peer, "outside the local network; refused (native)");
                 sh2.audit.record(
                     "rejected",
                     &[("peer", &peer.to_string()), ("reason", "lan_only")],
@@ -183,7 +183,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             let acc = acceptor.clone();
             let sh = sh2.clone();
             tokio::spawn(async move {
-                // prazo unico: TLS + handshake + autenticacao
+                // single deadline: TLS + handshake + authentication
                 let deadline = tokio::time::Instant::now() + crate::AUTH_TIMEOUT;
                 let Some(_slot) = Slot::take(&sh, &peer.to_string(), peer.ip()) else {
                     return;
@@ -191,11 +191,11 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
                 let tls = match tokio::time::timeout_at(deadline, acc.accept(sock)).await {
                     Ok(Ok(s)) => s,
                     Ok(Err(e)) => {
-                        tracing::info!(%peer, "TLS nativo falhou: {e}");
+                        tracing::info!(%peer, "native TLS failed: {e}");
                         return;
                     }
                     Err(_) => {
-                        tracing::info!(%peer, "TLS nativo: timeout");
+                        tracing::info!(%peer, "native TLS: timeout");
                         return;
                     }
                 };
@@ -225,7 +225,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             Ok(Some(s)) => s,
             Ok(None) => break,
             Err(e) => {
-                tracing::info!("QUIC: conexao recusada: {e}");
+                tracing::info!("QUIC: connection refused: {e}");
                 continue;
             }
         };
@@ -234,10 +234,11 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             let addr = s.connection.remote_address();
             let peer = addr.to_string();
             if !sh.cfg.peer_allowed(addr.ip()) {
-                tracing::warn!(%peer, "fora da rede local; recusado (quic)");
+                tracing::warn!(%peer, "outside the local network; refused (quic)");
                 sh.audit
                     .record("rejected", &[("peer", &peer), ("reason", "lan_only")]);
-                s.connection.close(5u32.into(), b"fora da rede local");
+                s.connection
+                    .close(5u32.into(), b"outside the local network");
                 return;
             }
             if sh
@@ -247,13 +248,12 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             {
                 sh.audit
                     .record("rejected", &[("peer", &peer), ("reason", "lockout")]);
-                s.connection
-                    .close(5u32.into(), b"bloqueado temporariamente");
+                s.connection.close(5u32.into(), b"temporarily blocked");
                 return;
             }
             let deadline = tokio::time::Instant::now() + crate::AUTH_TIMEOUT;
             let Some(_slot) = Slot::take(&sh, &peer, addr.ip()) else {
-                s.connection.close(4u32.into(), b"limite de clientes");
+                s.connection.close(4u32.into(), b"client limit");
                 return;
             };
             let (in_tx, in_rx) = mpsc::channel(256);
@@ -271,27 +271,27 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             .await;
             let _ = wc.await;
             let _ = wg.await;
-            s.connection.close(0u32.into(), b"fim");
+            s.connection.close(0u32.into(), b"end");
         });
     }
     tcp_task.abort();
 }
 
-/// Reserva uma vaga no limite de clientes e no limite por IP; libera no
-/// drop.
+/// Reserves a slot in the client limit and in the per-IP limit; releases it
+/// on drop.
 struct Slot<'a>(&'a Shared, #[allow(dead_code)] crate::IpSlot);
 
 impl<'a> Slot<'a> {
     fn take(sh: &'a Shared, peer: &str, ip: std::net::IpAddr) -> Option<Self> {
         let Some(ip_slot) = sh.per_ip.take(ip) else {
-            tracing::warn!(%peer, "limite de conexoes por IP; recusado (nativo)");
+            tracing::warn!(%peer, "per-IP connection limit; refused (native)");
             sh.audit
                 .record("rejected", &[("peer", peer), ("reason", "max_per_ip")]);
             return None;
         };
         if sh.clients.fetch_add(1, Ordering::SeqCst) >= sh.cfg.max_clients {
             sh.clients.fetch_sub(1, Ordering::SeqCst);
-            tracing::warn!(%peer, "limite de clientes; recusado (nativo)");
+            tracing::warn!(%peer, "client limit; refused (native)");
             sh.audit
                 .record("rejected", &[("peer", peer), ("reason", "max_clients")]);
             return None;
@@ -312,13 +312,13 @@ async fn reader<R: AsyncRead + Unpin>(r: R, tx: mpsc::Sender<Message>, authed: A
     use tokio::io::AsyncBufReadExt as _;
     let mut r = tokio::io::BufReader::new(r);
     loop {
-        // espera chegar dado antes de escolher o limite: o quadro que vem
-        // logo apos o AuthResult ja usa o limite normal
+        // waits for data to arrive before picking the limit: the frame that
+        // comes right after the AuthResult already uses the normal limit
         match r.fill_buf().await {
             Ok([]) | Err(_) => break,
             Ok(_) => {}
         }
-        // antes de autenticar so aceita quadros pequenos
+        // before authenticating, only accepts small frames
         let max = if authed.load(Ordering::Acquire) {
             DEFAULT_MAX_PAYLOAD
         } else {
@@ -356,16 +356,16 @@ async fn run_session(
     ctrl: mpsc::Sender<Message>,
     gfx: mpsc::Sender<Message>,
 ) {
-    tracing::info!(%peer, transport, "nativo: conectado");
+    tracing::info!(%peer, transport, "native: connected");
     sh.audit
         .record("connect", &[("peer", peer), ("transport", transport)]);
     match session(sh, peer, deadline, authed, inbox, &ctrl, &gfx).await {
         Ok(()) => {
-            tracing::info!(%peer, "nativo: desconectado");
+            tracing::info!(%peer, "native: disconnected");
             sh.audit.record("disconnect", &[("peer", peer)]);
         }
         Err(e) => {
-            tracing::info!(%peer, "nativo: desconectado: {e:#}");
+            tracing::info!(%peer, "native: disconnected: {e:#}");
             sh.audit.record(
                 "disconnect",
                 &[("peer", peer), ("error", &format!("{e:#}"))],
@@ -374,10 +374,10 @@ async fn run_session(
     }
 }
 
-/// Metodos de autenticacao oferecidos pela configuracao.
+/// Authentication methods offered by the configuration.
 fn methods(sh: &Shared) -> Vec<u8> {
     let mut m = Vec::new();
-    // require_central: so o ticket do servidor central
+    // require_central: only the central server ticket
     if sh.cfg.require_central {
         if sh.oidc.is_some() {
             m.push(auth_method::OIDC);
@@ -399,14 +399,14 @@ fn methods(sh: &Shared) -> Vec<u8> {
     m
 }
 
-/// Comparacao em tempo constante para o tamanho dado.
+/// Constant-time comparison for the given length.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Permissoes da sessao vindas do ticket do servidor central. Sem
-/// ticket do central (`perms: None`) vale tudo o que a configuracao
-/// local permite.
+/// Session permissions coming from the central server ticket. Without a
+/// central ticket (`perms: None`), everything the local configuration
+/// allows applies.
 #[derive(Debug, Clone, Default)]
 struct SessionPerms {
     perms: Option<Vec<String>>,
@@ -426,8 +426,8 @@ impl SessionPerms {
     }
 }
 
-/// Confere as credenciais e devolve o usuario efetivo. `Err` traz o motivo
-/// (sem o segredo).
+/// Checks the credentials and returns the effective user. `Err` carries the
+/// reason (without the secret).
 fn check_auth(
     sh: &Shared,
     peer: &str,
@@ -445,21 +445,21 @@ fn check_auth(
                     ("method", &method.to_string()),
                 ],
             );
-            return Err("metodo nao permitido: require_central so aceita ticket do central".into());
+            return Err("method not allowed: require_central only accepts a central ticket".into());
         }
-        return Err("metodo nao permitido".into());
+        return Err("method not allowed".into());
     }
     if method == auth_method::OIDC {
         let Some(v) = &sh.oidc else {
-            return Err("SSO desligado".into());
+            return Err("SSO disabled".into());
         };
         return match v.verify(secret) {
             Ok(id) => {
                 sh.audit
                     .record("oidc_auth", &[("peer", peer), ("user", &id.user)]);
-                // com central_machine_id o ticket precisa trazer permissoes
+                // with central_machine_id the ticket must carry permissions
                 let perms = match (&sh.cfg.central_machine_id, id.perms) {
-                    (Some(_), None) => return Err("ticket sem permissoes".into()),
+                    (Some(_), None) => return Err("ticket without permissions".into()),
                     (_, p) => p,
                 };
                 Ok((id.user, SessionPerms { perms, ask: id.ask }))
@@ -468,7 +468,7 @@ fn check_auth(
                 let why = e.to_string();
                 sh.audit
                     .record("oidc_auth_failed", &[("peer", peer), ("reason", &why)]);
-                Err(format!("SSO recusado: {why}"))
+                Err(format!("SSO refused: {why}"))
             }
         };
     }
@@ -486,7 +486,7 @@ fn check_local(
         auth_method::NONE => Ok(()),
         auth_method::PASSWORD if !user.is_empty() && user != crate::config::REMOTE_USER => {
             let Some(cmd) = sh.cfg.ext_auth() else {
-                return Err("contas de usuario desligadas (sem auth_command)".into());
+                return Err("user accounts disabled (no auth_command)".into());
             };
             let t = std::time::Duration::from_secs(sh.cfg.auth_timeout_secs);
             let r = crate::extauth::check(cmd, t, user, peer, secret);
@@ -510,12 +510,12 @@ fn check_local(
             if ok {
                 Ok(())
             } else {
-                Err("senha incorreta".into())
+                Err("wrong password".into())
             }
         }
         auth_method::DEVICE => {
             let Some(st) = &sh.devices else {
-                return Err("pareamento desligado".into());
+                return Err("pairing disabled".into());
             };
             match st.verify(user, secret) {
                 Verdict::Ok => Ok(()),
@@ -524,11 +524,11 @@ fn check_local(
                         "device_auth_failed",
                         &[("peer", peer), ("device", user), ("reason", v.as_str())],
                     );
-                    Err(format!("dispositivo recusado: {}", v.as_str()))
+                    Err(format!("device refused: {}", v.as_str()))
                 }
             }
         }
-        _ => Err("metodo desconhecido".into()),
+        _ => Err("unknown method".into()),
     }
 }
 
@@ -541,7 +541,7 @@ async fn close(ctrl: &mpsc::Sender<Message>, code: u16, reason: &str) {
         .await;
 }
 
-/// Hello + autenticacao. Devolve se o cliente aceita ZLIB.
+/// Hello + authentication. Returns whether the client accepts ZLIB.
 async fn handshake(
     sh: &Shared,
     peer: &str,
@@ -556,17 +556,12 @@ async fn handshake(
         name,
     }) = inbox.recv().await
     else {
-        close(ctrl, close_code::PROTOCOL_ERROR, "esperava CLIENT_HELLO").await;
-        bail!("esperava CLIENT_HELLO");
+        close(ctrl, close_code::PROTOCOL_ERROR, "expected CLIENT_HELLO").await;
+        bail!("expected CLIENT_HELLO");
     };
     if !(min_version..=max_version).contains(&PROTOCOL_VERSION) {
-        close(
-            ctrl,
-            close_code::UNSUPPORTED_VERSION,
-            "versao nao suportada",
-        )
-        .await;
-        bail!("versao {min_version}..={max_version} nao suportada");
+        close(ctrl, close_code::UNSUPPORTED_VERSION, "unsupported version").await;
+        bail!("version {min_version}..={max_version} not supported");
     }
     let mut ours = vec![capability::TILE_RAW, capability::TILE_ZLIB];
     if cfg!(feature = "h264") {
@@ -584,7 +579,7 @@ async fn handshake(
     if sh.input.is_some() {
         ours.push(capability::INPUT_LOCK);
         ours.push(capability::SCREEN_SELECT);
-        // avisos sobre a entrada (ex.: Ctrl+Alt+Del recusado)
+        // notices about input (e.g. Ctrl+Alt+Del refused)
         ours.push(capability::NOTICE);
     }
     let caps: Vec<u32> = capabilities
@@ -623,11 +618,11 @@ async fn handshake(
         secret,
     }) = inbox.recv().await
     else {
-        close(ctrl, close_code::PROTOCOL_ERROR, "esperava AUTH_REQUEST").await;
-        bail!("esperava AUTH_REQUEST");
+        close(ctrl, close_code::PROTOCOL_ERROR, "expected AUTH_REQUEST").await;
+        bail!("expected AUTH_REQUEST");
     };
     let checked = if method == auth_method::OIDC || sh.cfg.ext_auth().is_some() {
-        // pode fazer rede ou rodar programa: fora das threads do runtime
+        // may do network calls or run a program: off the runtime threads
         tokio::task::block_in_place(|| check_auth(sh, peer, method, &user, &secret))
     } else {
         check_auth(sh, peer, method, &user, &secret)
@@ -644,12 +639,12 @@ async fn handshake(
             })
             .await?;
             close(ctrl, close_code::AUTH_FAILED, &reason).await;
-            bail!("autenticacao: {reason}");
+            bail!("authentication: {reason}");
         }
     };
     sh.audit
         .record("auth_ok", &[("peer", peer), ("user", &user)]);
-    // libera quadros grandes antes de o cliente saber do sucesso
+    // allows large frames before the client learns of the success
     authed.store(true, Ordering::Release);
     if let Some(ip) = crate::lockout::peer_ip(peer) {
         sh.lockout.success(ip);
@@ -674,15 +669,20 @@ async fn session(
     let (caps, no_auth, user, perms) =
         tokio::time::timeout_at(deadline, handshake(sh, peer, &mut inbox, ctrl, authed))
             .await
-            .map_err(|_| anyhow::anyhow!("timeout no handshake"))??;
-    // sem credencial, so com autorizacao local (allow_attended)
+            .map_err(|_| anyhow::anyhow!("handshake timeout"))??;
+    // no credential, only with local authorization (allow_attended)
     if !perms.has("view") {
         sh.audit.record(
             "rejected",
-            &[("peer", peer), ("reason", "sem_permissao_view")],
+            &[("peer", peer), ("reason", "no_view_permission")],
         );
-        close(ctrl, close_code::AUTH_FAILED, "sem permissao de ver a tela").await;
-        bail!("ticket sem permissao view");
+        close(
+            ctrl,
+            close_code::AUTH_FAILED,
+            "no permission to view the screen",
+        )
+        .await;
+        bail!("ticket without view permission");
     }
     let control = perms.has("control");
     let mut input_denied = false;
@@ -690,7 +690,7 @@ async fn session(
         "session_perms",
         &[("peer", peer), ("user", &user), ("perms", &perms.label())],
     );
-    // o central pode exigir ou dispensar a aprovacao local
+    // the central server may require or waive local approval
     let ask = match perms.ask {
         Some(a) => a,
         None => sh.cfg.ask_before_accept,
@@ -703,11 +703,11 @@ async fn session(
     if ask && approval.is_none() {
         sh.audit
             .record("rejected", &[("peer", peer), ("reason", "local_user")]);
-        close(ctrl, close_code::AUTH_FAILED, "recusado pelo usuario local").await;
-        bail!("recusado pelo usuario local");
+        close(ctrl, close_code::AUTH_FAILED, "refused by the local user").await;
+        bail!("refused by the local user");
     }
-    // no auxiliar SYSTEM, arquivos so como o usuario logado (sem usuario:
-    // recusados); fora dele, o token do processo
+    // in the SYSTEM helper, files only as the logged-on user (no user:
+    // refused); outside it, the process token
     let file_user = crate::userctx::FileUser::for_connection();
     let files_ok = caps.contains(&capability::FILE_TRANSFER) && perms.has("files");
     let mut inbound = (files_ok && sh.cfg.files_receive).then(|| {
@@ -728,7 +728,7 @@ async fn session(
         file_user.profile(),
     );
     let lock_ok = control && sh.input.is_some() && caps.contains(&capability::INPUT_LOCK);
-    // so quem controla recebe avisos (eles falam da entrada que mandou)
+    // only whoever controls gets notices (they are about the input it sent)
     let mut notices =
         (control && caps.contains(&capability::NOTICE)).then(crate::notice::subscribe);
     let mut lock: Option<Locked> = None;
@@ -788,7 +788,7 @@ async fn session(
         }
         tokio::select! {
             m = inbox.recv() => { last_seen = std::time::Instant::now();
-                // acao do usuario (nao conta confirmacao de quadro nem keepalive)
+                // user action (frame acks and keepalives do not count)
                 if !matches!(
                     m,
                     None | Some(Message::FrameAck { .. } | Message::Ping { .. } | Message::Pong { .. })
@@ -799,12 +799,12 @@ async fn session(
                 None => return Ok(()),
                 Some(Message::FrameAck { seq: s }) => {
                     if s > seq {
-                        bail!("FRAME_ACK de quadro nao enviado");
+                        bail!("FRAME_ACK for a frame not sent");
                     }
                     acked = acked.max(s);
                 }
                 Some(Message::InputEvent(ev)) => {
-                    // sem permissao de controle: so assiste
+                    // no control permission: view only
                     if control {
                         forward(sh, ev);
                     } else if !input_denied {
@@ -818,35 +818,35 @@ async fn session(
                 Some(Message::FileOffer { id, name, size }) => {
                     let r = match &mut inbound {
                         Some(i) => file_user.run(|| i.offer(id, &name, size)).and_then(|r| r),
-                        None => Err("recebimento de arquivos desabilitado".into()),
+                        None => Err("receiving files is disabled".into()),
                     };
                     match &r {
-                        Ok(dest) => tracing::info!(%peer, "recebendo {name} ({size} bytes) em {}", dest.display()),
-                        Err(e) => tracing::info!(%peer, "recusado {name}: {e}"),
+                        Ok(dest) => tracing::info!(%peer, "receiving {name} ({size} bytes) into {}", dest.display()),
+                        Err(e) => tracing::info!(%peer, "refused {name}: {e}"),
                     }
                     ctrl.send(Message::FileAccept { id, accept: r.is_ok() }).await?;
                 }
                 Some(Message::FileChunk { id, offset, data }) => {
-                    let Some(i) = &mut inbound else { bail!("FILE_CHUNK sem transferencia") };
+                    let Some(i) = &mut inbound else { bail!("FILE_CHUNK without a transfer") };
                     if let Err(e) = file_user.run(|| i.chunk(id, offset, &data)).and_then(|r| r) {
-                        tracing::warn!(%peer, "arquivo {id} descartado: {e}");
+                        tracing::warn!(%peer, "file {id} discarded: {e}");
                     }
                 }
                 Some(Message::FileEnd { id, sha256 }) => {
-                    let Some(i) = &mut inbound else { bail!("FILE_END sem transferencia") };
+                    let Some(i) = &mut inbound else { bail!("FILE_END without a transfer") };
                     match file_user.run(|| i.end(id, &sha256)).and_then(|r| r) {
                         Ok(f) => {
                             let path = f.path.display().to_string();
-                            tracing::info!(%peer, "arquivo recebido: {path}");
+                            tracing::info!(%peer, "file received: {path}");
                             sh.audit.record("file_received", &[("peer", peer), ("path", &path), ("size", &f.size.to_string())]);
                         }
-                        Err(e) => tracing::warn!(%peer, "arquivo {id} descartado: {e}"),
+                        Err(e) => tracing::warn!(%peer, "file {id} discarded: {e}"),
                     }
                 }
                 Some(Message::FileAccept { id, accept }) => outbound.answer(id, accept, ctrl.clone()),
                 Some(Message::FsRequest { id, op }) => {
-                    // sincrono e na mesma thread: a personificacao nao
-                    // atravessa nenhum await
+                    // synchronous and on the same thread: the impersonation
+                    // does not cross any await
                     let reply = tokio::task::block_in_place(|| file_user.run(|| fsx.handle(&op)))
                         .unwrap_or_else(|message| openvnc_protocol::FsReply::Error { message });
                     crate::fsexplorer::audit(&sh.audit, peer, &user, &op, &reply);
@@ -860,11 +860,11 @@ async fn session(
                 Some(Message::InputLock { on }) => {
                     let reason = if !on {
                         if let Some(mut l) = lock.take() {
-                            l.reason = "cliente";
+                            l.reason = "client";
                         }
                         String::new()
                     } else if !lock_ok {
-                        "sem permissao de controle".to_string()
+                        "no control permission".to_string()
                     } else if lock.is_some() {
                         String::new()
                     } else {
@@ -875,7 +875,7 @@ async fn session(
                                     audit: sh.audit.clone(),
                                     peer: peer.to_string(),
                                     user: user.clone(),
-                                    reason: "sessao encerrada",
+                                    reason: "session ended",
                                 });
                                 sh.audit.record("input_lock", &[("peer", peer), ("user", &user)]);
                                 String::new()
@@ -886,11 +886,11 @@ async fn session(
                     ctrl.send(Message::InputLockState { on: lock.is_some(), reason }).await?;
                 }
                 Some(other) => {
-                    close(ctrl, close_code::PROTOCOL_ERROR, "mensagem inesperada").await;
-                    bail!("mensagem inesperada: tipo {:#06x}", other.type_code());
+                    close(ctrl, close_code::PROTOCOL_ERROR, "unexpected message").await;
+                    bail!("unexpected message: type {:#06x}", other.type_code());
                 }
             }},
-            p = async { offers.as_mut().expect("guardado").recv().await }, if offers.is_some() => {
+            p = async { offers.as_mut().expect("guarded").recv().await }, if offers.is_some() => {
                 match p {
                     Ok(path) => {
                         if let Some(m) = outbound.offer(path.clone()) {
@@ -902,7 +902,7 @@ async fn session(
                     Err(_) => offers = None,
                 }
             }
-            n = async { notices.as_mut().expect("guardado").recv().await }, if notices.is_some() => {
+            n = async { notices.as_mut().expect("guarded").recv().await }, if notices.is_some() => {
                 match n {
                     Ok(text) => ctrl.send(Message::Notice { text }).await?,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
@@ -910,7 +910,7 @@ async fn session(
                 }
             }
             _ = tokio::time::sleep(REFINE_AFTER), if video.lossy && seq - acked < WINDOW => {
-                // movimento parou: reenvia a tela sem perdas
+                // movement stopped: resend the screen lossless
                 video.lossy = false;
                 if let Some(s) = &sent {
                     for chunk in grid(s.fb.width(), s.fb.height()).chunks(MAX_RECTS) {
@@ -924,13 +924,13 @@ async fn session(
                 }
             }
             _ = tokio::time::sleep_until(crate::inputlock::idle_deadline(last_seen).into()), if lock.is_some() => {
-                // conexao parada: solta mouse e teclado do usuario local
+                // stalled connection: release the local user's mouse and keyboard
                 if let Some(mut l) = lock.take() {
-                    l.reason = "inatividade";
+                    l.reason = "idle";
                 }
-                let _ = ctrl.try_send(Message::InputLockState { on: false, reason: "liberado por inatividade".into() });
+                let _ = ctrl.try_send(Message::InputLockState { on: false, reason: "released due to inactivity".into() });
             }
-            r = async { screens.as_mut().expect("guardado").changed().await }, if screens.is_some() => {
+            r = async { screens.as_mut().expect("guarded").changed().await }, if screens.is_some() => {
                 if r.is_err() {
                     screens = None;
                 } else if let Some(rx) = &mut screens {
@@ -940,7 +940,7 @@ async fn session(
             }
             r = frames.changed(), if seq - acked < WINDOW => {
                 if r.is_err() {
-                    close(ctrl, close_code::SERVER_SHUTDOWN, "captura encerrada").await;
+                    close(ctrl, close_code::SERVER_SHUTDOWN, "capture ended").await;
                     return Ok(());
                 }
             }
@@ -949,15 +949,15 @@ async fn session(
                     continue;
                 }
                 sh.audit.record("idle_timeout", &[("peer", peer)]);
-                close(ctrl, close_code::SERVER_SHUTDOWN, "encerrada por inatividade").await;
+                close(ctrl, close_code::SERVER_SHUTDOWN, "ended due to inactivity").await;
                 return Ok(());
             }
         }
     }
 }
 
-/// Bloqueio ativo da sessao. Ao ser solto (pelo cliente, por inatividade ou
-/// porque a sessao terminou de qualquer jeito) registra `input_unlock`.
+/// Active session lock. When released (by the client, due to inactivity or
+/// because the session ended in any way) it records `input_unlock`.
 struct Locked {
     _hold: crate::inputlock::Hold,
     audit: Arc<openvnc_security::audit::AuditLog>,
@@ -988,7 +988,7 @@ fn forward(sh: &Shared, ev: NInput) {
     let _ = tx.send(ev);
 }
 
-/// Tiles cobrindo a tela inteira.
+/// Tiles covering the whole screen.
 fn grid(w: u16, h: u16) -> Vec<Rect> {
     let mut v = Vec::new();
     let mut y = 0u16;
@@ -1005,7 +1005,7 @@ fn grid(w: u16, h: u16) -> Vec<Rect> {
     v
 }
 
-/// Extrai o retangulo como RGBA8 e codifica.
+/// Extracts the rectangle as RGBA8 and encodes it.
 fn extract(fb: &Framebuffer, r: Rect) -> Vec<u8> {
     let stride = fb.stride();
     let mut raw = Vec::with_capacity(usize::from(r.width) * usize::from(r.height) * 4);
@@ -1039,7 +1039,7 @@ fn encode_rect(fb: &Framebuffer, r: Rect, zlib: bool) -> anyhow::Result<FrameRec
 mod tests {
     #[cfg(feature = "h264")]
     #[test]
-    fn video_so_com_mudanca_grande() {
+    fn video_only_on_large_change() {
         use openvnc_codecs::video::H264Decoder;
         let mut fb = Framebuffer::new(64, 48, 1 << 20).unwrap();
         let mut v = super::Video::new(true);
@@ -1063,7 +1063,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_cobre_a_tela() {
+    fn grid_covers_the_screen() {
         let g = grid(130, 70);
         assert_eq!(g.len(), 3 * 2);
         let area: u32 = g

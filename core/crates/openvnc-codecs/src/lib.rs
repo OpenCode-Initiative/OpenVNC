@@ -1,9 +1,9 @@
-//! Decodificadores de encodings RFB (RFC 6143 secao 7.7).
+//! RFB encoding decoders (RFC 6143 section 7.7).
 //!
-//! Todos os decoders sao *retomaveis*: recebem o buffer acumulado e
-//! retornam quantos bytes consumiram e se o retangulo terminou. Se faltam
-//! dados, consomem o que for possivel (ou nada) e o chamador reenvia o
-//! restante junto com bytes novos.
+//! All decoders are *resumable*: they take the accumulated buffer and
+//! return how many bytes they consumed and whether the rectangle is done. If
+//! data is missing, they consume what they can (or nothing) and the caller
+//! resends the rest together with new bytes.
 
 use flate2::{Decompress, FlushDecompress, Status};
 use openvnc_core::{check_limit, Error, PixelFormat, Rect, Result};
@@ -16,10 +16,10 @@ pub mod video;
 pub use encode::EncoderState;
 pub use tight::MAX_TIGHT_COMPRESSED;
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Codigos de encoding.
+/// Encoding codes.
 pub mod encoding {
     /// Raw.
     pub const RAW: i32 = 0;
@@ -31,29 +31,29 @@ pub mod encoding {
     pub const ZRLE: i32 = 16;
     /// Tight.
     pub const TIGHT: i32 = 7;
-    /// Pseudo-encoding Cursor.
+    /// Cursor pseudo-encoding.
     pub const CURSOR: i32 = -239;
-    /// Qualidade JPEG do Tight, nivel 8 (de -32 = 0 a -23 = 9).
+    /// Tight JPEG quality, level 8 (from -32 = 0 to -23 = 9).
     pub const JPEG_QUALITY_8: i32 = -24;
-    /// Pseudo-encoding DesktopSize.
+    /// DesktopSize pseudo-encoding.
     pub const DESKTOP_SIZE: i32 = -223;
-    /// Pseudo-encoding ExtendedDesktopSize.
+    /// ExtendedDesktopSize pseudo-encoding.
     pub const EXTENDED_DESKTOP_SIZE: i32 = -308;
 }
 
-/// Limite de bytes comprimidos por retangulo ZRLE.
+/// Limit of compressed bytes per ZRLE rectangle.
 pub const MAX_ZRLE_COMPRESSED: u64 = 64 * 1024 * 1024;
 
-/// Resultado de uma chamada de decode.
+/// Result of a decode call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// Bytes consumidos da entrada.
+    /// Bytes consumed from the input.
     pub consumed: usize,
-    /// Retangulo concluido.
+    /// Rectangle finished.
     pub done: bool,
 }
 
-/// Estado persistente por conexao (o stream zlib do ZRLE e unico).
+/// Persistent per-connection state (the ZRLE zlib stream is unique).
 pub struct CodecState {
     zrle: Decompress,
     tight: tight::TightState,
@@ -74,7 +74,7 @@ impl std::fmt::Debug for CodecState {
     }
 }
 
-/// Decoder de um retangulo em andamento.
+/// Decoder for a rectangle in progress.
 #[derive(Debug)]
 pub struct RectDecoder {
     rect: Rect,
@@ -98,7 +98,7 @@ struct HextileState {
 }
 
 impl RectDecoder {
-    /// Cria um decoder para `encoding`; erro se nao suportado.
+    /// Creates a decoder for `encoding`; error if not supported.
     pub fn new(rect: Rect, encoding: i32) -> Result<Self> {
         let kind = match encoding {
             encoding::RAW => Kind::Raw { row: 0 },
@@ -111,7 +111,7 @@ impl RectDecoder {
         Ok(RectDecoder { rect, kind })
     }
 
-    /// Decodifica o maximo possivel de `input`.
+    /// Decodes as much of `input` as possible.
     pub fn decode(
         &mut self,
         input: &[u8],
@@ -175,11 +175,11 @@ fn decode_raw(
     })
 }
 
-/// Tamanho de um tile hextile em bytes, ou None se faltam dados.
+/// Size of a hextile tile in bytes, or None if data is missing.
 fn hextile_tile_len(input: &[u8], bpp: usize) -> Option<usize> {
     let flags = *input.first()?;
     if flags & 1 != 0 {
-        return Some(1); // raw: tamanho final calculado pelo chamador
+        return Some(1); // raw: final size computed by the caller
     }
     let mut n = 1;
     if flags & 2 != 0 {
@@ -263,7 +263,7 @@ fn decode_hextile(
                     let sw = u16::from(wh >> 4) + 1;
                     let sh = u16::from(wh & 15) + 1;
                     if sx + sw > w || sy + sh > h {
-                        return Err(Error::Protocol("hextile subrect fora do tile".into()));
+                        return Err(Error::Protocol("hextile subrect outside the tile".into()));
                     }
                     fb.fill_rect(
                         Rect::new(x.saturating_add(sx), y.saturating_add(sy), sw, sh),
@@ -309,7 +309,7 @@ fn decode_zrle(
     }
     let cpx = pf.cpixel_len();
     let tiles = u64::from(r.width).div_ceil(64) * u64::from(r.height).div_ceil(64);
-    // pior caso: subencoding + paleta + 1 byte de indice/run por pixel + cpixel por pixel
+    // worst case: subencoding + palette + 1 index/run byte per pixel + cpixel per pixel
     let max_out = tiles * (1 + 128 * cpx as u64) + r.area() * (cpx as u64 + 1) + 1024;
     let data = inflate(&mut state.zrle, &input[4..4 + len], max_out)?;
     parse_zrle(r, &data, pf, cpx, fb)?;
@@ -338,7 +338,7 @@ fn inflate(z: &mut Decompress, mut src: &[u8], max_out: u64) -> Result<Vec<u8>> 
             Status::StreamEnd => break,
             _ if src.is_empty() && out.len() < out.capacity() => break,
             _ if used == 0 && produced == 0 && out.len() < out.capacity() => {
-                return Err(Error::Protocol("zlib sem progresso".into()))
+                return Err(Error::Protocol("zlib made no progress".into()))
             }
             _ => {}
         }
@@ -357,7 +357,7 @@ impl<'a> Reader<'a> {
             .p
             .checked_add(n)
             .filter(|&e| e <= self.d.len())
-            .ok_or_else(|| Error::Protocol("zrle truncado".into()))?;
+            .ok_or_else(|| Error::Protocol("zrle truncated".into()))?;
         let s = &self.d[self.p..end];
         self.p = end;
         Ok(s)
@@ -431,7 +431,7 @@ fn parse_zrle(
                             let idx = usize::from((byte >> left) & ((1 << bits) - 1));
                             buf.push(
                                 *pal.get(idx)
-                                    .ok_or_else(|| Error::Protocol("indice de paleta".into()))?,
+                                    .ok_or_else(|| Error::Protocol("palette index".into()))?,
                             );
                         }
                     }
@@ -441,7 +441,7 @@ fn parse_zrle(
                         let c = cp(&mut rd)?;
                         let len = rd.run_len()?;
                         if buf.len() + len > n {
-                            return Err(Error::Protocol("zrle run excede tile".into()));
+                            return Err(Error::Protocol("zrle run exceeds tile".into()));
                         }
                         buf.resize(buf.len() + len, c);
                     }
@@ -456,10 +456,10 @@ fn parse_zrle(
                         let b = rd.u8()?;
                         let c = *pal
                             .get(usize::from(b & 127))
-                            .ok_or_else(|| Error::Protocol("indice de paleta".into()))?;
+                            .ok_or_else(|| Error::Protocol("palette index".into()))?;
                         let len = if b & 128 != 0 { rd.run_len()? } else { 1 };
                         if buf.len() + len > n {
-                            return Err(Error::Protocol("zrle run excede tile".into()));
+                            return Err(Error::Protocol("zrle run exceeds tile".into()));
                         }
                         buf.resize(buf.len() + len, c);
                     }
@@ -492,7 +492,7 @@ mod tests {
         Framebuffer::new(w, h, DEFAULT_MAX_BYTES).unwrap()
     }
 
-    /// Alimenta o decoder byte a byte, simulando rede fragmentada.
+    /// Feeds the decoder byte by byte, simulating a fragmented network.
     fn feed_bytewise(dec: &mut RectDecoder, data: &[u8], f: &mut Framebuffer, st: &mut CodecState) {
         let mut buf = Vec::new();
         for &b in data {
@@ -504,7 +504,7 @@ mod tests {
                 return;
             }
         }
-        panic!("decoder nao terminou");
+        panic!("decoder did not finish");
     }
 
     #[test]
@@ -528,7 +528,7 @@ mod tests {
         let mut st = CodecState::default();
         let mut d = RectDecoder::new(Rect::new(0, 0, 20, 16), encoding::HEXTILE).unwrap();
         let mut data = vec![2 | 4 | 8, 1, 1, 1, 0, 9, 9, 9, 0, 1, 0x11, 0x00];
-        // tile 2 (4x16): reutiliza bg, sem subrects
+        // tile 2 (4x16): reuses bg, no subrects
         data.push(0);
         feed_bytewise(&mut d, &data, &mut f, &mut st);
         assert_eq!(f.pixel(0, 0), Some([1, 1, 1, 255]));
@@ -560,14 +560,14 @@ mod tests {
         let mut f = fb(70, 2);
         let mut st = CodecState::default();
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        // dois tiles: solido vermelho (64x2) e plain RLE (6x2) verde
+        // two tiles: solid red (64x2) and green plain RLE (6x2)
         let raw = [1, 255, 0, 0, 128, 0, 255, 0, 11];
         let msg = zlib(&mut enc, &raw);
         let mut d = RectDecoder::new(Rect::new(0, 0, 70, 2), encoding::ZRLE).unwrap();
         feed_bytewise(&mut d, &msg, &mut f, &mut st);
         assert_eq!(f.pixel(63, 1), Some([255, 0, 0, 255]));
         assert_eq!(f.pixel(69, 1), Some([0, 255, 0, 255]));
-        // segundo retangulo no mesmo stream: paleta 2 cores, 1 bit
+        // second rectangle on the same stream: 2-color palette, 1 bit
         let raw2 = [2, 0, 0, 255, 255, 255, 255, 0b0100_0000, 0b1000_0000];
         let msg2 = zlib(&mut enc, &raw2);
         let mut d = RectDecoder::new(Rect::new(0, 0, 2, 2), encoding::ZRLE).unwrap();

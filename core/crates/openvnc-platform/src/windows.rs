@@ -1,7 +1,7 @@
-//! Backend Windows: captura por GDI `BitBlt` e entrada por `SendInput`.
+//! Windows backend: capture through GDI `BitBlt` and input through `SendInput`.
 //!
-//! `unsafe` e liberado so neste modulo: sao chamadas FFI Win32. Cada
-//! bloco tem um comentario `SAFETY` com a invariante usada.
+//! `unsafe` is allowed only in this module: they are Win32 FFI calls. Each
+//! block has a `SAFETY` comment with the invariant it relies on.
 #![allow(unsafe_code)]
 
 use std::ptr;
@@ -26,12 +26,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{button_changes, InputInjector, ScreenCapture};
 
-/// Retangulo (na area virtual) do monitor capturado, quando a captura e de
-/// um monitor so (DXGI). `None`: a imagem e a area virtual inteira (GDI).
+/// Rectangle (in the virtual area) of the captured monitor, when the capture is of
+/// a single monitor (DXGI). `None`: the image is the whole virtual area (GDI).
 static VIEW: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 
-/// Informa a origem (canto superior esquerdo, coordenadas da area
-/// virtual) do monitor que a captura esta mostrando.
+/// Reports the origin (top left corner, virtual area coordinates)
+/// of the monitor the capture is showing.
 pub fn set_view(origin: Option<(i32, i32)>) {
     if let Ok(mut v) = VIEW.lock() {
         *v = origin;
@@ -39,7 +39,7 @@ pub fn set_view(origin: Option<(i32, i32)>) {
 }
 
 fn virtual_screen() -> (i32, i32, i32, i32) {
-    // SAFETY: GetSystemMetrics nao tem pre-condicoes.
+    // SAFETY: GetSystemMetrics has no preconditions.
     unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -50,7 +50,7 @@ fn virtual_screen() -> (i32, i32, i32, i32) {
     }
 }
 
-/// Captura da area de trabalho virtual inteira por GDI.
+/// Capture of the whole virtual desktop through GDI.
 pub struct GdiCapture {
     screen: HDC,
     mem: HDC,
@@ -64,28 +64,28 @@ pub struct GdiCapture {
     row: Vec<[u8; 4]>,
 }
 
-// SAFETY: os handles GDI e o ponteiro do DIB pertencem so a esta struct e
-// sao usados por uma thread de cada vez (&mut self).
+// SAFETY: the GDI handles and the DIB pointer belong only to this struct and
+// are used by one thread at a time (&mut self).
 unsafe impl Send for GdiCapture {}
 
 impl GdiCapture {
-    /// Abre a captura no tamanho atual da tela.
+    /// Opens the capture at the current screen size.
     pub fn new() -> Result<Self> {
         let (x, y, w, h) = virtual_screen();
         set_view(None);
         let (w16, h16) = (
-            u16::try_from(w).map_err(|_| Error::Unsupported("tela larga demais".into()))?,
-            u16::try_from(h).map_err(|_| Error::Unsupported("tela alta demais".into()))?,
+            u16::try_from(w).map_err(|_| Error::Unsupported("screen too wide".into()))?,
+            u16::try_from(h).map_err(|_| Error::Unsupported("screen too tall".into()))?,
         );
         if w16 == 0 || h16 == 0 {
-            return Err(Error::Unsupported("sem desktop interativo".into()));
+            return Err(Error::Unsupported("no interactive desktop".into()));
         }
-        // SAFETY: GetDC(null) devolve o DC da tela; os retornos sao checados
-        // e liberados em Drop. BITMAPINFO e inicializado por completo.
+        // SAFETY: GetDC(null) returns the screen DC; return values are checked
+        // and released in Drop. BITMAPINFO is fully initialized.
         unsafe {
             let screen = GetDC(ptr::null_mut());
             if screen.is_null() {
-                return Err(Error::Unsupported("GetDC falhou".into()));
+                return Err(Error::Unsupported("GetDC failed".into()));
             }
             let mem = CreateCompatibleDC(screen);
             let mut bi: BITMAPINFO = std::mem::zeroed();
@@ -108,7 +108,7 @@ impl GdiCapture {
                     DeleteDC(mem);
                 }
                 ReleaseDC(ptr::null_mut(), screen);
-                return Err(Error::Unsupported("CreateDIBSection falhou".into()));
+                return Err(Error::Unsupported("CreateDIBSection failed".into()));
             }
             let old = SelectObject(mem, bmp);
             Ok(GdiCapture {
@@ -129,7 +129,7 @@ impl GdiCapture {
 
 impl Drop for GdiCapture {
     fn drop(&mut self) {
-        // SAFETY: handles criados em `new` e ainda validos.
+        // SAFETY: handles created in `new` and still valid.
         unsafe {
             SelectObject(self.mem, self.old);
             DeleteObject(self.bmp);
@@ -154,7 +154,7 @@ impl ScreenCapture for GdiCapture {
             return Ok(false);
         }
         let (wi, hi) = (i32::from(self.w), i32::from(self.h));
-        // SAFETY: mem tem o DIB de w x h selecionado; screen e o DC da tela.
+        // SAFETY: mem has the w x h DIB selected; screen is the screen DC.
         let ok = unsafe {
             BitBlt(
                 self.mem,
@@ -169,11 +169,11 @@ impl ScreenCapture for GdiCapture {
             )
         };
         if ok == 0 {
-            // ex.: tela bloqueada / UAC (desktop seguro)
-            return Err(Error::Unsupported("BitBlt falhou".into()));
+            // e.g. locked screen / UAC (secure desktop)
+            return Err(Error::Unsupported("BitBlt failed".into()));
         }
         let stride = usize::from(self.w) * 4;
-        // SAFETY: o DIB tem exatamente stride*h bytes e vive enquanto self.
+        // SAFETY: the DIB has exactly stride*h bytes and lives as long as self.
         let data = unsafe { std::slice::from_raw_parts(self.bits, stride * usize::from(self.h)) };
         for (y, src) in data.chunks_exact(stride).enumerate() {
             for (p, s) in self.row.iter_mut().zip(src.chunks_exact(4)) {
@@ -189,7 +189,7 @@ impl ScreenCapture for GdiCapture {
     }
 }
 
-/// Injecao de teclado e mouse com `SendInput`.
+/// Keyboard and mouse injection with `SendInput`.
 #[derive(Debug, Default)]
 pub struct SendInputInjector {
     buttons: u8,
@@ -197,14 +197,14 @@ pub struct SendInputInjector {
 }
 
 impl SendInputInjector {
-    /// Novo injetor.
+    /// New injector.
     pub fn new() -> Self {
         Self::default()
     }
 }
 
 fn send(inputs: &[INPUT]) -> Result<()> {
-    // SAFETY: slice valido de INPUTs inicializados.
+    // SAFETY: valid slice of initialized INPUTs.
     let n = unsafe {
         SendInput(
             inputs.len() as u32,
@@ -213,7 +213,7 @@ fn send(inputs: &[INPUT]) -> Result<()> {
         )
     };
     if n as usize != inputs.len() {
-        return Err(Error::Unsupported("SendInput bloqueado (UIPI?)".into()));
+        return Err(Error::Unsupported("SendInput blocked (UIPI?)".into()));
     }
     Ok(())
 }
@@ -249,7 +249,7 @@ fn mouse_input(dx: i32, dy: i32, data: i32, flags: u32) -> INPUT {
     }
 }
 
-/// Keysym X11 -> (virtual key, estendida).
+/// X11 keysym -> (virtual key, extended).
 fn keysym_to_vk(ks: u32) -> Option<(u16, bool)> {
     Some(match ks {
         0xff08 => (0x08, false),                                   // BackSpace
@@ -287,27 +287,27 @@ fn keysym_to_vk(ks: u32) -> Option<(u16, bool)> {
 impl InputInjector for SendInputInjector {
     fn key(&mut self, ev: KeyEvent) -> Result<()> {
         crate::windesk::sync_thread_desktop();
-        // Ctrl+Alt+Del nao passa por SendInput: pede o SAS ao Windows
+        // Ctrl+Alt+Del does not go through SendInput: asks Windows for the SAS
         if self.sas.on_key(ev) {
-            // Delete nao segue para o SendInput: Ctrl+Alt+Del sintetico nao
-            // funciona e so deixaria a tecla presa no destino
+            // Delete does not go on to SendInput: a synthetic Ctrl+Alt+Del does not
+            // work and would only leave the key stuck on the target
             return crate::windesk::send_sas().map_err(|m| {
-                tracing::warn!("Ctrl+Alt+Del falhou: {m}");
+                tracing::warn!("Ctrl+Alt+Del failed: {m}");
                 Error::Unsupported(format!("{}: {m}", crate::SAS_FAILED))
             });
         }
         let up = if ev.down { 0 } else { KEYEVENTF_KEYUP };
         if let Some((vk, ext)) = keysym_to_vk(ev.keysym) {
-            // SAFETY: MapVirtualKeyW sem pre-condicoes.
+            // SAFETY: MapVirtualKeyW has no preconditions.
             let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
             let flags = up | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
             return send(&[key_input(vk, scan, flags)]);
         }
-        // Latin-1 direto ou keysym Unicode (0x01000000 + cp)
+        // Latin-1 directly or Unicode keysym (0x01000000 + cp)
         let cp = match ev.keysym {
             k @ 0x20..=0xff => k,
             k if k & 0xff00_0000 == 0x0100_0000 => k & 0x00ff_ffff,
-            _ => return Ok(()), // keysym desconhecido: ignora
+            _ => return Ok(()), // unknown keysym: ignored
         };
         let Some(c) = char::from_u32(cp) else {
             return Ok(());
@@ -315,12 +315,12 @@ impl InputInjector for SendInputInjector {
         let mut units = [0u16; 2];
         let units = c.encode_utf16(&mut units);
         if units.len() == 1 {
-            // tecla real do layout atual quando existir (atalhos com Ctrl funcionam)
-            // SAFETY: VkKeyScanW sem pre-condicoes.
+            // real key of the current layout when there is one (Ctrl shortcuts work)
+            // SAFETY: VkKeyScanW has no preconditions.
             let r = unsafe { VkKeyScanW(units[0]) };
             if r != -1 && (r >> 8) & 0x6 == 0 {
                 let vk = (r & 0xff) as u16;
-                // SAFETY: idem.
+                // SAFETY: same.
                 let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
                 return send(&[key_input(vk, scan, up)]);
             }
@@ -334,9 +334,9 @@ impl InputInjector for SendInputInjector {
 
     fn pointer(&mut self, ev: PointerEvent) -> Result<()> {
         crate::windesk::sync_thread_desktop();
-        // coordenadas RFB sao relativas a area virtual capturada, que e
-        // exatamente o espaco 0..65535 de MOUSEEVENTF_VIRTUALDESK
-        // Com um monitor so, desloca para a posicao dele na area virtual
+        // RFB coordinates are relative to the captured virtual area, which is
+        // exactly the 0..65535 space of MOUSEEVENTF_VIRTUALDESK
+        // With a single monitor, shifts to its position in the virtual area
         let (vx, vy, vw, vh) = virtual_screen();
         let (ox, oy) = VIEW
             .lock()

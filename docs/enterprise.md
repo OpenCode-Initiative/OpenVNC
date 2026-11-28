@@ -1,132 +1,130 @@
-# OpenVNC em empresas: rede local, autenticação central e auditoria
+# OpenVNC in the enterprise: local network, central authentication and auditing
 
-Este guia cobre três perguntas comuns:
+This guide covers three common questions:
 
-1. Dá para rodar só dentro da rede da empresa, sem nada na internet?
-2. Dá para autenticar com o diretório da empresa (LDAP/AD, RADIUS, PAM, SSO)?
-3. O que fica registrado para auditoria?
+1. Can it run only inside the company network, with nothing on the internet?
+2. Can it authenticate against the company directory (LDAP/AD, RADIUS, PAM, SSO)?
+3. What gets recorded for auditing?
 
-Resposta curta para todas: sim. O OpenVNC não depende de nenhum serviço
-externo, de nuvem ou do fabricante. Não existe telemetria, conta online
-nem servidor de intermediação.
+Short answer to all of them: yes. OpenVNC does not depend on any external,
+cloud or vendor service. There is no telemetry, no online account and no
+relay server.
 
-Para gerenciar usuarios, grupos e permissoes por maquina num so lugar,
-veja o [servidor central OpenVNC](central.md) (on-premises, sem nuvem).
+To manage users, groups and per-machine permissions in one place, see the
+[OpenVNC central server](central.md) (on-premises, no cloud).
 
-## 1. Operação 100% local
+## 1. 100% local operation
 
-O servidor só escuta nas portas configuradas (`listen` para RFB, por padrão
-5900, e `native_listen` para o protocolo nativo TCP/QUIC). Ele nunca abre
-conexões de saída. Para restringir quem pode chegar até ele:
+The server only listens on the configured ports (`listen` for RFB, 5900 by
+default, and `native_listen` for the native TCP/QUIC protocol). It never opens
+outbound connections. To restrict who can reach it:
 
 ```toml
-# config.toml do servidor
+# server config.toml
 listen = "0.0.0.0:5900"
 native_listen = "0.0.0.0:5901"
 
-# so aceita estas redes (CIDR, IPv4 e IPv6; IP solto vale como /32 ou /128)
+# only accept these networks (CIDR, IPv4 and IPv6; a bare IP counts as /32 or /128)
 allowed_networks = ["10.0.0.0/8", "192.168.10.0/24", "fd00::/8"]
 
-# alternativa simples: so redes privadas (RFC 1918, link-local, ULA, loopback)
+# simple alternative: private networks only (RFC 1918, link-local, ULA, loopback)
 lan_only = true
 
 require_tls = true
 max_clients = 2
 ```
 
-Regras de rede:
+Network rules:
 
-- `allowed_networks` tem prioridade. Se preenchida, qualquer IP fora dela é
-  recusado antes de qualquer troca de protocolo (evento `rejected`, motivo
-  `lan_only`).
-- Um IPv4 mapeado em IPv6 (`::ffff:10.1.2.3`) é tratado como o IPv4.
-- Para acesso de fora, use a VPN da empresa. Não exponha a porta na internet.
-- Complemente com o firewall do sistema: as duas camadas são independentes.
+- `allowed_networks` takes precedence. If set, any IP outside it is rejected
+  before any protocol exchange (event `rejected`, reason `lan_only`).
+- An IPv4-mapped IPv6 address (`::ffff:10.1.2.3`) is treated as the IPv4 address.
+- For outside access, use the company VPN. Do not expose the port to the internet.
+- Complement it with the system firewall: the two layers are independent.
 
-## 2. Autenticação com o diretório da empresa (`auth_command`)
+## 2. Authentication against the company directory (`auth_command`)
 
-Em vez de embutir clientes LDAP, Kerberos ou SAML no servidor (mais código
-de rede exposto, mais dependências), o OpenVNC delega a decisão a um
-programa escolhido pela empresa. É o mesmo modelo de `pam_exec`, `checkpassword`
-e de vários servidores de e-mail.
+Instead of embedding LDAP, Kerberos or SAML clients in the server (more exposed
+network code, more dependencies), OpenVNC delegates the decision to a program
+chosen by the company. It is the same model as `pam_exec`, `checkpassword` and
+several mail servers.
 
 ```toml
-require_tls = true              # obrigatorio: a senha so trafega dentro do TLS
+require_tls = true              # required: the password only travels inside TLS
 auth_command = ["/usr/local/libexec/openvnc-auth-ldap"]
-auth_timeout_secs = 10          # padrao 10
+auth_timeout_secs = 10          # default 10
 ```
 
-Contrato do programa:
+Program contract:
 
-| Item | Como funciona |
+| Item | How it works |
 |---|---|
-| Usuário | variável de ambiente `OPENVNC_USER` (sem caracteres de controle, até 256 bytes) |
-| Origem | variável de ambiente `OPENVNC_PEER` (`ip:porta` do cliente) |
-| Senha | entrada padrão, sem quebra de linha no fim. Nunca vai na linha de comando, então não aparece em `ps` nem no Gerenciador de Tarefas |
-| Decisão | código de saída `0` aceita. Qualquer outro código, falha ao iniciar ou estouro do tempo recusa (falha fechada) |
-| Tempo | depois de `auth_timeout_secs` o processo é encerrado e o login recusado |
-| Saída | stdout é ignorado; stderr vai para o log de diagnóstico (nunca para a auditoria) |
+| User | environment variable `OPENVNC_USER` (no control characters, up to 256 bytes) |
+| Origin | environment variable `OPENVNC_PEER` (client `ip:port`) |
+| Password | standard input, with no trailing newline. It never goes on the command line, so it does not show up in `ps` or in Task Manager |
+| Decision | exit code `0` accepts. Any other code, a failure to start or a timeout rejects (fail closed) |
+| Time | after `auth_timeout_secs` the process is killed and the login rejected |
+| Output | stdout is ignored; stderr goes to the diagnostic log (never to the audit log) |
 
-O servidor recusa iniciar com `auth_command` sem `require_tls`.
+The server refuses to start with `auth_command` but without `require_tls`.
 
-Como o cliente usa:
+How clients use it:
 
-- **Cliente desktop:** preencha usuário e senha na tela de conexão. Usuários
-  que começam com `dev-` são tratados como dispositivos pareados (token).
-- **RFB/VeNCrypt (X509Plain):** qualquer cliente VNC com VeNCrypt envia
-  usuário e senha. O usuário reservado `openvnc` continua valendo para a
-  senha local do servidor, e IDs de dispositivo pareado continuam valendo
-  para tokens.
-- **Protocolo nativo:** método `PASSWORD` com usuário preenchido.
+- **Desktop client:** fill in user and password on the connection screen. Users
+  starting with `dev-` are treated as paired devices (token).
+- **RFB/VeNCrypt (X509Plain):** any VNC client with VeNCrypt sends user and
+  password. The reserved user `openvnc` still works for the server's local
+  password, and paired device IDs still work for tokens.
+- **Native protocol:** `PASSWORD` method with the user filled in.
 
-### Exemplo: LDAP ou Active Directory
+### Example: LDAP or Active Directory
 
 ```sh
 #!/bin/sh
 # /usr/local/libexec/openvnc-auth-ldap
-# Aceita se o bind com as credenciais do usuario funcionar e ele estiver no grupo.
+# Accepts if the bind with the user's credentials works and the user is in the group.
 set -eu
-case "$OPENVNC_USER" in *[!A-Za-z0-9._-]*) exit 1;; esac   # nada de injecao de DN
+case "$OPENVNC_USER" in *[!A-Za-z0-9._-]*) exit 1;; esac   # no DN injection
 PASSFILE=$(mktemp); trap 'rm -f "$PASSFILE"' EXIT
 cat > "$PASSFILE"
-ldapwhoami -x -ZZ -H ldap://dc1.empresa.local \
-  -D "$OPENVNC_USER@empresa.local" -y "$PASSFILE" >/dev/null 2>&1 || exit 1
-# opcional: exige o grupo "Suporte-Remoto"
-ldapsearch -x -ZZ -H ldap://dc1.empresa.local -D "$OPENVNC_USER@empresa.local" -y "$PASSFILE" \
-  -b "dc=empresa,dc=local" \
-  "(&(sAMAccountName=$OPENVNC_USER)(memberOf=CN=Suporte-Remoto,OU=Grupos,DC=empresa,DC=local))" dn \
+ldapwhoami -x -ZZ -H ldap://dc1.company.local \
+  -D "$OPENVNC_USER@company.local" -y "$PASSFILE" >/dev/null 2>&1 || exit 1
+# optional: require the "Remote-Support" group
+ldapsearch -x -ZZ -H ldap://dc1.company.local -D "$OPENVNC_USER@company.local" -y "$PASSFILE" \
+  -b "dc=company,dc=local" \
+  "(&(sAMAccountName=$OPENVNC_USER)(memberOf=CN=Remote-Support,OU=Groups,DC=company,DC=local))" dn \
   | grep -q '^dn:'
 ```
 
-Use `-ZZ` (StartTLS obrigatório) ou `ldaps://`. Nunca faça bind em texto claro.
+Use `-ZZ` (mandatory StartTLS) or `ldaps://`. Never bind in clear text.
 
-### Exemplo: RADIUS (inclusive com MFA por push/OTP)
+### Example: RADIUS (including push/OTP MFA)
 
 ```sh
 #!/bin/sh
 set -eu
 PASS=$(cat)
 printf 'User-Name = "%s"\nUser-Password = "%s"\n' "$OPENVNC_USER" "$PASS" \
-  | radclient -t 8 radius.empresa.local:1812 auth "$(cat /etc/openvnc/radius.secret)" \
+  | radclient -t 8 radius.company.local:1812 auth "$(cat /etc/openvnc/radius.secret)" \
   | grep -q 'Access-Accept'
 ```
 
-Ajuste `auth_timeout_secs` para caber a aprovação do MFA (por exemplo 30).
+Raise `auth_timeout_secs` to leave room for the MFA approval (for example 30).
 
-### Exemplo: PAM (contas do próprio sistema ou SSSD)
+### Example: PAM (local system accounts or SSSD)
 
-Com `pamtester` instalado e um serviço `/etc/pam.d/openvnc`:
+With `pamtester` installed and a `/etc/pam.d/openvnc` service:
 
 ```sh
 #!/bin/sh
 exec pamtester openvnc "$OPENVNC_USER" authenticate
 ```
 
-(o `pamtester` lê a senha da entrada padrão).
+(`pamtester` reads the password from standard input).
 
 ### Windows (Active Directory)
 
-`auth_command` aceita qualquer executável. Exemplo com PowerShell:
+`auth_command` accepts any executable. Example with PowerShell:
 
 ```toml
 auth_command = ["powershell", "-NoProfile", "-NonInteractive", "-File", "C:\\OpenVNC\\auth-ad.ps1"]
@@ -136,112 +134,113 @@ auth_command = ["powershell", "-NoProfile", "-NonInteractive", "-File", "C:\\Ope
 # auth-ad.ps1
 $pw = [Console]::In.ReadToEnd()
 Add-Type -AssemblyName System.DirectoryServices.AccountManagement
-$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Domain', 'empresa.local')
+$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Domain', 'company.local')
 if (-not $ctx.ValidateCredentials($env:OPENVNC_USER, $pw)) { exit 1 }
 $u = [System.DirectoryServices.AccountManagement.UserPrincipal]::FindByIdentity($ctx, $env:OPENVNC_USER)
-if (-not $u.IsMemberOf($ctx, 'SamAccountName', 'Suporte-Remoto')) { exit 1 }
+if (-not $u.IsMemberOf($ctx, 'SamAccountName', 'Remote-Support')) { exit 1 }
 exit 0
 ```
 
-### Quem pode acessar qual máquina (controlado pelo AD)
+### Who can access which machine (controlled by AD)
 
-O mesmo script pode decidir por máquina: crie no AD um grupo por computador
-(ou por setor) e deixe o script exigir o grupo da máquina em que ele roda.
-Assim a permissão é dada e retirada só no AD, sem tocar nos servidores.
+The same script can decide per machine: create one AD group per computer (or
+per department) and have the script require the group of the machine it runs
+on. That way permission is granted and revoked only in AD, without touching the
+servers.
 
 ```powershell
-# auth-ad.ps1, variante por maquina: exige o grupo VNC-<NOME-DO-COMPUTADOR>
-# ou o grupo geral VNC-Todos
+# auth-ad.ps1, per-machine variant: requires the VNC-<COMPUTER-NAME> group
+# or the general VNC-All group
 $pw = [Console]::In.ReadToEnd()
 Add-Type -AssemblyName System.DirectoryServices.AccountManagement
-$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Domain', 'empresa.local')
+$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Domain', 'company.local')
 if (-not $ctx.ValidateCredentials($env:OPENVNC_USER, $pw)) { exit 1 }
 $u = [System.DirectoryServices.AccountManagement.UserPrincipal]::FindByIdentity($ctx, $env:OPENVNC_USER)
 if ($null -eq $u) { exit 1 }
-foreach ($g in @("VNC-$env:COMPUTERNAME", 'VNC-Todos')) {
+foreach ($g in @("VNC-$env:COMPUTERNAME", 'VNC-All')) {
   if ($u.IsMemberOf($ctx, 'SamAccountName', $g)) { exit 0 }
 }
 exit 1
 ```
 
-Com GPO, o mesmo `config.toml` e o mesmo script vão para todas as máquinas.
-O nome do usuário do AD fica no log de auditoria (`user_auth`) e aparece no
-aviso de aprovação (seção 4).
+With GPO, the same `config.toml` and the same script go to every machine. The
+AD user name is written to the audit log (`user_auth`) and shows up in the
+approval prompt (section 4).
 
 ### SSO (OIDC, SAML, Entra ID, Okta, Keycloak)
 
-#### OIDC nativo por código de dispositivo (recomendado)
+#### Native OIDC with device code (recommended)
 
-O servidor valida diretamente um `id_token` OIDC emitido pelo provedor da
-empresa (Entra ID, Okta, Keycloak, Google Workspace, Authentik e afins). O
-cliente usa o fluxo de código de dispositivo (RFC 8628): mostra uma URL e um
-código curto, o usuário entra no navegador (com MFA e acesso condicional do
-provedor) e o cliente recebe o token. Só vale no protocolo nativo
-(`native_listen`); clientes RFB comuns continuam com senha ou `auth_command`.
+The server directly validates an OIDC `id_token` issued by the company's
+provider (Entra ID, Okta, Keycloak, Google Workspace, Authentik and the like).
+The client uses the device code flow (RFC 8628): it shows a URL and a short
+code, the user signs in through the browser (with the provider's MFA and
+conditional access) and the client receives the token. It only works on the
+native protocol (`native_listen`); regular RFB clients keep using a password or
+`auth_command`.
 
 ```toml
-# config.toml do servidor
-require_tls = true                 # obrigatorio com OIDC
-native_listen = "0.0.0.0:5901"     # obrigatorio com OIDC
-oidc_issuer = "https://login.empresa.local/realms/ti"   # https obrigatorio
-oidc_client_id = "openvnc"         # cliente publico com device grant
-oidc_scope = "openid profile email"          # padrao
-oidc_user_claim = "preferred_username"       # padrao; Entra: "upn" ou "email"
-oidc_groups_claim = "groups"                 # padrao; Entra: "groups" ou "roles"
-oidc_allowed_groups = ["suporte"]            # vazio = qualquer usuario do provedor
-# oidc_ca = "C:/OpenVNC/ca-interna.pem"      # CA extra para o provedor (opcional)
+# server config.toml
+require_tls = true                 # required with OIDC
+native_listen = "0.0.0.0:5901"     # required with OIDC
+oidc_issuer = "https://login.company.local/realms/it"   # https required
+oidc_client_id = "openvnc"         # public client with device grant
+oidc_scope = "openid profile email"          # default
+oidc_user_claim = "preferred_username"       # default; Entra: "upn" or "email"
+oidc_groups_claim = "groups"                 # default; Entra: "groups" or "roles"
+oidc_allowed_groups = ["support"]            # empty = any user of the provider
+# oidc_ca = "C:/OpenVNC/internal-ca.pem"     # extra CA for the provider (optional)
 ```
 
-O que o servidor verifica em cada token: assinatura RS256 ou ES256 pela JWKS
-do provedor (descoberta em `/.well-known/openid-configuration`, recarregada no
-máximo uma vez por minuto quando aparece um `kid` novo), `iss` igual ao
-configurado, `aud` contendo o `client_id` (e `azp`, se houver), `exp`, `nbf`
-e `iat` com 60 s de tolerância, o grupo exigido e o usuário. Um token só pode
-ser usado uma vez (proteção contra repetição até o `exp`). Só HTTPS é aceito
-para o provedor (HTTP apenas em loopback, para testes), sem seguir
-redirecionamentos.
+What the server checks on each token: RS256 or ES256 signature against the
+provider's JWKS (discovered at `/.well-known/openid-configuration`, reloaded at
+most once per minute when a new `kid` appears), `iss` equal to the configured
+one, `aud` containing the `client_id` (and `azp`, if present), `exp`, `nbf` and
+`iat` with 60 s of tolerance, the required group and the user. A token can only
+be used once (replay protection until `exp`). Only HTTPS is accepted for the
+provider (HTTP only on loopback, for tests), and redirects are not followed.
 
-No provedor: crie um cliente **público** com o *OAuth 2.0 Device
-Authorization Grant* ativo e um mapeador que coloque os grupos no `id_token`.
-No Entra ID, ative "Allow public client flows" no registro do aplicativo e
-configure "groups claim" (ou use app roles com `oidc_groups_claim = "roles"`).
-No Okta, crie um app "Native" com o grant "Device Authorization". No
-Keycloak, ative "OAuth 2.0 Device Authorization Grant" no cliente e adicione
-o mapeador "Group Membership" (sem caminho completo).
+On the provider: create a **public** client with the *OAuth 2.0 Device
+Authorization Grant* enabled and a mapper that puts the groups in the
+`id_token`. In Entra ID, enable "Allow public client flows" in the app
+registration and configure the "groups claim" (or use app roles with
+`oidc_groups_claim = "roles"`). In Okta, create a "Native" app with the "Device
+Authorization" grant. In Keycloak, enable "OAuth 2.0 Device Authorization
+Grant" on the client and add the "Group Membership" mapper (without full path).
 
-No cliente:
+On the client:
 
 ```sh
-openvnc-cli native servidor:5901 --sso              # mostra URL e codigo
-openvnc-cli native servidor:5901 --sso --sso-ca ca-interna.pem
+openvnc-cli native server:5901 --sso              # shows URL and code
+openvnc-cli native server:5901 --sso --sso-ca internal-ca.pem
 ```
 
-No cliente desktop: em **Opções avançadas**, marque **Entrar com a conta da
-empresa (SSO)** (exige uma opção de segurança TLS). Se o provedor usa CA
-interna, informe o PEM em **CA do provedor SSO**. Ao conectar, a janela mostra
-o endereço e o código; depois da aprovação no navegador a sessão abre numa aba,
-pelo protocolo nativo (porta de arquivos, padrão porta VNC + 1). O botão
-**Cancelar** interrompe a espera.
+In the desktop client: under **Advanced options**, check **Sign in with your company
+account (SSO)** (requires a TLS security option). If the provider uses an
+internal CA, provide the PEM in **SSO provider CA (optional)**. When connecting, the
+window shows the address and the code; after approval in the browser the
+session opens in a tab, over the native protocol (file port, by default the VNC
+port + 1). The **Cancelar** button stops the wait.
 
-Auditoria: `oidc_auth` (peer, usuário) no sucesso e `oidc_auth_failed`
-(peer, motivo) na recusa; o token nunca é gravado.
+Auditing: `oidc_auth` (peer, user) on success and `oidc_auth_failed` (peer,
+reason) on rejection; the token is never recorded.
 
-#### Pontes para SAML e provedores sem device grant
+#### Bridges for SAML and providers without device grant
 
-Para SSO por SAML ou provedores sem o fluxo de dispositivo, dois caminhos
-funcionam com `auth_command`:
+For SSO over SAML or providers without the device flow, two approaches work
+with `auth_command`:
 
-1. **Senha de uso único emitida pelo portal SSO.** O usuário entra no portal
-   da empresa (autenticado por SSO), recebe um código curto e válido por
-   poucos minutos e digita esse código como senha no OpenVNC. O
-   `auth_command` consulta o portal (`curl` para uma API interna) para validar
-   o par usuário/código. Assim o SSO, o MFA e as políticas de acesso
-   condicional continuam no provedor de identidade.
-2. **Provedor com interface LDAP ou RADIUS.** Entra ID Domain Services,
-   Okta LDAP Interface, Keycloak com federação LDAP, JumpCloud e afins
-   expõem LDAP ou RADIUS. Use os exemplos acima.
+1. **One-time password issued by the SSO portal.** The user signs in to the
+   company portal (authenticated via SSO), receives a short code valid for a
+   few minutes and types that code as the password in OpenVNC. The
+   `auth_command` queries the portal (`curl` to an internal API) to validate
+   the user/code pair. That way SSO, MFA and conditional access policies stay
+   in the identity provider.
+2. **Provider with an LDAP or RADIUS interface.** Entra ID Domain Services,
+   Okta LDAP Interface, Keycloak with LDAP federation, JumpCloud and the like
+   expose LDAP or RADIUS. Use the examples above.
 
-Validação do código no portal (esqueleto):
+Validating the code with the portal (skeleton):
 
 ```sh
 #!/bin/sh
@@ -251,14 +250,14 @@ curl -fsS --max-time 8 --cacert /etc/openvnc/portal-ca.pem \
   -H "Authorization: Bearer $(cat /etc/openvnc/portal.token)" \
   --data-urlencode "user=$OPENVNC_USER" --data-urlencode "code=$CODE" \
   --data-urlencode "peer=$OPENVNC_PEER" \
-  https://acesso.empresa.local/api/openvnc/verify >/dev/null
+  https://access.company.local/api/openvnc/verify >/dev/null
 ```
 
 ### Kerberos
 
-O RFB não transporta tíquetes Kerberos/GSSAPI, então o login sem digitar
-senha (tíquete da sessão do Windows) não é suportado. O que funciona é validar
-usuário e senha contra o KDC pelo `auth_command`:
+RFB does not carry Kerberos/GSSAPI tickets, so passwordless login (Windows
+session ticket) is not supported. What works is validating user and password
+against the KDC through `auth_command`:
 
 ```sh
 #!/bin/sh
@@ -266,339 +265,339 @@ usuário e senha contra o KDC pelo `auth_command`:
 set -eu
 case "$OPENVNC_USER" in *[!A-Za-z0-9._-]*|"") exit 1;; esac
 export KRB5CCNAME="MEMORY:openvnc-$$"
-# kinit (MIT) le a senha do stdin; o cache em memoria some quando o processo sai
-kinit "$OPENVNC_USER@EMPRESA.LOCAL" >/dev/null 2>&1
+# kinit (MIT) reads the password from stdin; the in-memory cache is gone when the process exits
+kinit "$OPENVNC_USER@COMPANY.LOCAL" >/dev/null 2>&1
 ```
 
-Testado contra um KDC MIT (Debian, krb5 1.21): senha certa aceita; senha
-errada, usuário inexistente e usuário com `;` recusados. No Heimdal (macOS,
-FreeBSD) troque a linha por `kinit --password-file=STDIN ...`. No Windows, o exemplo de
-Active Directory acima já autentica via Kerberos do domínio.
+Tested against an MIT KDC (Debian, krb5 1.21): right password accepted; wrong
+password, nonexistent user and user containing `;` rejected. On Heimdal (macOS,
+FreeBSD) replace the line with `kinit --password-file=STDIN ...`. On Windows,
+the Active Directory example above already authenticates through the domain's
+Kerberos.
 
-### Boas práticas para o programa de autenticação
+### Best practices for the authentication program
 
-- Rode o servidor com uma conta de serviço sem privilégios; o programa herda
-  essa conta.
-- Valide `OPENVNC_USER` contra uma lista de caracteres permitidos antes de
-  montar filtros LDAP, DNs ou comandos.
-- Nunca escreva a senha em log, arquivo permanente ou argumento de comando.
-- Proteja arquivos de segredo (`radius.secret`, tokens) com permissão 0600.
-- Teste a recusa: senha errada, usuário fora do grupo, diretório fora do ar.
+- Run the server under an unprivileged service account; the program inherits
+  that account.
+- Validate `OPENVNC_USER` against an allowlist of characters before building
+  LDAP filters, DNs or commands.
+- Never write the password to a log, a persistent file or a command argument.
+- Protect secret files (`radius.secret`, tokens) with 0600 permissions.
+- Test rejection: wrong password, user outside the group, directory down.
 
-## 3. Proteção contra força bruta
+## 3. Brute-force protection
 
-Em qualquer método (senha local, token, `auth_command`) e nos dois
-protocolos:
+For every method (local password, token, `auth_command`) and on both
+protocols:
 
-- depois de 5 falhas seguidas do mesmo IP, ele é bloqueado por 30 segundos;
-- cada nova falha dobra o bloqueio, até 15 minutos;
-- enquanto bloqueado, a conexão é recusada logo no aceite (evento
-  `rejected`, motivo `lockout`), sem chegar a testar a senha;
-- um login aceito zera o contador; falhas antigas (mais de 1 hora) são esquecidas;
-- a tabela é limitada (10 mil IPs) para não virar vetor de exaustão de memória.
+- after 5 consecutive failures from the same IP, it is blocked for 30 seconds;
+- each new failure doubles the block, up to 15 minutes;
+- while blocked, the connection is rejected right at accept (event
+  `rejected`, reason `lockout`), without even testing the password;
+- an accepted login resets the counter; old failures (more than 1 hour) are forgotten;
+- the table is capped (10 thousand IPs) so it cannot become a memory exhaustion vector.
 
-O `auth_command` ainda deve ter sua própria política de bloqueio de conta no
-diretório (o padrão do AD já faz isso).
+The `auth_command` should still have its own account lockout policy in the
+directory (the AD default already does this).
 
-## 4. Aprovação de quem está na máquina
+## 4. Approval by whoever is at the machine
 
-`ask_before_accept = true` (padrão na instalação Windows) mostra um aviso no
-computador acessado e só libera a sessão se alguém aceitar. Útil para
-suporte técnico com o usuário presente. No Windows o aviso sai pela bandeja;
-no macOS por um diálogo do sistema (`osascript`); no Linux pelo `zenity` ou
-`kdialog`. Em todos, se ninguém responder dentro do prazo, a conexão é
-recusada (falha fechada). `allow_attended` define o que fazer
-quando não há ninguém para aprovar.
+`ask_before_accept = true` (default in the Windows install) shows a prompt on
+the accessed computer and only lets the session through if someone accepts.
+Useful for technical support with the user present. On Windows the prompt comes
+from the tray; on macOS from a system dialog (`osascript`); on Linux from
+`zenity` or `kdialog`. In all cases, if nobody answers within the deadline, the
+connection is rejected (fail closed). `allow_attended` defines what to do when
+there is nobody to approve.
 
-A aprovação acontece depois da autenticação, então o aviso mostra quem está
-pedindo: `joao.silva de 10.1.2.3:51234` para contas do diretório
-(`auth_command`) ou o nome do dispositivo pareado; com a senha única do
-servidor, só o endereço. O aviso espera 30 s; os clientes OpenVNC aguardam
-45 s pela resposta, então uma única aprovação basta (não há novos pedidos
-repetidos enquanto o usuário decide).
+Approval happens after authentication, so the prompt shows who is asking:
+`joao.silva de 10.1.2.3:51234` for directory accounts (`auth_command`) or the
+paired device name; with the server's single password, only the address. The
+prompt waits 30 s; OpenVNC clients wait 45 s for the answer, so a single
+approval is enough (there are no repeated requests while the user decides).
 
-## 5. Log de auditoria
+## 5. Audit log
 
-Arquivo `audit.log` no diretório de estado (ou `audit_log` na configuração),
-uma linha JSON por evento, com `ts` em segundos Unix (UTC). Exemplo: `{"ts":1764115200,"event":"auth_failed","peer":"10.1.2.3:51234","reason":"senha incorreta"}`. Senhas, tokens e conteúdo
-de tela nunca são gravados.
+File `audit.log` in the state directory (or `audit_log` in the configuration),
+one JSON line per event, with `ts` in Unix seconds (UTC). Example: `{"ts":1764115200,"event":"auth_failed","peer":"10.1.2.3:51234","reason":"wrong password"}`. Passwords, tokens and screen
+content are never recorded.
 
-| Evento | Quando | Campos principais |
+| Event | When | Main fields |
 |---|---|---|
-| `server_start` | servidor iniciado | `listen`, `tls` (`required`, `offered`, `off`) |
-| `connect` | conexão TCP aceita | `peer` |
-| `rejected` | conexão recusada antes da autenticação | `peer`, `reason` (`lan_only`, `max_clients`, `lockout`, `local_user`) |
-| `tls` | handshake TLS concluído | `peer`, `subtype` |
-| `auth_ok` | autenticação aceita (nativo) | `peer`, `user` |
-| `auth_failed` | autenticação recusada | `peer`, `reason` |
-| `password_auth` / `password_auth_failed` | senha local (usuário `openvnc`) aceita ou recusada | `peer`, `user` |
-| `user_auth` | `auth_command` aceitou | `peer`, `user` |
-| `user_auth_failed` | `auth_command` recusou | `peer`, `user`, `reason` |
-| `device_auth` / `device_auth_failed` | token de dispositivo pareado aceito ou recusado | `peer`, `device` |
-| `oidc_auth` / `oidc_auth_failed` | SSO OIDC aceito ou recusado (token nunca registrado) | `peer`, `user` ou `reason` |
-| `lockout` | IP passou a ficar bloqueado | `peer`, `secs` |
-| `session` | sessão iniciada | `peer`, `encryption` |
-| `device_paired` / `device_revoked` | pareamento criado ou revogado | `device` |
-| `file_received` / `file_offered` | transferência de arquivo | `peer`, nome, tamanho |
-| `protocol_error` | cliente enviou dados inválidos ou abandonou o handshake | `peer`, `error` |
-| `disconnect` | fim da sessão | `peer` |
+| `server_start` | server started | `listen`, `tls` (`required`, `offered`, `off`) |
+| `connect` | TCP connection accepted | `peer` |
+| `rejected` | connection rejected before authentication | `peer`, `reason` (`lan_only`, `max_clients`, `lockout`, `local_user`) |
+| `tls` | TLS handshake completed | `peer`, `subtype` |
+| `auth_ok` | authentication accepted (native) | `peer`, `user` |
+| `auth_failed` | authentication rejected | `peer`, `reason` |
+| `password_auth` / `password_auth_failed` | local password (user `openvnc`) accepted or rejected | `peer`, `user` |
+| `user_auth` | `auth_command` accepted | `peer`, `user` |
+| `user_auth_failed` | `auth_command` rejected | `peer`, `user`, `reason` |
+| `device_auth` / `device_auth_failed` | paired device token accepted or rejected | `peer`, `device` |
+| `oidc_auth` / `oidc_auth_failed` | OIDC SSO accepted or rejected (token never recorded) | `peer`, `user` or `reason` |
+| `lockout` | IP became blocked | `peer`, `secs` |
+| `session` | session started | `peer`, `encryption` |
+| `device_paired` / `device_revoked` | pairing created or revoked | `device` |
+| `file_received` / `file_offered` | file transfer | `peer`, name, size |
+| `protocol_error` | client sent invalid data or abandoned the handshake | `peer`, `error` |
+| `disconnect` | end of session | `peer` |
 
-Para centralizar: envie o arquivo ao SIEM (Splunk, Elastic, Graylog, Wazuh,
-Sentinel) com o agente de coleta de arquivos de cada um (Filebeat,
-Fluent Bit, NXLog, Wazuh agent). Cada linha já é um JSON completo.
-Recomendações:
+To centralize: ship the file to the SIEM (Splunk, Elastic, Graylog, Wazuh,
+Sentinel) with each one's file collection agent (Filebeat, Fluent Bit, NXLog,
+Wazuh agent). Each line is already a complete JSON document.
+Recommendations:
 
-- proteja o arquivo contra escrita pelo usuário comum (só a conta de serviço);
-- faça rotação com `logrotate` ou equivalente (modo `copytruncate`);
-- crie alertas para `lockout`, rajadas de `auth_failed` e `rejected` com
-  motivo `lan_only` (alguém de fora tentando).
+- protect the file against writes by regular users (service account only);
+- rotate it with `logrotate` or equivalent (`copytruncate` mode);
+- create alerts for `lockout`, bursts of `auth_failed` and `rejected` with
+  reason `lan_only` (someone from outside trying).
 
-## 6. Só o servidor central (`require_central`)
+## 6. Central server only (`require_central`)
 
-Com `require_central = true` a máquina aceita **somente** tickets emitidos
-pelo [servidor central](central.md) para ela. Todo o resto é recusado, mesmo
-que esteja configurado: senha (`password`, `password_hash`,
-`password_protected`), dispositivos pareados, `auth_command`, acesso sem
-senha e tokens OIDC de outro emissor.
+With `require_central = true` the machine accepts **only** tickets issued for
+it by the [central server](central.md). Everything else is rejected, even if
+configured: password (`password`, `password_hash`, `password_protected`),
+paired devices, `auth_command`, passwordless access and OIDC tokens from
+another issuer.
 
 ```toml
 require_tls = true
 native_listen = "0.0.0.0:5901"
-oidc_issuer = "https://central.empresa.local"   # obrigatório
-oidc_client_id = "openvnc"                      # obrigatório
-central_machine_id = "m-0042"                   # obrigatório: id desta máquina no central
+oidc_issuer = "https://central.company.local"   # required
+oidc_client_id = "openvnc"                      # required
+central_machine_id = "m-0042"                   # required: this machine's id in the central server
 require_central = true
 ```
 
-- Sem `oidc_issuer`, `oidc_client_id` ou `central_machine_id` o servidor não
-  sobe e diz qual campo falta. `allow_no_auth` e `allow_attended` também
-  impedem a carga.
-- Senha ou pareamento que sobrarem no arquivo geram só um aviso no log e
-  nunca são oferecidos.
-- O ticket só trafega no protocolo nativo. Conexões RFB (porta 5900) são
-  fechadas logo após o TCP.
-- Cada recusa vai para a auditoria como `rejected` com
-  `"reason":"require_central"` (no nativo também com o `method` pedido).
-  A senha nunca é gravada.
+- Without `oidc_issuer`, `oidc_client_id` or `central_machine_id` the server
+  does not start and says which field is missing. `allow_no_auth` and
+  `allow_attended` also prevent loading.
+- A password or pairing left in the file only produces a warning in the log and
+  is never offered.
+- The ticket only travels over the native protocol. RFB connections (port 5900)
+  are closed right after TCP.
+- Each rejection goes to the audit log as `rejected` with
+  `"reason":"require_central"` (on native, also with the requested `method`).
+  The password is never recorded.
 
-## 7. Serviço do Windows
+## 7. Windows service
 
-O instalador cria o serviço **OpenVNCServer** (LocalSystem, início
-automático) no lugar da tarefa agendada das versões anteriores, que é
-removida.
+The installer creates the **OpenVNCServer** service (LocalSystem, automatic
+start) in place of the scheduled task from previous versions, which is
+removed.
 
-Arquivo de configuração: sem `--config`, o servidor procura a variável
-`OPENVNC_CONFIG` e depois o caminho padrão da plataforma:
+Configuration file: without `--config`, the server looks for the
+`OPENVNC_CONFIG` variable and then the platform's default path:
 
-| Sistema | Caminho padrão |
+| System | Default path |
 |---|---|
 | Windows | `%ProgramData%\OpenVNC\openvnc.toml` |
 | Linux | `/etc/openvnc/openvnc.toml` |
 | macOS | `/Library/Application Support/OpenVNC/openvnc.toml` |
 
-Se nenhum existir, valem os padrões embutidos. O log diz qual arquivo foi
-usado. Um erro de configuração aparece numa caixa de mensagem quando o
-`openvnc-server.exe` é aberto fora de um terminal, e sempre na saída de erro.
+If none exists, the built-in defaults apply. The log says which file was used.
+A configuration error shows up in a message box when `openvnc-server.exe` is
+opened outside a terminal, and always on standard error.
 
-### Como funciona
+### How it works
 
-O serviço roda na sessão 0, que não tem tela. Ele só supervisiona: lança um
-auxiliar (`openvnc-server.exe --config ... --session-helper`) na
-sessão do console, com uma cópia do token SYSTEM. O auxiliar captura a tela,
-injeta teclado e mouse e escuta as portas. Ele **não tem nenhuma interface**:
-nenhuma janela, menu ou caixa de diálogo roda como SYSTEM.
+The service runs in session 0, which has no screen. It only supervises: it
+launches a helper (`openvnc-server.exe --config ... --session-helper`) in the
+console session, with a copy of the SYSTEM token. The helper captures the
+screen, injects keyboard and mouse and listens on the ports. It **has no user
+interface at all**: no window, menu or dialog box runs as SYSTEM.
 
-A bandeja é outro processo (`openvnc-server.exe --tray-agent`), lançado pelo
-serviço com o **token do usuário logado** no console (`WTSQueryUserToken`,
-ambiente do próprio usuário, área de trabalho `winsta0\default`). Sem
-usuário logado não há bandeja. Se ela morrer, é relançada com espera
-crescente; na troca de sessão é encerrada e sobe na sessão nova, e aparece
-quando alguém faz logon.
+The tray is a separate process (`openvnc-server.exe --tray-agent`), launched by
+the service with the **token of the user logged on** to the console
+(`WTSQueryUserToken`, the user's own environment, desktop `winsta0\default`).
+With no user logged on there is no tray. If it dies, it is relaunched with
+increasing backoff; on a session switch it is stopped and starts in the new
+session, and it appears when someone logs on.
 
-Bandeja e auxiliar conversam só por um pipe nomeado local
-(`\\.\pipe\OpenVNC.Tray.<sessão>`):
+Tray and helper talk only over a local named pipe
+(`\\.\pipe\OpenVNC.Tray.<session>`):
 
-- Criado pelo auxiliar, uma única instância, recusando clientes remotos, com
-  DACL que só permite SYSTEM e o usuário da sessão (o usuário não pode criar
-  instâncias). O auxiliar confere que o cliente está na mesma sessão e tem o
-  mesmo usuário; a bandeja confere que o dono do pipe é SYSTEM e se conecta
-  em nível de identificação.
-- Mensagens com tamanho máximo (64 KiB; 64 MiB para arquivo) e validação
-  estrita de tudo que chega.
-- **Estado:** nome, porta, clientes conectados, envio de arquivos e senha de
-  administração.
-- **Aprovação** (`ask_before_accept`): o auxiliar publica a pergunta e a
-  bandeja mostra a caixa Sim/Não. Prazo de 30 s. **Falha fechada:** sem
-  bandeja conectada, sem resposta ou com a bandeja caindo no meio, a conexão
-  é negada e o motivo vai para o log.
-- **Enviar arquivo:** a bandeja abre e lê o arquivo com o token do usuário e
-  manda o conteúdo (até 64 MiB). O auxiliar sanitiza o nome e grava uma cópia
-  em `<state_dir>\outbox`; ele nunca abre um caminho escolhido pelo usuário.
-- "Abrir cliente" e "Configurações" abrem como o usuário. "Parar o servidor"
-  abre `openvnc-config.exe --stop`, como o usuário: sem elevação ele pede o
-  UAC e reabre elevado; a cópia elevada confere a senha de administração (se
-  houver) e para o serviço com `sc.exe stop`. UAC recusado, ou falha ao
-  parar, mostra um erro claro (nada de fingir que parou).
+- Created by the helper, single instance, rejecting remote clients, with a DACL
+  that only allows SYSTEM and the session user (the user cannot create
+  instances). The helper checks that the client is in the same session and has
+  the same user; the tray checks that the pipe owner is SYSTEM and connects at
+  identification level.
+- Messages have a maximum size (64 KiB; 64 MiB for a file) and everything that
+  arrives is strictly validated.
+- **Status:** name, port, connected clients, file sending and admin password.
+- **Approval** (`ask_before_accept`): the helper publishes the question and the
+  tray shows the Yes/No box. 30 s deadline. **Fail closed:** with no tray
+  connected, no answer, or the tray dying midway, the connection is denied and
+  the reason goes to the log.
+- **Send file:** the tray opens and reads the file with the user's token and
+  sends the content (up to 64 MiB). The helper sanitizes the name and writes a
+  copy to `<state_dir>\outbox`; it never opens a path chosen by the user.
+- "Open OpenVNC client" and "Settings..." open as the user. "Stop the server"
+  opens `openvnc-config.exe --stop`, as the user: without elevation it asks for
+  UAC and reopens elevated; the elevated copy checks the admin password (if
+  any) and stops the service with `sc.exe stop`. A declined UAC prompt, or a
+  failure to stop, shows a clear error (no pretending it stopped).
 
-Quem pode falar com o pipe (proteção contra imitação da bandeja):
+Who can talk to the pipe (protection against tray impersonation):
 
-- O auxiliar confere, para cada cliente: mesma sessão, mesmo SID do usuário,
-  **mesmo executável** do auxiliar (`QueryFullProcessImageNameW`, caminho
-  canônico) e **mesmo processo pai** (o serviço). O auxiliar mantém aberto um
-  handle do serviço, para o PID não ser reaproveitado. Um programa do usuário
-  (mesmo uma cópia do `openvnc-server.exe` aberta à mão) tem outro pai e é
-  recusado com `cliente do pipe recusado` no `helper.log`. Se o auxiliar não
-  conseguir identificar o próprio pai, o pipe nem é criado (falha fechada).
-- A bandeja é criada com DACL própria: SYSTEM tudo; o usuário só sincroniza,
-  consulta o básico e encerra (sem `READ_CONTROL`/`WRITE_DAC` implícitos de
-  dono). Outro processo do mesmo usuário não lê a memória, não injeta código
-  nem duplica handles da bandeja.
-- **Logoff e logon** (mesmo com o mesmo número de sessão): o serviço encerra
-  a bandeja do usuário antigo e lança outra com o token novo. O auxiliar
-  vigia o usuário da sessão a cada 2 s; se o SID mudar, derruba o cliente e
-  recria o pipe com a DACL do usuário novo.
+- For each client, the helper checks: same session, same user SID, **same
+  executable** as the helper (`QueryFullProcessImageNameW`, canonical path) and
+  **same parent process** (the service). The helper keeps a handle to the
+  service open, so the PID cannot be reused. A user program (even a copy of
+  `openvnc-server.exe` opened by hand) has a different parent and is rejected
+  with `pipe client refused` in `helper.log`. If the helper cannot
+  identify its own parent, the pipe is not even created (fail closed).
+- The tray is created with its own DACL: SYSTEM gets everything; the user can
+  only synchronize, query basic information and terminate (no implicit owner
+  `READ_CONTROL`/`WRITE_DAC`). Another process of the same user cannot read the
+  tray's memory, inject code or duplicate its handles.
+- **Logoff and logon** (even with the same session number): the service stops
+  the old user's tray and launches another one with the new token. The helper
+  watches the session user every 2 s; if the SID changes, it drops the client
+  and recreates the pipe with the new user's DACL.
 
-Limitações que continuam: o usuário ainda pode encerrar a bandeja (ela é
-relançada); threads criadas depois pela própria bandeja usam a DACL padrão
-do token; um administrador com `SeDebugPrivilege` passa por cima das DACLs;
-na troca de usuário pode haver uma recriação a mais do pipe (inofensiva). O
-modo `--tray` fora do serviço continua como antes (um processo só, com o
-token de quem o abriu).
+Remaining limitations: the user can still terminate the tray (it is
+relaunched); threads created later by the tray itself use the token's default
+DACL; an administrator with `SeDebugPrivilege` bypasses the DACLs; on a user
+switch there may be one extra (harmless) pipe recreation. The `--tray` mode
+outside the service works as before (a single process, with the token of
+whoever opened it).
 
-- **Tela de login e UAC:** o auxiliar acompanha a área de trabalho de entrada
-  (`Default`, `Winlogon`, prompt do UAC) e recria a captura na troca.
-- **Ctrl+Alt+Del:** Ctrl+Alt+Del vindo do cliente chama `SendSAS`. O
-  instalador grava a política
+- **Login screen and UAC:** the helper follows the input desktop (`Default`,
+  `Winlogon`, UAC prompt) and recreates the capture when it changes.
+- **Ctrl+Alt+Del:** Ctrl+Alt+Del coming from the client calls `SendSAS`. The
+  installer writes the policy
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
-  `SoftwareSASGeneration = 1` (serviços podem gerar a sequência). Sem ela o
-  Windows ignora o pedido. Se o `SendSAS` for recusado, o auxiliar registra
-  no `helper.log`, manda um aviso ao cliente (janela "Aviso do servidor" no
-  cliente desktop) e a bandeja mostra o mesmo aviso uma vez.
-- **Troca de sessão** (troca rápida de usuário, logoff, RDP assumindo o
-  console): o auxiliar é encerrado e outro sobe na sessão nova. **As conexões
-  abertas caem** e o cliente precisa reconectar.
-- Se o auxiliar morrer, o serviço o relança com espera crescente (1 s até
-  60 s). Se o próprio serviço falhar, o SCM o reinicia (5 s, 30 s, 60 s).
-- O serviço só é iniciado depois do assistente "OpenVNC Configuracoes"
+  `SoftwareSASGeneration = 1` (services can generate the sequence). Without it
+  Windows ignores the request. If `SendSAS` is refused, the helper logs it in
+  `helper.log`, sends a notice to the client ("Server notice" window in the
+  desktop client) and the tray shows the same notice once.
+- **Session switch** (fast user switching, logoff, RDP taking over the
+  console): the helper is stopped and another one starts in the new session.
+  **Open connections drop** and the client has to reconnect.
+- If the helper dies, the service relaunches it with increasing backoff (1 s up
+  to 60 s). If the service itself fails, the SCM restarts it (5 s, 30 s, 60 s).
+- The service is only started after the "OpenVNC Config" wizard
   (`setup_done = true`).
 
-### Instalar, operar e diagnosticar
+### Install, operate and troubleshoot
 
 ```powershell
-# o que o instalador faz (setup.ps1 -Install)
+# what the installer does (setup.ps1 -Install)
 sc.exe create OpenVNCServer binPath= "\"C:\Program Files\OpenVNC\openvnc-server.exe\" service --config \"C:\ProgramData\OpenVNC\openvnc.toml\"" start= auto
 sc.exe failure OpenVNCServer reset= 86400 actions= restart/5000/restart/30000/restart/60000
 
-sc.exe query OpenVNCServer        # estado
+sc.exe query OpenVNCServer        # status
 sc.exe stop OpenVNCServer
 sc.exe start OpenVNCServer
 ```
 
-- Logs: `C:\ProgramData\OpenVNC\logs\service.log` (supervisor) e
-  `helper.log` (auxiliar). Passam de 5 MB e são renomeados para `.old`.
-  `RUST_LOG=debug` no ambiente do serviço dá mais detalhes.
-- `openvnc-server.exe service` digitado no console falha com uma mensagem:
-  ele só roda pelo Gerenciador de Serviços. Para testar à mão, pare o serviço
-  e rode `openvnc-server.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
-- Desinstalar (`setup.ps1 -Uninstall`) para e apaga o serviço. Na
-  atualização, o instalador para o serviço antes de copiar os arquivos.
+- Logs: `C:\ProgramData\OpenVNC\logs\service.log` (supervisor) and
+  `helper.log` (helper). Above 5 MB they are renamed to `.old`.
+  `RUST_LOG=debug` in the service environment gives more detail.
+- `openvnc-server.exe service` typed in the console fails with a message: it
+  only runs through the Service Control Manager. To test by hand, stop the
+  service and run `openvnc-server.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
+- Uninstalling (`setup.ps1 -Uninstall`) stops and deletes the service. On
+  upgrade, the installer stops the service before copying the files.
 
-Cuidados: o auxiliar roda como SYSTEM (a bandeja não). Por isso a pasta
-de estado é `C:\ProgramData\OpenVNC\state` (defina `state_dir`), só
-gravável por Administradores e SYSTEM, e o acesso ao menu de administração
-da bandeja deve ficar protegido por `admin_password_hash`. O explorador e a
-transferência de arquivos, servidos pelo auxiliar, rodam personificando o
-usuário logado no console (permissões NTFS dele, raiz no perfil dele) e são
-recusados sem usuário logado; `files_root` continua restringindo mais.
-O cache de `jti` fica em `<state_dir>\oidc-replay`.
+Caveats: the helper runs as SYSTEM (the tray does not). That is why the state
+folder is `C:\ProgramData\OpenVNC\state` (set `state_dir`), writable only by
+Administrators and SYSTEM, and access to the tray's admin menu should be
+protected by `admin_password_hash`. The file explorer and file transfer, served
+by the helper, run impersonating the user logged on to the console (that user's
+NTFS permissions, root in that user's profile) and are refused with no user
+logged on; `files_root` still restricts further.
+The `jti` cache lives in `<state_dir>\oidc-replay`.
 
-### Testes manuais do serviço
+### Manual service tests
 
-Precisam de um Windows real com o serviço instalado (não rodam na CI).
-Acompanhe `C:\ProgramData\OpenVNC\logs\helper.log` e `service.log`.
+These need a real Windows machine with the service installed (they do not run
+in CI). Watch `C:\ProgramData\OpenVNC\logs\helper.log` and `service.log`.
 
-1. **Arquivos como o usuário.** Logado como um usuário comum, conecte com o
-   cliente desktop e abra o Explorador: a raiz deve ser `C:\Users\<usuario>`.
-   Tente abrir `C:\Windows\System32\config` e `C:\Users\<outro>` (com
-   `files_root = "C:\"`): acesso negado. Envie um arquivo: ele chega em
-   `<perfil>\Downloads\OpenVNC` com o usuário como dono
-   (`icacls`/propriedades). Crie no perfil uma junção para `C:\Windows`
-   (`mklink /J`) e tente segui-la: recusado.
-2. **Sem usuário.** Faça logoff e conecte na tela de login: o explorador
-   não é oferecido e o envio de arquivo é recusado; o log mostra
-   `arquivos desligados nesta conexao`.
-3. **Troca de usuário durante a conexão.** Com o explorador aberto, faça
-   logoff e logon com outro usuário: as operações seguintes são recusadas
-   ("o usuario da sessao mudou").
-4. **Ctrl+Alt+Del recusado.** Apague `SoftwareSASGeneration` (ou ponha 0),
-   reinicie o serviço e mande Ctrl+Alt+Del pelo cliente: o cliente mostra a
-   janela "Aviso do servidor", a bandeja mostra o aviso uma vez e o log
-   registra `Ctrl+Alt+Del nao enviado`. Restaure a política depois.
-5. **Parar pelo menu.** Como usuário administrador sem elevação, use
-   "Parar o servidor" na bandeja: aparece o UAC. Recuse: aparece o erro de
-   elevação e o serviço continua rodando. Aceite: o serviço para.
-6. **Bandeja falsa.** Com a bandeja rodando, abra à mão outra cópia
-   (`openvnc-server.exe --tray-agent`) e também uma cópia do executável em
-   outra pasta: as duas são recusadas (`cliente do pipe recusado` no log) e
-   a bandeja verdadeira continua funcionando. Com o Process Explorer, como o
-   mesmo usuário, tente abrir a memória da bandeja: acesso negado.
-7. **Logoff e logon com o mesmo número de sessão.** Usuário A logado, faça
-   logoff e logon com o usuário B no console (a sessão costuma voltar com o
-   mesmo número): o `service.log` mostra a bandeja relançada, a bandeja de B
-   conecta e o pipe tem a DACL de B (`accesschk \pipe\OpenVNC.Tray.<n>` ou
-   PowerShell `Get-Acl`). A bandeja de A não sobrevive.
-8. **Reuso de ticket após reiniciar.** Pegue um ticket do central, conecte,
-   reinicie o serviço e reapresente o mesmo ticket dentro da validade:
-   recusado como reuso.
+1. **Files as the user.** Logged on as a regular user, connect with the desktop
+   client and open the Explorer: the root must be `C:\Users\<user>`. Try to
+   open `C:\Windows\System32\config` and `C:\Users\<other>` (with
+   `files_root = "C:\"`): access denied. Send a file: it arrives in
+   `<profile>\Downloads\OpenVNC` owned by the user (`icacls`/properties).
+   Create a junction to `C:\Windows` in the profile (`mklink /J`) and try to
+   follow it: refused.
+2. **No user.** Log off and connect at the login screen: the explorer is not
+   offered and file sending is refused; the log shows
+   `files disabled for this connection`.
+3. **User switch during the connection.** With the explorer open, log off and
+   log on as another user: subsequent operations are refused
+   ("the session user changed").
+4. **Ctrl+Alt+Del refused.** Delete `SoftwareSASGeneration` (or set it to 0),
+   restart the service and send Ctrl+Alt+Del from the client: the client shows
+   the "Server notice" window, the tray shows the notice once and the log
+   records `Ctrl+Alt+Del not sent`. Restore the policy afterwards.
+5. **Stop from the menu.** As an administrator user without elevation, use
+   "Stop the server" in the tray: the UAC prompt appears. Decline it: the
+   elevation error appears and the service keeps running. Accept it: the
+   service stops.
+6. **Fake tray.** With the tray running, open another copy by hand
+   (`openvnc-server.exe --tray-agent`) and also a copy of the executable in
+   another folder: both are rejected (`pipe client refused` in the log)
+   and the real tray keeps working. With Process Explorer, as the same user,
+   try to open the tray's memory: access denied.
+7. **Logoff and logon with the same session number.** With user A logged on,
+   log off and log on as user B at the console (the session usually comes back
+   with the same number): `service.log` shows the tray relaunched, B's tray
+   connects and the pipe has B's DACL (`accesschk \pipe\OpenVNC.Tray.<n>` or
+   PowerShell `Get-Acl`). A's tray does not survive.
+8. **Ticket reuse after restart.** Get a ticket from the central server,
+   connect, restart the service and present the same ticket again within its
+   validity: rejected as reuse.
 
-## 8. Lista de verificação para produção
+## 8. Production checklist
 
-- [ ] `require_tls = true` e certificado da CA interna (`tls_cert`, `tls_key`); clientes com `--ca` ou `--pin`
-- [ ] `allowed_networks` com as redes internas (ou `lan_only = true`)
-- [ ] `auth_command` integrado ao diretório, testado com recusa
-- [ ] `ask_before_accept` conforme a política de privacidade
-- [ ] `audit.log` coletado pelo SIEM, com alertas
-- [ ] firewall do sistema liberando as portas só para as redes internas
-- [ ] serviço rodando com conta sem privilégios administrativos (no Windows o OpenVNCServer é LocalSystem: restrinja `state_dir` e use `admin_password_hash`)
-- [ ] `require_central = true` se todo acesso deve passar pelo servidor central
-- [ ] `files_send` / `files_receive` desligados se a transferência de arquivos não for permitida
-- [ ] prefira `password_hash` ou `auth_command` a uma senha local usada só pelo VNC Auth (veja abaixo)
-- [ ] bateria de segurança (`tests/security/battery.py`) rodada contra o binário que vai para produção
+- [ ] `require_tls = true` and a certificate from the internal CA (`tls_cert`, `tls_key`); clients with `--ca` or `--pin`
+- [ ] `allowed_networks` with the internal networks (or `lan_only = true`)
+- [ ] `auth_command` integrated with the directory, tested for rejection
+- [ ] `ask_before_accept` according to the privacy policy
+- [ ] `audit.log` collected by the SIEM, with alerts
+- [ ] system firewall opening the ports only to the internal networks
+- [ ] service running under an account without administrative privileges (on Windows OpenVNCServer is LocalSystem: restrict `state_dir` and use `admin_password_hash`)
+- [ ] `require_central = true` if all access must go through the central server
+- [ ] `files_send` / `files_receive` turned off if file transfer is not allowed
+- [ ] prefer `password_hash` or `auth_command` over a local password used only by VNC Auth (see below)
+- [ ] security battery (`tests/security/battery.py`) run against the binary going to production
 
-### Limite do VNC Auth
+### VNC Auth limit
 
-O VNC Auth clássico (DES, subtipo VeNCrypt 261) usa só os **8 primeiros
-caracteres** da senha. É uma limitação do protocolo. Com `require_tls` ele corre
-dentro do TLS, mas a força da senha fica limitada a 8 caracteres. Clientes que
-mandam usuário e senha (Plain, subtipo 262, usado pelos clientes OpenVNC)
-verificam a senha inteira contra `password_hash`, tokens de pareamento ou
+Classic VNC Auth (DES, VeNCrypt subtype 261) uses only the **first 8
+characters** of the password. This is a protocol limitation. With `require_tls`
+it runs inside TLS, but password strength is limited to 8 characters. Clients
+that send user and password (Plain, subtype 262, used by the OpenVNC clients)
+have the full password checked against `password_hash`, pairing tokens or
 `auth_command`.
 
-## 9. Testes de segurança
+## 9. Security tests
 
-`tests/security/battery.py` sobe servidores temporários em `127.0.0.1`
-(portas 5981 a 5985) e verifica, ao vivo: TLS obrigatório sem tipos em claro,
-senha certa/errada/vazia, usuário desconhecido, entrada malformada, bloqueio
-por força bruta, auditoria sem a senha, `allowed_networks`, `auth_command`
-(aceite, recusa, caractere de controle, tempo esgotado com falha fechada) e
-recusa de iniciar `auth_command` sem TLS.
-
-```sh
-python -I tests/security/battery.py caminho/para/openvnc-server [pasta-temporaria]
-```
-
-A senha de teste é aleatória e só passa por variável de ambiente.
-
-`tests/security/sso_e2e.py` testa o SSO de ponta a ponta com um Keycloak
-temporário no Podman: gera CA e certificados, cria o realm, o cliente com
-device grant, grupos e usuários com senhas aleatórias, aprova o login como o
-navegador faria e verifica: conexão aceita, login negado no provedor,
-restrição por `oidc_allowed_groups`, auditoria `oidc_auth`/`oidc_auth_failed`
-sem token nem senha e recusa de iniciar OIDC sem TLS. No fim apaga o
-container, a imagem e os arquivos gerados.
+`tests/security/battery.py` starts temporary servers on `127.0.0.1` (ports 5981
+to 5985) and checks, live: mandatory TLS with no clear-text types,
+right/wrong/empty password, unknown user, malformed input, brute-force lockout,
+audit log without the password, `allowed_networks`, `auth_command` (accept,
+reject, control character, timeout failing closed) and refusal to start
+`auth_command` without TLS.
 
 ```sh
-python -I tests/security/sso_e2e.py pasta/com/openvnc-server-e-openvnc
+python -I tests/security/battery.py path/to/openvnc-server [temp-dir]
 ```
 
-Requer `podman` e `openssl` no PATH e a porta 8443 livre.
+The test password is random and is only passed through an environment variable.
+
+`tests/security/sso_e2e.py` tests SSO end to end with a temporary Keycloak in
+Podman: it generates a CA and certificates, creates the realm, the client with
+device grant, groups and users with random passwords, approves the login the
+way the browser would and checks: connection accepted, login denied at the
+provider, restriction by `oidc_allowed_groups`, `oidc_auth`/`oidc_auth_failed`
+auditing without token or password, and refusal to start OIDC without TLS. At
+the end it deletes the container, the image and the generated files.
+
+```sh
+python -I tests/security/sso_e2e.py dir/with/openvnc-server-and-openvnc
+```
+
+Requires `podman` and `openssl` on the PATH and port 8443 free.

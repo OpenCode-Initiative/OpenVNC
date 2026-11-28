@@ -1,164 +1,164 @@
-# Roadmap corporativo do OpenVNC
+# OpenVNC enterprise roadmap
 
-Objetivo: uma empresa grande instala um servidor central ligado ao Active
-Directory. O funcionário abre o cliente na própria máquina (Windows, Linux ou
-macOS já logada no domínio) e conecta **com a conta da sessão ativa**, sem
-digitar senha. Só entra quem tem o grupo certo no AD, só para as máquinas
-liberadas, só por dentro da VPN, com tudo auditado.
+Goal: a large company installs a central server connected to Active
+Directory. Employees open the client on their own machine (Windows, Linux or
+macOS already signed in to the domain) and connect **with the account of the active session**, without
+typing a password. Only people in the right AD group get in, only to the allowed
+machines, only from inside the VPN, with everything audited.
 
-Situação em 2026-11-28 (v0.8.1 publicada, `main` em `d41eefe`).
+Status on 2026-11-28 (v0.8.1 released, `main` at `d41eefe`).
 
-## Onde estamos
+## Where we are
 
-| Peça | Hoje | Falta para o cenário corporativo |
+| Piece | Today | Missing for the enterprise scenario |
 |---|---|---|
-| Servidor central | Usuários e grupos **locais** com hash de senha, permissões por máquina, ticket ES256 de 120 s, bloqueio por força bruta, auditoria, CLI de administração | Login pelo AD, grupos do AD, Kerberos (sessão do Windows), filtro de rede, painel web, alta disponibilidade, pacote de instalação |
-| Servidor da máquina (host) | TLS, `allowed_networks`, `auth_command` (script LDAP/AD/RADIUS/PAM), OIDC, aceita ticket do central, aprovação de quem está na máquina, auditoria | Obrigar o central (`require_central`), rodar como serviço do sistema (tela de login e UAC), cadastro automático no central, `jti` persistente |
-| Clientes (desktop, CLI, Android) | Senha, pareamento, OIDC, modo central com usuário e senha, catálogo de conexões | Usar a conta logada no sistema (SSPI/GSSAPI), mostrar "conectado como DOMINIO\usuario", políticas por GPO/MDM |
-| Distribuição | Instalador Inno Setup (Windows), .deb, tar.gz, DMG, APK sem assinatura de produção | MSI para GPO/Intune, modelos ADMX, assinatura de código, atualização automática, pacote do central |
+| Central server | **Local** users and groups with password hashes, per-machine permissions, 120 s ES256 ticket, brute force lockout, auditing, administration CLI | AD login, AD groups, Kerberos (Windows session), network filter, web panel, high availability, installation package |
+| Machine server (host) | TLS, `allowed_networks`, `auth_command` (LDAP/AD/RADIUS/PAM script), OIDC, accepts the central ticket, approval by whoever is at the machine, auditing | Enforce the central server (`require_central`), run as a system service (login screen and UAC), automatic enrollment in the central server, persistent `jti` |
+| Clients (desktop, CLI, Android) | Password, pairing, OIDC, central mode with user and password, connection catalog | Use the account signed in to the system (SSPI/GSSAPI), show "signed in as DOMAIN\user", policies via GPO/MDM |
+| Distribution | Inno Setup installer (Windows), .deb, tar.gz, DMG, APK without a production signature | MSI for GPO/Intune, ADMX templates, code signing, automatic updates, central server package |
 
-Legenda de prioridade: **P0** bloqueia o uso corporativo, **P1** necessário
-para produção, **P2** desejável, **P3** futuro.
+Priority legend: **P0** blocks enterprise use, **P1** needed
+for production, **P2** desirable, **P3** future.
 
-## Fase 0: estabilizar o que existe (agora)
+## Phase 0: stabilize what exists (now)
 
-- [ ] **P0** CI toda verde no `main` (correções enviadas em `d41eefe`) e APK gerado pela pipeline.
-- [x] **P0** `openvnc-server.exe` sem `-c` fecha sozinho no Windows: achar o caminho padrão da configuração e mostrar o erro.
-- [ ] **P0** Confirmar que o servidor sobe sozinho depois de reiniciar o Windows.
-- [ ] **P1** Trocar a senha de teste do ambiente de homologação.
-- [ ] **P1** Rodar a bateria completa (`tests/security/battery.py`, `central_e2e.py`, `sso_e2e.py`) contra os binários da próxima versão.
-- [ ] **P1** Release v0.8.2 com as mudanças pós-v0.8.1 (catálogo, barra de teclas, modo ultra rápido, giro de tela).
-- [x] **P2** `clients/android/Cargo.toml` com `[lints] workspace = true` e sem o aviso de `windows_subsystem` no build do Android.
+- [ ] **P0** CI fully green on `main` (fixes pushed in `d41eefe`) and APK built by the pipeline.
+- [x] **P0** `openvnc-server.exe` without `-c` closes on its own on Windows: find the default configuration path and show the error.
+- [ ] **P0** Confirm that the server starts on its own after a Windows reboot.
+- [ ] **P1** Change the test password of the staging environment.
+- [ ] **P1** Run the full battery (`tests/security/battery.py`, `central_e2e.py`, `sso_e2e.py`) against the binaries of the next version.
+- [ ] **P1** Release v0.8.2 with the post-v0.8.1 changes (catalog, key bar, ultra fast mode, screen rotation).
+- [x] **P2** `clients/android/Cargo.toml` with `[lints] workspace = true` and without the `windows_subsystem` warning in the Android build.
 
-## Fase 1: servidor central integrado ao AD (identidade)
+## Phase 1: central server integrated with AD (identity)
 
-Meta: o central deixa de ter usuários próprios e passa a confiar no AD.
+Goal: the central server stops having its own users and starts trusting AD.
 
-- [x] **P0** Login por LDAPS no AD (bind com a conta do usuário, nunca LDAP sem TLS), CA interna configurável. (código pronto, falta teste manual em domínio real)
-- [x] **P0** Leitura dos grupos do usuário, inclusive aninhados (`memberOf` com a regra `1.2.840.113556.1.4.1941`). (código pronto, falta teste manual em domínio real)
-- [x] **P0** Mapear grupos do AD para permissões: `grupo AD -> máquinas ou OU -> permissões (ver, controlar, arquivos, clipboard, aprovação)`. (código pronto, falta teste manual em domínio real)
-- [x] **P0** Recusar conta desabilitada, bloqueada, expirada ou com senha expirada (`userAccountControl`, `accountExpires`, `pwdLastSet`). (código pronto, falta teste manual em domínio real)
-- [x] **P0** `allowed_networks` também no central (só aceita a faixa da VPN e da rede interna).
-- [x] **P0** No host: `require_central = true` (recusa senha local, pareamento e OIDC direto; só ticket do central).
-- [ ] **P1** Conta de serviço do central só com leitura no AD; segredo fora do arquivo de configuração (cofre do sistema ou variável protegida).
-- [x] **P1** Cache curto dos grupos com revalidação no momento do ticket (remoção do grupo vale em minutos, não na próxima sessão).
-- [ ] **P1** Lista de máquinas vinda do AD (OU de computadores) em vez de cadastro manual.
-- [x] **P1** Usuários locais do central só para emergência ("break glass"), desligados por padrão e auditados.
-- [x] **P1** UPN diferente do `sAMAccountName` resolvido pelo LDAP (senha e Kerberos), `spn` conferido no ticket e precedência local x AD configurável (`user_precedence`). (código pronto, falta teste manual em domínio real)
-- [ ] **P2** Vários domínios e florestas (relações de confiança) e `DOMINIO\usuario`.
+- [x] **P0** Login over LDAPS to AD (bind with the user's account, never LDAP without TLS), configurable internal CA. (code ready, manual test on a real domain pending)
+- [x] **P0** Read the user's groups, including nested ones (`memberOf` with the rule `1.2.840.113556.1.4.1941`). (code ready, manual test on a real domain pending)
+- [x] **P0** Map AD groups to permissions: `AD group -> machines or OU -> permissions (view, control, files, clipboard, approval)`. (code ready, manual test on a real domain pending)
+- [x] **P0** Reject disabled, locked out or expired accounts, or accounts with an expired password (`userAccountControl`, `accountExpires`, `pwdLastSet`). (code ready, manual test on a real domain pending)
+- [x] **P0** `allowed_networks` on the central server too (only accepts the VPN and internal network ranges).
+- [x] **P0** On the host: `require_central = true` (rejects local password, pairing and direct OIDC; only the central ticket).
+- [ ] **P1** Central server service account with read-only access to AD; secret kept out of the configuration file (system vault or protected variable).
+- [x] **P1** Short group cache with revalidation when the ticket is issued (removal from a group takes effect in minutes, not at the next session).
+- [ ] **P1** Machine list coming from AD (computers OU) instead of manual registration.
+- [x] **P1** Local central server users only for emergencies ("break glass"), off by default and audited.
+- [x] **P1** UPN different from `sAMAccountName` resolved through LDAP (password and Kerberos), `spn` checked in the ticket and configurable local vs. AD precedence (`user_precedence`). (code ready, manual test on a real domain pending)
+- [ ] **P2** Multiple domains and forests (trust relationships) and `DOMAIN\user`.
 
-Critério de pronto: um usuário do AD no grupo `VNC-Suporte` acessa só as máquinas
-mapeadas; ao sair do grupo ou ter a conta desabilitada, o próximo ticket é negado.
+Done when: an AD user in the `VNC-Support` group can only reach the mapped
+machines; after leaving the group or having the account disabled, the next ticket is denied.
 
-## Fase 2: login único com a conta da sessão ativa (o ponto principal)
+## Phase 2: single sign-on with the active session account (the main point)
 
-Meta: o cliente descobre a conta logada no sistema e prova essa identidade ao
-central **sem pedir senha**. O padrão corporativo para isso é Kerberos
-(SPNEGO / `Authorization: Negotiate`), o mesmo usado por IIS, SQL Server e
-navegadores em intranet.
+Goal: the client discovers the account signed in to the system and proves that identity to the
+central server **without asking for a password**. The enterprise standard for this is Kerberos
+(SPNEGO / `Authorization: Negotiate`), the same one used by IIS, SQL Server and
+intranet browsers.
 
-### Central
+### Central server
 
-- [x] **P0** Endpoint `POST /api/login/negotiate` aceitando SPNEGO/Kerberos. (código pronto, falta teste manual em domínio real)
-- [ ] **P0** SPN `HTTP/central.empresa.local` registrado na conta de serviço e keytab protegido no servidor.
-- [x] **P0** Validação do ticket Kerberos (no Windows via SSPI; no Linux via GSSAPI/MIT ou Heimdal), proteção contra replay, relógio sincronizado (NTP) documentado. (código pronto; replay barrado pelo próprio Kerberos e NTP documentado em docs/central.md; falta teste manual)
-- [x] **P1** Grupos lidos do PAC do ticket ou por LDAP (Fase 1), com a mesma regra de permissões. (feito por LDAP; PAC ainda não)
-- [ ] **P1** Exigir Kerberos com AES (recusar RC4) e documentar a política de domínio necessária.
+- [x] **P0** Endpoint `POST /api/login/negotiate` accepting SPNEGO/Kerberos. (code ready, manual test on a real domain pending)
+- [ ] **P0** SPN `HTTP/central.corp.local` registered on the service account and keytab protected on the server.
+- [x] **P0** Kerberos ticket validation (on Windows via SSPI; on Linux via GSSAPI/MIT or Heimdal), replay protection, synchronized clock (NTP) documented. (code ready; replay blocked by Kerberos itself and NTP documented in docs/central.md; manual test pending)
+- [x] **P1** Groups read from the ticket PAC or through LDAP (Phase 1), with the same permission rule. (done through LDAP; PAC not yet)
+- [ ] **P1** Require Kerberos with AES (reject RC4) and document the required domain policy.
 
-### Cliente Windows
+### Windows client
 
-- [x] **P0** Detectar se a máquina está no domínio e qual a conta da sessão (`GetUserNameExW`, `NetGetJoinInformation`).
-- [x] **P0** Obter o ticket com SSPI (`AcquireCredentialsHandle` + `InitializeSecurityContext`, pacote Negotiate), sem nunca ver a senha. (código pronto, falta teste manual em domínio real)
-- [x] **P0** Tela do cliente: "Conectado como EMPRESA\fulano" e botão "Usar outra conta" (cai para usuário e senha).
-- [ ] **P1** Máquinas só no Entra ID (sem AD local): login OIDC silencioso pelo WAM (token da sessão do Windows).
+- [x] **P0** Detect whether the machine is in the domain and which account owns the session (`GetUserNameExW`, `NetGetJoinInformation`).
+- [x] **P0** Get the ticket with SSPI (`AcquireCredentialsHandle` + `InitializeSecurityContext`, Negotiate package), never seeing the password. (code ready, manual test on a real domain pending)
+- [x] **P0** Client screen: "Signed in as CORP\jdoe" and a "Use another account" button (falls back to user and password).
+- [ ] **P1** Machines joined only to Entra ID (no on-premises AD): silent OIDC login through WAM (Windows session token).
 
-### Cliente Linux
+### Linux client
 
-- [x] **P0** Usar o cache Kerberos da sessão (máquina no domínio com SSSD/realmd ou `kinit`), via GSSAPI. (código pronto, não compilado nem testado no Linux)
-- [x] **P1** Mensagem clara quando não há ticket ("rode kinit" ou "faça login no domínio").
+- [x] **P0** Use the session's Kerberos cache (machine in the domain with SSSD/realmd or `kinit`), via GSSAPI. (code ready, not compiled or tested on Linux)
+- [x] **P1** Clear message when there is no ticket ("run kinit" or "log in to the domain").
 
-### Cliente macOS
+### macOS client
 
-- [ ] **P1** GSSAPI com o ticket do sistema (Mac ligado ao AD ou com a extensão Kerberos SSO da Apple).
-- [ ] **P2** Platform SSO (Entra ID) para Macs sem AD.
+- [ ] **P1** GSSAPI with the system ticket (Mac bound to AD or with Apple's Kerberos SSO extension).
+- [ ] **P2** Platform SSO (Entra ID) for Macs without AD.
 
-### Celular (Android, depois iOS)
+### Mobile (Android, then iOS)
 
-- [ ] **P1** O celular não tem conta de domínio: login OIDC (Entra ID, ADFS, Keycloak) com MFA, central troca o token por ticket.
-- [ ] **P2** Configuração gerenciada por MDM (endereço do central, CA, bloqueio de senha local).
+- [ ] **P1** The phone has no domain account: OIDC login (Entra ID, ADFS, Keycloak) with MFA, and the central server exchanges the token for a ticket.
+- [ ] **P2** Configuration managed through MDM (central server address, CA, local password lockdown).
 
-### Na máquina de destino
+### On the target machine
 
-- [ ] **P1** Mostrar a quem está na máquina o nome real de quem conecta ("EMPRESA\fulano quer acessar"), vindo do ticket assinado.
-- [ ] **P2** Regra opcional: só aceitar se o usuário logado no destino for o dono da máquina ou se ele aprovar.
+- [ ] **P1** Show whoever is at the machine the real name of who is connecting ("CORP\jdoe wants to access"), taken from the signed ticket.
+- [ ] **P2** Optional rule: only accept if the user signed in on the target is the machine's owner or approves.
 
-Critério de pronto: no Windows e no Linux do domínio, o cliente conecta sem
-pedir senha, a auditoria registra `EMPRESA\fulano`, e a mesma conta fora do
-grupo é recusada.
+Done when: on Windows and Linux in the domain, the client connects without
+asking for a password, the audit log records `CORP\jdoe`, and the same account outside the
+group is rejected.
 
-## Fase 3: host pronto para produção corporativa
+## Phase 3: host ready for enterprise production
 
-- [x] **P0** Servidor do Windows como **serviço do sistema** (hoje é tarefa agendada no logon): funciona antes do login, na tela bloqueada e na troca de usuário. (código pronto, falta teste manual)
-- [x] **P0** Captura e entrada na área de trabalho segura (tela de login, UAC, Ctrl+Alt+Del via `SendSAS`), com um processo auxiliar por sessão (`WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`). (código pronto, falta teste manual na tela de login e no UAC)
-- [ ] **P0** Cadastro automático do host no central usando a conta de computador do AD ou certificado do AD CS (fim do segredo copiado à mão).
-- [x] **P1** `jti` dos tickets guardado em disco (`<state_dir>\oidc-replay`, com validade, limpeza e falha fechada).
-- [x] **P0** Explorador e transferência de arquivos do serviço rodando como o usuário logado (personificação por operação, raiz no perfil, recusa sem usuário). (código pronto, falta teste manual)
-- [x] **P1** Aviso ao cliente e à bandeja quando o `SendSAS` falha. (código pronto, falta teste manual)
-- [x] **P1** `openvnc-config --stop` pede o UAC ou falha com mensagem clara. (código pronto, falta teste manual)
-- [x] **P1** Pipe da bandeja: confere executável e processo pai do cliente, DACL da bandeja, recriação do pipe e da bandeja a cada logon e logoff. (código pronto, falta teste manual)
-- [ ] **P2** Seguir o redirecionamento da pasta Downloads (pasta conhecida) no recebimento de arquivos do serviço.
-- [ ] **P1** Instalador cria regra de firewall liberando a porta só para as redes da VPN.
-- [ ] **P1** Certificado do host emitido pela CA interna e renovado automaticamente.
-- [ ] **P1** Canal de área de transferência (permissão `clipboard` existe no central mas ainda não é aplicada).
-- [ ] **P2** Linux: serviço systemd com acesso à tela de login (GDM/SDDM) e Wayland real (TD-003).
-- [ ] **P2** macOS: ScreenCaptureKit e permissões TCC (TD-002), instalação por perfil MDM (PPPC).
+- [x] **P0** Windows server as a **system service** (today it is a scheduled task at logon): works before login, on the locked screen and on user switching. (code ready, manual test pending)
+- [x] **P0** Capture and input on the secure desktop (login screen, UAC, Ctrl+Alt+Del via `SendSAS`), with one helper process per session (`WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`). (code ready, manual test on the login screen and UAC pending)
+- [ ] **P0** Automatic host enrollment in the central server using the AD computer account or an AD CS certificate (no more secrets copied by hand).
+- [x] **P1** Ticket `jti` stored on disk (`<state_dir>\oidc-replay`, with expiry, cleanup and fail closed).
+- [x] **P0** Service file explorer and file transfer running as the signed-in user (impersonation per operation, root in the profile, refusal without a user). (code ready, manual test pending)
+- [x] **P1** Warning to the client and to the tray when `SendSAS` fails. (code ready, manual test pending)
+- [x] **P1** `openvnc-config --stop` asks for UAC or fails with a clear message. (code ready, manual test pending)
+- [x] **P1** Tray pipe: checks the client's executable and parent process, tray DACL, pipe and tray recreated on every logon and logoff. (code ready, manual test pending)
+- [ ] **P2** Follow the Downloads folder redirection (known folder) when the service receives files.
+- [ ] **P1** Installer creates a firewall rule opening the port only to the VPN networks.
+- [ ] **P1** Host certificate issued by the internal CA and renewed automatically.
+- [ ] **P1** Clipboard channel (the `clipboard` permission exists in the central server but is not enforced yet).
+- [ ] **P2** Linux: systemd service with access to the login screen (GDM/SDDM) and real Wayland (TD-003).
+- [ ] **P2** macOS: ScreenCaptureKit and TCC permissions (TD-002), installation through an MDM profile (PPPC).
 
-## Fase 4: administração e governança
+## Phase 4: administration and governance
 
-- [ ] **P0** Painel web de administração no central (hoje só CLI), com login pelo AD e papéis (administrador, auditor, operador).
-- [ ] **P1** Envio da auditoria para SIEM (syslog/CEF, JSON), com cadeia de hash para detectar adulteração.
-- [ ] **P1** Políticas por grupo: horários permitidos, duração máxima da sessão, tempo sem ação, exigir aprovação, proibir arquivos.
-- [ ] **P1** MFA adicional para grupos sensíveis (servidores, diretoria) no momento do ticket.
-- [ ] **P2** Acesso sob demanda: pedido, aprovação por gestor e liberação temporária.
-- [ ] **P2** Encerrar sessões ativas pelo painel e ver quem está conectado onde.
-- [ ] **P2** Gravação de sessão opcional, com aviso ao usuário (LGPD).
-- [ ] **P2** Relatórios de acesso por usuário, máquina e período.
+- [ ] **P0** Web administration panel on the central server (only the CLI today), with AD login and roles (administrator, auditor, operator).
+- [ ] **P1** Audit forwarding to a SIEM (syslog/CEF, JSON), with a hash chain to detect tampering.
+- [ ] **P1** Per-group policies: allowed hours, maximum session length, idle time, require approval, forbid files.
+- [ ] **P1** Additional MFA for sensitive groups (servers, executives) when the ticket is issued.
+- [ ] **P2** Just-in-time access: request, manager approval and temporary grant.
+- [ ] **P2** End active sessions from the panel and see who is connected where.
+- [ ] **P2** Optional session recording, with a notice to the user (LGPD).
+- [ ] **P2** Access reports by user, machine and period.
 
-## Fase 5: operação e escala
+## Phase 5: operations and scale
 
-- [ ] **P0** Pacote do central: serviço Windows (MSI), .deb/.rpm com systemd e imagem de container.
-- [ ] **P1** Armazenamento: trocar `store.json` por SQLite (instância única) e PostgreSQL (vários nós).
-- [ ] **P1** Alta disponibilidade: dois ou mais centrais atrás de balanceador, sessões de login compartilhadas (hoje em memória: reiniciar derruba todos).
-- [ ] **P1** Backup e restauração documentados, rotação da chave de assinatura dos tickets.
-- [ ] **P1** MSI dos clientes e hosts para GPO e Intune, com modelos ADMX/ADML para as configurações.
-- [ ] **P1** Assinatura de código: Authenticode no Windows, notarização no macOS, chave de produção no APK.
-- [ ] **P2** Atualização automática com pacotes assinados e canal controlado pela empresa.
-- [ ] **P2** Métricas (Prometheus) e verificação de saúde do central e dos hosts.
+- [ ] **P0** Central server package: Windows service (MSI), .deb/.rpm with systemd and a container image.
+- [ ] **P1** Storage: replace `store.json` with SQLite (single instance) and PostgreSQL (multiple nodes).
+- [ ] **P1** High availability: two or more central servers behind a load balancer, shared login sessions (in memory today: a restart drops everyone).
+- [ ] **P1** Documented backup and restore, rotation of the ticket signing key.
+- [ ] **P1** Client and host MSIs for GPO and Intune, with ADMX/ADML templates for the settings.
+- [ ] **P1** Code signing: Authenticode on Windows, notarization on macOS, production key for the APK.
+- [ ] **P2** Automatic updates with signed packages and a channel controlled by the company.
+- [ ] **P2** Metrics (Prometheus) and health checks for the central server and the hosts.
 
-## Fase 6: cobertura de plataformas e recursos
+## Phase 6: platform and feature coverage
 
-- [ ] **P1** Áudio remoto (item pendente do pedido anterior).
-- [ ] **P2** macOS validado em Mac real (TD-002).
-- [ ] **P2** Wayland com portal real em GNOME e KDE (TD-003).
-- [ ] **P3** TightVNC 2.x no Windows com imagem preta (TD-009).
-- [ ] **P3** Cliente iOS e cliente Web (WASM).
-- [ ] **P3** AV1 e FFI estável com bindings (Fase 5 do `PLANO.md`).
+- [ ] **P1** Remote audio (pending item from the previous request).
+- [ ] **P2** macOS validated on a real Mac (TD-002).
+- [ ] **P2** Wayland with the real portal on GNOME and KDE (TD-003).
+- [ ] **P3** TightVNC 2.x on Windows with a black image (TD-009).
+- [ ] **P3** iOS client and Web client (WASM).
+- [ ] **P3** AV1 and a stable FFI with bindings (Phase 5 of `PLAN.md`).
 
-## Fase 7: conformidade e confiança
+## Phase 7: compliance and trust
 
-- [ ] **P1** Modelo de ameaças do cenário corporativo (central, AD, Kerberos, host) revisado.
-- [ ] **P1** Teste de invasão externo antes da v1.0 corporativa.
-- [ ] **P1** SBOM em cada release e builds reproduzíveis.
-- [ ] **P2** Documentação LGPD: aviso ao usuário da máquina, retenção da auditoria, base legal.
-- [ ] **P2** Guia de implantação passo a passo (AD, SPN, CA interna, VPN, GPO) com laboratório de teste automatizado (Samba AD em container no CI).
+- [ ] **P1** Threat model of the enterprise scenario (central server, AD, Kerberos, host) reviewed.
+- [ ] **P1** External penetration test before the enterprise v1.0.
+- [ ] **P1** SBOM in every release and reproducible builds.
+- [ ] **P2** LGPD documentation: notice to the machine's user, audit retention, legal basis.
+- [ ] **P2** Step-by-step deployment guide (AD, SPN, internal CA, VPN, GPO) with an automated test lab (Samba AD in a container in CI).
 
-## Ordem sugerida
+## Suggested order
 
-1. Fase 0 (estabilizar e lançar v0.8.2).
-2. Fase 1 e o serviço do Windows da Fase 3 em paralelo (são módulos separados).
-3. Fase 2 (Kerberos no central, depois cliente Windows, depois Linux e macOS).
-4. Painel web e pacote do central (Fases 4 e 5), que destravam o piloto numa empresa.
-5. Restante das Fases 4 a 7 conforme o retorno do piloto.
+1. Phase 0 (stabilize and release v0.8.2).
+2. Phase 1 and the Windows service from Phase 3 in parallel (they are separate modules).
+3. Phase 2 (Kerberos on the central server, then the Windows client, then Linux and macOS).
+4. Web panel and central server package (Phases 4 and 5), which unblock the pilot at a company.
+5. The rest of Phases 4 to 7 according to feedback from the pilot.
 
-Marco "piloto corporativo": Fases 0, 1 e 2 (Windows) completas, mais o
-serviço do Windows, `require_central`, firewall do instalador e pacote do central.
+"Enterprise pilot" milestone: Phases 0, 1 and 2 (Windows) complete, plus the
+Windows service, `require_central`, the installer firewall rule and the central server package.

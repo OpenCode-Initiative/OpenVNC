@@ -1,30 +1,31 @@
-//! Bandeja do modo servico do Windows: protocolo do pipe nomeado entre o
-//! auxiliar (SYSTEM, sem interface) e o agente da bandeja (usuario logado).
+//! Windows service mode tray: named pipe protocol between the helper
+//! (SYSTEM, no UI) and the tray agent (logged-on user).
 //!
-//! O auxiliar cria `\\.\pipe\OpenVNC.Tray.<sessao>` (so local, uma
-//! instancia, DACL com SYSTEM e o usuario da sessao) e confere o cliente:
-//! mesma sessao, mesmo usuario, mesmo executavel do servico e processo pai
-//! igual ao do auxiliar (o proprio servico). Outro processo do usuario nao
-//! consegue se passar pela bandeja: ele nao tem como ter o servico como pai
-//! (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` exige acesso ao processo do
-//! servico, que so SYSTEM e administradores tem) e o processo da bandeja e
-//! criado com DACL que nega ao usuario abrir, ler ou escrever na memoria
-//! dele. O pipe e recriado (com a DACL nova) sempre que o usuario da sessao
-//! muda, mesmo que o numero da sessao se repita. O agente faz todos os
-//! pedidos; o auxiliar so responde, um pedido por vez:
+//! The helper creates `\\.\pipe\OpenVNC.Tray.<session>` (local only, one
+//! instance, DACL with SYSTEM and the session user) and checks the client:
+//! same session, same user, same service executable and the same parent
+//! process as the helper (the service itself). Another process of the user
+//! cannot impersonate the tray: it has no way to have the service as its
+//! parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` requires access to the
+//! service process, which only SYSTEM and administrators have) and the tray
+//! process is created with a DACL that denies the user opening, reading or
+//! writing its memory. The pipe is recreated (with the new DACL) whenever
+//! the session user changes, even if the session number repeats. The agent
+//! makes all requests; the helper only replies, one request at a time:
 //!
-//! - `Poll`: devolve o estado (nome, porta, clientes, envio, senha de
-//!   admin) e as perguntas de aprovacao abertas;
-//! - `Answer`: resposta do usuario a uma pergunta;
-//! - `SendFile`: nome e conteudo de um arquivo que o agente leu com o token
-//!   do usuario (o auxiliar nunca abre caminho escolhido pelo usuario).
+//! - `Poll`: returns the state (name, port, clients, sending, admin
+//!   password) and the open approval prompts;
+//! - `Answer`: the user's answer to a prompt;
+//! - `SendFile`: name and contents of a file the agent read with the user's
+//!   token (the helper never opens a path chosen by the user).
 //!
-//! Quadro: `tag u8`, `tamanho u32 LE`, carga. O tamanho e conferido contra
-//! o limite da tag antes de alocar; textos sao `u16 LE` + UTF-8 estrito.
-//! Nada vindo do pipe e confiavel: tudo e validado e limitado.
+//! Frame: `tag u8`, `length u32 LE`, payload. The length is checked against
+//! the tag limit before allocating; texts are `u16 LE` + strict UTF-8.
+//! Nothing coming from the pipe is trusted: everything is validated and
+//! bounded.
 //!
-//! Aprovacao falha fechada: sem agente conectado (sem `Poll` recente), sem
-//! resposta ou com o agente caindo no meio, a conexao e negada.
+//! Approval fails closed: with no agent connected (no recent `Poll`), no
+//! answer or the agent dropping midway, the connection is denied.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::io::{self, Read, Write};
@@ -32,17 +33,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Limite de um quadro de controle (tudo menos `SendFile`).
+/// Limit of a control frame (everything except `SendFile`).
 pub const MAX_MSG: usize = 64 * 1024;
-/// Maior arquivo aceito pelo pipe.
+/// Largest file accepted through the pipe.
 pub const MAX_FILE: usize = 64 * 1024 * 1024;
-/// Maior nome de arquivo (bytes UTF-8).
+/// Longest file name (UTF-8 bytes).
 const MAX_NAME: usize = 255;
-/// Maior texto de pergunta ou nome do servidor (bytes UTF-8).
+/// Longest prompt text or server name (UTF-8 bytes).
 const MAX_LABEL: usize = 512;
-/// Perguntas abertas listadas num `Poll`.
+/// Open prompts listed in a `Poll`.
 const MAX_ASKS: usize = 16;
-/// Sem `Poll` ha mais que isto, a bandeja e considerada ausente.
+/// With no `Poll` for longer than this, the tray is considered absent.
 const AGENT_STALE: Duration = Duration::from_secs(3);
 
 const T_POLL: u8 = 1;
@@ -52,77 +53,74 @@ const T_STATUS: u8 = 0x81;
 const T_OK: u8 = 0x82;
 const T_SENT: u8 = 0x83;
 
-/// Nome do pipe da sessao `session`.
+/// Pipe name of session `session`.
 pub fn pipe_name(session: u32) -> String {
     format!(r"\\.\pipe\OpenVNC.Tray.{session}")
 }
 
-/// Linha de comando do agente da bandeja.
+/// Tray agent command line.
 pub fn agent_cmdline(exe: &Path) -> String {
     format!("\"{}\" --tray-agent", exe.display())
 }
 
-/// Estado mostrado na bandeja.
+/// State shown in the tray.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
-    /// Nome do servidor.
+    /// Server name.
     pub name: String,
-    /// Porta RFB.
+    /// RFB port.
     pub port: u16,
-    /// Clientes conectados.
+    /// Connected clients.
     pub clients: u32,
-    /// Envio de arquivos habilitado.
+    /// File sending enabled.
     pub send: bool,
-    /// Ha senha de administracao.
+    /// There is an admin password.
     pub admin: bool,
-    /// Perguntas abertas: (id, texto).
+    /// Open prompts: (id, text).
     pub asks: Vec<(u64, String)>,
-    /// Numero do ultimo aviso (0 = nenhum); cresce a cada aviso novo.
+    /// Number of the last notice (0 = none); grows with each new notice.
     pub notice_id: u64,
-    /// Texto do ultimo aviso (ex.: Ctrl+Alt+Del recusado).
+    /// Text of the last notice (e.g. Ctrl+Alt+Del refused).
     pub notice: String,
 }
 
-/// Pedido do agente.
+/// Agent request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Req {
-    /// Estado e perguntas abertas.
+    /// State and open prompts.
     Poll,
-    /// Resposta a uma pergunta.
+    /// Answer to a prompt.
     Answer {
-        /// Id da pergunta.
+        /// Prompt id.
         id: u64,
-        /// Permitir?
+        /// Allow?
         yes: bool,
     },
-    /// Arquivo para oferecer aos clientes.
+    /// File to offer to the clients.
     SendFile {
-        /// Nome (sanitizado de novo no auxiliar).
+        /// Name (sanitized again in the helper).
         name: String,
-        /// Conteudo.
+        /// Contents.
         data: Vec<u8>,
     },
 }
 
-/// Resposta do auxiliar.
+/// Helper reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resp {
-    /// Resposta a `Poll`.
+    /// Reply to `Poll`.
     Status(Status),
-    /// Resposta a `Answer`.
+    /// Reply to `Answer`.
     Ok,
-    /// Resposta a `SendFile`: quantas sessoes receberam a oferta.
+    /// Reply to `SendFile`: how many sessions received the offer.
     Sent(u32),
 }
 
 fn bad(what: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("pipe da bandeja: {what}"),
-    )
+    io::Error::new(io::ErrorKind::InvalidData, format!("tray pipe: {what}"))
 }
 
-/// Corta `s` em ate `max` bytes sem quebrar caractere.
+/// Cuts `s` to at most `max` bytes without splitting a character.
 fn clip(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -140,13 +138,13 @@ fn put_str(out: &mut Vec<u8>, s: &str, max: usize) {
     out.extend_from_slice(s.as_bytes());
 }
 
-/// Leitor de carga com limites.
+/// Bounded payload reader.
 struct Cur<'a>(&'a [u8]);
 
 impl<'a> Cur<'a> {
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
         if self.0.len() < n {
-            return Err(bad("carga curta"));
+            return Err(bad("short payload"));
         }
         let (a, b) = self.0.split_at(n);
         self.0 = b;
@@ -159,7 +157,7 @@ impl<'a> Cur<'a> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err(bad("booleano invalido")),
+            _ => Err(bad("invalid boolean")),
         }
     }
     fn u16(&mut self) -> io::Result<u16> {
@@ -180,23 +178,23 @@ impl<'a> Cur<'a> {
     fn str(&mut self, max: usize) -> io::Result<String> {
         let n = self.u16()? as usize;
         if n > max {
-            return Err(bad("texto longo demais"));
+            return Err(bad("text too long"));
         }
         let b = self.take(n)?;
-        String::from_utf8(b.to_vec()).map_err(|_| bad("texto nao e UTF-8"))
+        String::from_utf8(b.to_vec()).map_err(|_| bad("text is not UTF-8"))
     }
     fn end(&self) -> io::Result<()> {
         if self.0.is_empty() {
             Ok(())
         } else {
-            Err(bad("bytes sobrando"))
+            Err(bad("trailing bytes"))
         }
     }
 }
 
-/// Escreve um quadro.
+/// Writes a frame.
 pub fn write_frame<W: Write>(w: &mut W, tag: u8, payload: &[u8]) -> io::Result<()> {
-    let len = u32::try_from(payload.len()).map_err(|_| bad("quadro grande demais"))?;
+    let len = u32::try_from(payload.len()).map_err(|_| bad("frame too large"))?;
     let mut head = [0u8; 5];
     head[0] = tag;
     head[1..].copy_from_slice(&len.to_le_bytes());
@@ -205,8 +203,8 @@ pub fn write_frame<W: Write>(w: &mut W, tag: u8, payload: &[u8]) -> io::Result<(
     w.flush()
 }
 
-/// Le um quadro; `limit` diz o tamanho maximo de cada tag aceita (None =
-/// tag recusada). O tamanho e conferido antes de alocar.
+/// Reads a frame; `limit` gives the maximum size of each accepted tag (None =
+/// tag refused). The size is checked before allocating.
 pub fn read_frame<R: Read>(
     r: &mut R,
     limit: impl Fn(u8) -> Option<usize>,
@@ -215,9 +213,9 @@ pub fn read_frame<R: Read>(
     r.read_exact(&mut head)?;
     let tag = head[0];
     let len = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
-    let max = limit(tag).ok_or_else(|| bad("tag desconhecida"))?;
+    let max = limit(tag).ok_or_else(|| bad("unknown tag"))?;
     if len > max {
-        return Err(bad("quadro acima do limite"));
+        return Err(bad("frame over the limit"));
     }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
@@ -233,7 +231,7 @@ impl Req {
         }
     }
 
-    /// Codifica (tag, carga).
+    /// Encodes (tag, payload).
     pub fn encode(&self) -> (u8, Vec<u8>) {
         let mut p = Vec::new();
         let tag = match self {
@@ -253,7 +251,7 @@ impl Req {
         (tag, p)
     }
 
-    /// Decodifica uma carga ja limitada por `read_frame`.
+    /// Decodes a payload already bounded by `read_frame`.
     pub fn decode(tag: u8, b: &[u8]) -> io::Result<Req> {
         let mut c = Cur(b);
         let r = match tag {
@@ -266,26 +264,26 @@ impl Req {
                 let name = c.str(MAX_NAME)?;
                 let n = c.u64()?;
                 if n > MAX_FILE as u64 {
-                    return Err(bad("arquivo acima do limite"));
+                    return Err(bad("file over the limit"));
                 }
                 Req::SendFile {
                     name,
                     data: c.take(n as usize)?.to_vec(),
                 }
             }
-            _ => return Err(bad("tag desconhecida")),
+            _ => return Err(bad("unknown tag")),
         };
         c.end()?;
         Ok(r)
     }
 
-    /// Escreve o pedido.
+    /// Writes the request.
     pub fn write_to<W: Write>(&self, w: &mut W) -> io::Result<()> {
         let (t, p) = self.encode();
         write_frame(w, t, &p)
     }
 
-    /// Le um pedido.
+    /// Reads a request.
     pub fn read_from<R: Read>(r: &mut R) -> io::Result<Req> {
         let (t, p) = read_frame(r, Req::limit)?;
         Req::decode(t, &p)
@@ -297,7 +295,7 @@ impl Resp {
         matches!(tag, T_STATUS | T_OK | T_SENT).then_some(MAX_MSG)
     }
 
-    /// Codifica (tag, carga).
+    /// Encodes (tag, payload).
     pub fn encode(&self) -> (u8, Vec<u8>) {
         let mut p = Vec::new();
         let tag = match self {
@@ -326,7 +324,7 @@ impl Resp {
         (tag, p)
     }
 
-    /// Decodifica uma carga ja limitada por `read_frame`.
+    /// Decodes a payload already bounded by `read_frame`.
     pub fn decode(tag: u8, b: &[u8]) -> io::Result<Resp> {
         let mut c = Cur(b);
         let r = match tag {
@@ -338,7 +336,7 @@ impl Resp {
                 let admin = c.bool()?;
                 let n = c.u8()? as usize;
                 if n > MAX_ASKS {
-                    return Err(bad("perguntas demais"));
+                    return Err(bad("too many prompts"));
                 }
                 let mut asks = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -359,28 +357,28 @@ impl Resp {
             }
             T_OK => Resp::Ok,
             T_SENT => Resp::Sent(c.u32()?),
-            _ => return Err(bad("tag desconhecida")),
+            _ => return Err(bad("unknown tag")),
         };
         c.end()?;
         Ok(r)
     }
 
-    /// Escreve a resposta.
+    /// Writes the reply.
     pub fn write_to<W: Write>(&self, w: &mut W) -> io::Result<()> {
         let (t, p) = self.encode();
         write_frame(w, t, &p)
     }
 
-    /// Le uma resposta.
+    /// Reads a reply.
     pub fn read_from<R: Read>(r: &mut R) -> io::Result<Resp> {
         let (t, p) = read_frame(r, Resp::limit)?;
         Resp::decode(t, &p)
     }
 }
 
-/// Nome de arquivo vindo do pipe: so o ultimo componente, sem controles,
-/// limitado e aprovado por `sanitize_file_name` (sem `..`, `:`, nomes
-/// reservados do Windows).
+/// File name coming from the pipe: only the last component, no control
+/// chars, bounded and approved by `sanitize_file_name` (no `..`, `:`,
+/// Windows reserved names).
 pub fn sanitize_send_name(raw: &str) -> Option<String> {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let base: String = base.chars().filter(|c| !c.is_control()).collect();
@@ -388,8 +386,8 @@ pub fn sanitize_send_name(raw: &str) -> Option<String> {
     openvnc_protocol::sanitize_file_name(base).ok()
 }
 
-/// Texto que veio do pipe para mostrar ao usuario: sem controles exceto
-/// quebra de linha, limitado.
+/// Text that came from the pipe to show to the user: no control chars
+/// except line breaks, bounded.
 pub fn sanitize_label(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_control() || *c == '\n')
@@ -397,14 +395,14 @@ pub fn sanitize_label(raw: &str) -> String {
         .collect()
 }
 
-/// Uma pergunta aberta no auxiliar.
+/// A prompt open in the helper.
 struct AskItem {
     id: u64,
     label: String,
     answer: Option<bool>,
 }
 
-/// Perguntas abertas e sinal de vida da bandeja (lado do auxiliar).
+/// Open prompts and tray liveness (helper side).
 #[derive(Default)]
 pub struct Asks {
     next: u64,
@@ -413,15 +411,15 @@ pub struct Asks {
 }
 
 impl Asks {
-    /// A bandeja fez `Poll` ha pouco?
+    /// Did the tray `Poll` recently?
     pub fn alive(&self) -> bool {
         self.seen.is_some_and(|t| t.elapsed() < AGENT_STALE)
     }
-    /// Registra um `Poll`.
+    /// Records a `Poll`.
     pub fn touch(&mut self) {
         self.seen = Some(Instant::now());
     }
-    /// A bandeja desconectou.
+    /// The tray disconnected.
     pub fn gone(&mut self) {
         self.seen = None;
     }
@@ -437,7 +435,7 @@ impl Asks {
         });
         Some(self.next)
     }
-    /// Perguntas sem resposta (vao no `Status`).
+    /// Unanswered prompts (they go in the `Status`).
     pub fn pending(&self) -> Vec<(u64, String)> {
         self.items
             .iter()
@@ -445,8 +443,8 @@ impl Asks {
             .map(|i| (i.id, i.label.clone()))
             .collect()
     }
-    /// Resposta da bandeja; ids desconhecidos ou ja respondidos sao
-    /// ignorados.
+    /// Tray answer; unknown or already answered ids are
+    /// ignored.
     pub fn answer(&mut self, id: u64, yes: bool) {
         if let Some(i) = self
             .items
@@ -467,7 +465,7 @@ impl Asks {
     }
 }
 
-/// Perguntas do auxiliar deste processo.
+/// Prompts of this process's helper.
 pub static ASKS: Mutex<Asks> = Mutex::new(Asks {
     next: 0,
     items: Vec::new(),
@@ -478,20 +476,20 @@ fn lock(a: &Mutex<Asks>) -> std::sync::MutexGuard<'_, Asks> {
     a.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Pergunta a bandeja do usuario. Nega sem bandeja conectada, sem
-/// resposta em `timeout` (mais folga) ou se a bandeja cair.
+/// Asks the user's tray. Denies with no tray connected, no answer
+/// within `timeout` (plus slack) or if the tray drops.
 pub async fn ask_with(asks: &Mutex<Asks>, label: &str, timeout: Duration) -> bool {
     let id = {
         let mut g = lock(asks);
         if !g.alive() {
             drop(g);
-            tracing::warn!("aprovacao local: nenhuma bandeja conectada; conexao negada");
+            tracing::warn!("local approval: no tray connected; connection denied");
             return false;
         }
         match g.open(label) {
             Some(id) => id,
             None => {
-                tracing::warn!("aprovacao local: perguntas demais; conexao negada");
+                tracing::warn!("local approval: too many prompts; connection denied");
                 return false;
             }
         }
@@ -506,7 +504,7 @@ pub async fn ask_with(asks: &Mutex<Asks>, label: &str, timeout: Duration) -> boo
             if !g.alive() || Instant::now() >= deadline {
                 g.drop_id(id);
                 drop(g);
-                tracing::warn!("aprovacao local: sem resposta da bandeja; conexao negada");
+                tracing::warn!("local approval: no answer from the tray; connection denied");
                 return false;
             }
         }
@@ -514,14 +512,14 @@ pub async fn ask_with(asks: &Mutex<Asks>, label: &str, timeout: Duration) -> boo
     }
 }
 
-/// Grava o arquivo recebido em `outbox/<n>/<nome>` (diretorio do estado,
-/// so SYSTEM e administradores) e devolve o caminho. Mantem so as ultimas
-/// entradas.
+/// Writes the received file to `outbox/<n>/<name>` (state directory,
+/// SYSTEM and administrators only) and returns the path. Keeps only the
+/// latest entries.
 pub fn stage_file(outbox: &Path, seq: u64, name: &str, data: &[u8]) -> io::Result<PathBuf> {
     const KEEP: u64 = 4;
-    let name = sanitize_send_name(name).ok_or_else(|| bad("nome de arquivo invalido"))?;
+    let name = sanitize_send_name(name).ok_or_else(|| bad("invalid file name"))?;
     if data.len() > MAX_FILE {
-        return Err(bad("arquivo acima do limite"));
+        return Err(bad("file over the limit"));
     }
     std::fs::create_dir_all(outbox)?;
     if seq >= KEEP {
@@ -530,11 +528,11 @@ pub fn stage_file(outbox: &Path, seq: u64, name: &str, data: &[u8]) -> io::Resul
     let dir = outbox.join(seq.to_string());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir)?;
-    // defesa extra: a pasta ja e protegida pelo instalador, mas o auxiliar
-    // roda como SYSTEM e nao deve seguir juncao ou link simbolico
+    // extra defense: the folder is already protected by the installer, but
+    // the helper runs as SYSTEM and must not follow a junction or symlink
     for p in [outbox, dir.as_path()] {
         if std::fs::symlink_metadata(p)?.file_type().is_symlink() {
-            return Err(bad("pasta de saida e um link"));
+            return Err(bad("output folder is a link"));
         }
     }
     let path = dir.join(name);
@@ -546,19 +544,19 @@ pub fn stage_file(outbox: &Path, seq: u64, name: &str, data: &[u8]) -> io::Resul
     Ok(path)
 }
 
-/// Dados fixos do auxiliar para o `Status`.
+/// Fixed helper data for the `Status`.
 pub struct HelperInfo {
-    /// Nome do servidor.
+    /// Server name.
     pub name: String,
-    /// Porta RFB.
+    /// RFB port.
     pub port: u16,
-    /// Ha senha de administracao.
+    /// There is an admin password.
     pub admin: bool,
-    /// Onde guardar arquivos recebidos da bandeja.
+    /// Where to store files received from the tray.
     pub outbox: PathBuf,
 }
 
-/// Atende um pedido no auxiliar.
+/// Serves a request in the helper.
 pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
     match req {
         Req::Poll => {
@@ -588,11 +586,11 @@ pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
             *seq += 1;
             match stage_file(&info.outbox, s, &name, &data) {
                 Ok(p) => {
-                    tracing::info!(file = %p.display(), "arquivo recebido da bandeja");
+                    tracing::info!(file = %p.display(), "file received from the tray");
                     Resp::Sent(crate::files::offer_file(p) as u32)
                 }
                 Err(e) => {
-                    tracing::warn!("arquivo da bandeja recusado: {e}");
+                    tracing::warn!("file from the tray refused: {e}");
                     Resp::Sent(0)
                 }
             }
@@ -600,8 +598,8 @@ pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
     }
 }
 
-/// Mesmo arquivo? Compara caminhos ja canonicos sem caixa (NTFS nao
-/// diferencia maiusculas) e sem o prefixo `\\?\`.
+/// Same file? Compares already canonical paths case-insensitively (NTFS is
+/// case-insensitive) and without the `\\?\` prefix.
 pub fn same_exe(a: &Path, b: &Path) -> bool {
     fn norm(p: &Path) -> String {
         let s = p.to_string_lossy();
@@ -611,9 +609,9 @@ pub fn same_exe(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Confere a origem do cliente do pipe: mesmo executavel do auxiliar e
-/// mesmo processo pai (o servico). `client_parent` None = processo nao
-/// encontrado na lista.
+/// Checks the pipe client's origin: same executable as the helper and
+/// same parent process (the service). `client_parent` None = process not
+/// found in the list.
 pub fn check_origin(
     client_exe: &Path,
     client_parent: Option<u32>,
@@ -622,22 +620,22 @@ pub fn check_origin(
 ) -> Result<(), String> {
     if !same_exe(client_exe, our_exe) {
         return Err(format!(
-            "executavel do cliente ({}) nao e o do servico",
+            "client executable ({}) is not the service's",
             client_exe.display()
         ));
     }
     match client_parent {
         Some(p) if p == our_parent => Ok(()),
         Some(p) => Err(format!(
-            "processo pai do cliente ({p}) nao e o servico ({our_parent})"
+            "client parent process ({p}) is not the service ({our_parent})"
         )),
-        None => Err("processo pai do cliente desconhecido".into()),
+        None => Err("client parent process unknown".into()),
     }
 }
 
-/// Decide se o aviso do `Status` e novo para a bandeja. O primeiro estado
-/// (ou o primeiro depois de reconectar a um auxiliar reiniciado, cujo numero
-/// voltou) so marca a base, sem mostrar.
+/// Decides whether the `Status` notice is new for the tray. The first state
+/// (or the first after reconnecting to a restarted helper, whose number
+/// went back) only sets the baseline, without showing it.
 pub fn new_notice(last: &mut Option<u64>, id: u64, text: &str) -> Option<String> {
     let prev = last.replace(id);
     match prev {
@@ -649,7 +647,7 @@ pub fn new_notice(last: &mut Option<u64>, id: u64, text: &str) -> Option<String>
 #[cfg(windows)]
 pub use win::{run_agent, serve_helper};
 
-/// Ponte Win32: pipe nomeado (auxiliar e agente).
+/// Win32 bridge: named pipe (helper and agent).
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win {
@@ -700,34 +698,34 @@ mod win {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    /// Handle fechado no drop.
+    /// Handle closed on drop.
     struct Owned(HANDLE);
 
     impl Drop for Owned {
         fn drop(&mut self) {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-                // SAFETY: handle aberto por nos e ainda nao fechado.
+                // SAFETY: handle opened by us and not yet closed.
                 unsafe { CloseHandle(self.0) };
             }
         }
     }
 
-    // SAFETY: um HANDLE de pipe pode ser usado de qualquer thread; o acesso
-    // e serializado pelo Mutex de quem o guarda.
+    // SAFETY: a pipe HANDLE can be used from any thread; access is
+    // serialized by the Mutex of whoever holds it.
     unsafe impl Send for Owned {}
 
-    /// Leitura e escrita sincronas no handle do pipe.
+    /// Synchronous reads and writes on the pipe handle.
     struct PipeIo<'a>(&'a Owned);
 
     impl io::Read for PipeIo<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut n = 0u32;
             let len = buf.len().min(u32::MAX as usize) as u32;
-            // SAFETY: handle valido; buffer com o tamanho informado; sem
-            // OVERLAPPED (handle sincrono).
+            // SAFETY: valid handle; buffer with the given size; no
+            // OVERLAPPED (synchronous handle).
             let ok = unsafe { ReadFile(self.0 .0, buf.as_mut_ptr(), len, &mut n, null_mut()) };
             if ok == 0 {
-                // SAFETY: sem pre-condicoes.
+                // SAFETY: no preconditions.
                 let e = unsafe { GetLastError() };
                 if e == ERROR_BROKEN_PIPE {
                     return Ok(0);
@@ -742,7 +740,7 @@ mod win {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             let mut n = 0u32;
             let len = buf.len().min(1 << 20) as u32;
-            // SAFETY: handle valido; buffer com o tamanho informado.
+            // SAFETY: valid handle; buffer with the given size.
             let ok = unsafe { WriteFile(self.0 .0, buf.as_ptr(), len, &mut n, null_mut()) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
@@ -756,54 +754,54 @@ mod win {
 
     pub(crate) fn current_session() -> u32 {
         let mut s = u32::MAX;
-        // SAFETY: ponteiro de saida valido.
+        // SAFETY: valid output pointer.
         unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut s) };
         s
     }
 
-    /// SID (texto `S-1-5-...`) do usuario do token.
+    /// SID (text `S-1-5-...`) of the token user.
     pub(crate) fn token_sid(tok: HANDLE) -> Option<String> {
         let mut need = 0u32;
-        // SAFETY: consulta de tamanho com buffer nulo.
+        // SAFETY: size query with a null buffer.
         unsafe { GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut need) };
         if need == 0 || need > 4096 {
             return None;
         }
         let mut buf = vec![0u64; (need as usize).div_ceil(8)];
-        // SAFETY: buffer alinhado com pelo menos `need` bytes.
+        // SAFETY: aligned buffer with at least `need` bytes.
         if unsafe { GetTokenInformation(tok, TokenUser, buf.as_mut_ptr().cast(), need, &mut need) }
             == 0
         {
             return None;
         }
-        // SAFETY: a API preencheu um TOKEN_USER no inicio do buffer.
+        // SAFETY: the API filled a TOKEN_USER at the start of the buffer.
         let sid: PSID = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
         sid_string(sid)
     }
 
     fn sid_string(sid: PSID) -> Option<String> {
         let mut s: windows_sys::core::PWSTR = null_mut();
-        // SAFETY: SID valido (do buffer vivo do chamador); saida valida.
+        // SAFETY: valid SID (from the caller's live buffer); valid output.
         if unsafe { ConvertSidToStringSidW(sid, &mut s) } == 0 || s.is_null() {
             return None;
         }
         let mut n = 0usize;
-        // SAFETY: texto terminado em zero alocado pela API.
+        // SAFETY: zero-terminated text allocated by the API.
         let out = unsafe {
             while *s.add(n) != 0 {
                 n += 1;
             }
             String::from_utf16_lossy(std::slice::from_raw_parts(s, n))
         };
-        // SAFETY: memoria alocada pela API com LocalAlloc.
+        // SAFETY: memory allocated by the API with LocalAlloc.
         unsafe { LocalFree(s.cast()) };
         Some(out)
     }
 
-    /// SID do usuario logado na sessao (None = tela de login).
+    /// SID of the user logged on to the session (None = login screen).
     pub(crate) fn session_user_sid(session: u32) -> Option<String> {
         let mut tok: HANDLE = null_mut();
-        // SAFETY: saida valida; exige SeTcbPrivilege (o auxiliar e SYSTEM).
+        // SAFETY: valid output; requires SeTcbPrivilege (the helper is SYSTEM).
         if unsafe { WTSQueryUserToken(session, &mut tok) } == 0 {
             return None;
         }
@@ -811,22 +809,23 @@ mod win {
         token_sid(tok.0)
     }
 
-    /// So caracteres de um SID textual (vai dentro do SDDL).
+    /// Only characters of a textual SID (it goes inside the SDDL).
     fn valid_sid_text(s: &str) -> bool {
         s.starts_with("S-1-")
             && s.chars()
                 .all(|c| c.is_ascii_digit() || c == '-' || c == 'S')
     }
 
-    /// Cria a instancia unica do pipe com DACL: SYSTEM tudo; o usuario so
-    /// le e escreve dados (sem FILE_APPEND_DATA, que criaria instancias).
+    /// Creates the single pipe instance with a DACL: SYSTEM everything; the
+    /// user only reads and writes data (no FILE_APPEND_DATA, which would
+    /// create instances).
     fn create_pipe(name: &[u16], user: &str) -> io::Result<Owned> {
         if !valid_sid_text(user) {
-            return Err(io::Error::other("SID invalido"));
+            return Err(io::Error::other("invalid SID"));
         }
         let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;0x12008b;;;{user})"));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: SDDL terminado em zero; saida valida; liberada abaixo.
+        // SAFETY: zero-terminated SDDL; valid output; freed below.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -843,7 +842,7 @@ mod win {
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
-        // SAFETY: nome terminado em zero; `sa` e `sd` vivos ate o retorno.
+        // SAFETY: zero-terminated name; `sa` and `sd` alive until the return.
         let h = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -857,7 +856,7 @@ mod win {
             )
         };
         let err = io::Error::last_os_error();
-        // SAFETY: descritor alocado pela API com LocalAlloc.
+        // SAFETY: descriptor allocated by the API with LocalAlloc.
         unsafe { LocalFree(sd) };
         if h == INVALID_HANDLE_VALUE {
             return Err(err);
@@ -865,33 +864,33 @@ mod win {
         Ok(Owned(h))
     }
 
-    /// Processo pai de `pid` (lista do Toolhelp).
+    /// Parent process of `pid` (Toolhelp list).
     fn parent_pid(pid: u32) -> Option<u32> {
-        // SAFETY: sem pre-condicoes; handle fechado pelo Owned.
+        // SAFETY: no preconditions; handle closed by Owned.
         let snap = Owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
         if snap.0.is_null() || snap.0 == INVALID_HANDLE_VALUE {
             return None;
         }
-        // SAFETY: estrutura POD; dwSize preenchido abaixo.
+        // SAFETY: POD struct; dwSize filled in below.
         let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        // SAFETY: snapshot valido; `e` com dwSize correto.
+        // SAFETY: valid snapshot; `e` with the correct dwSize.
         let mut ok = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
         while ok {
             if e.th32ProcessID == pid {
                 return Some(e.th32ParentProcessID);
             }
-            // SAFETY: idem.
+            // SAFETY: same as above.
             ok = unsafe { Process32NextW(snap.0, &mut e) } != 0;
         }
         None
     }
 
-    /// Caminho do executavel do processo (aberto com QUERY_LIMITED).
+    /// Path of the process executable (opened with QUERY_LIMITED).
     fn image_path(proc: HANDLE) -> Option<PathBuf> {
         let mut buf = vec![0u16; 32 * 1024];
         let mut n = buf.len() as u32;
-        // SAFETY: handle valido; buffer com `n` posicoes.
+        // SAFETY: valid handle; buffer with `n` slots.
         if unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) }
             == 0
         {
@@ -901,9 +900,9 @@ mod win {
         Some(std::fs::canonicalize(&p).unwrap_or(p))
     }
 
-    /// Quem pode ser a bandeja: o mesmo executavel deste auxiliar, filho do
-    /// mesmo pai (o servico). Guarda um handle do pai: enquanto ele esta
-    /// aberto o PID do servico nao pode ser reutilizado por outro processo.
+    /// Who can be the tray: the same executable as this helper, a child of
+    /// the same parent (the service). Keeps a handle to the parent: while it
+    /// is open the service PID cannot be reused by another process.
     struct Origin {
         exe: PathBuf,
         parent: u32,
@@ -912,12 +911,12 @@ mod win {
 
     impl Origin {
         fn load() -> Result<Origin, String> {
-            let exe = std::env::current_exe().map_err(|e| format!("executavel: {e}"))?;
+            let exe = std::env::current_exe().map_err(|e| format!("executable: {e}"))?;
             let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
-            // SAFETY: sem pre-condicoes.
+            // SAFETY: no preconditions.
             let me = unsafe { GetCurrentProcessId() };
-            let parent = parent_pid(me).ok_or("processo pai do auxiliar nao encontrado")?;
-            // SAFETY: so consulta e espera; handle fechado pelo Owned.
+            let parent = parent_pid(me).ok_or("helper parent process not found")?;
+            // SAFETY: only queries and waits; handle closed by Owned.
             let h = Owned(unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -926,14 +925,14 @@ mod win {
                 )
             });
             if h.0.is_null() {
-                return Err(format!("OpenProcess do pai ({parent}) falhou"));
+                return Err(format!("OpenProcess of the parent ({parent}) failed"));
             }
-            // o pai tem de ser o servico (mesmo executavel), senao o PID
-            // anotado pode ser de qualquer um
-            let pexe = image_path(h.0).ok_or("caminho do processo pai")?;
+            // the parent must be the service (same executable), otherwise the
+            // recorded PID may belong to anyone
+            let pexe = image_path(h.0).ok_or("parent process path")?;
             if !super::same_exe(&pexe, &exe) {
                 return Err(format!(
-                    "o auxiliar nao foi iniciado pelo servico (pai: {})",
+                    "the helper was not started by the service (parent: {})",
                     pexe.display()
                 ));
             }
@@ -945,8 +944,8 @@ mod win {
         }
     }
 
-    /// Confere o cliente: mesma sessao, mesmo usuario da sessao, mesmo
-    /// executavel e mesmo pai (o servico).
+    /// Checks the client: same session, same session user, same
+    /// executable and same parent (the service).
     fn verify_client(
         pipe: &Owned,
         session: u32,
@@ -954,46 +953,46 @@ mod win {
         origin: &Origin,
     ) -> Result<(), String> {
         let mut s = u32::MAX;
-        // SAFETY: handle de pipe conectado; saida valida.
+        // SAFETY: connected pipe handle; valid output.
         if unsafe { GetNamedPipeClientSessionId(pipe.0, &mut s) } == 0 || s != session {
-            return Err(format!("cliente de outra sessao ({s})"));
+            return Err(format!("client from another session ({s})"));
         }
         let mut pid = 0u32;
-        // SAFETY: idem.
+        // SAFETY: same as above.
         if unsafe { GetNamedPipeClientProcessId(pipe.0, &mut pid) } == 0 {
-            return Err("sem pid do cliente".into());
+            return Err("no client pid".into());
         }
-        // SAFETY: so consulta; handle fechado pelo Owned.
+        // SAFETY: query only; handle closed by Owned.
         let proc = Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
         if proc.0.is_null() {
-            return Err(format!("OpenProcess({pid}) falhou"));
+            return Err(format!("OpenProcess({pid}) failed"));
         }
         let mut tok: HANDLE = null_mut();
-        // SAFETY: processo valido; saida valida.
+        // SAFETY: valid process; valid output.
         if unsafe { OpenProcessToken(proc.0, TOKEN_QUERY, &mut tok) } == 0 {
-            return Err("OpenProcessToken do cliente falhou".into());
+            return Err("client OpenProcessToken failed".into());
         }
         let tok = Owned(tok);
         match token_sid(tok.0) {
             Some(sid) if sid == user => {}
-            _ => return Err(format!("cliente (pid {pid}) nao e o usuario da sessao")),
+            _ => return Err(format!("client (pid {pid}) is not the session user")),
         }
-        // `proc` continua aberto: o PID do cliente nao muda de dono durante
-        // as conferencias abaixo
-        let exe = image_path(proc.0).ok_or_else(|| format!("caminho do cliente (pid {pid})"))?;
+        // `proc` stays open: the client PID does not change owner during
+        // the checks below
+        let exe = image_path(proc.0).ok_or_else(|| format!("client path (pid {pid})"))?;
         super::check_origin(&exe, parent_pid(pid), &origin.exe, origin.parent)
-            .map_err(|e| format!("cliente (pid {pid}): {e}"))
+            .map_err(|e| format!("client (pid {pid}): {e}"))
     }
 
-    /// SID para o qual o pipe atual foi criado (None = sem pipe).
+    /// SID the current pipe was created for (None = no pipe).
     static PIPE_SID: Mutex<Option<String>> = Mutex::new(None);
-    /// O usuario da sessao mudou desde a criacao do pipe.
+    /// The session user changed since the pipe was created.
     static STALE: AtomicBool = AtomicBool::new(false);
 
-    /// Vigia: a cada 2 s confere se o usuario da sessao ainda e o do pipe.
-    /// Se mudou (logoff e logon, mesmo com o numero da sessao repetido),
-    /// marca o pipe como velho e o "cutuca" abrindo-o como cliente (SYSTEM
-    /// tem acesso), para soltar o `ConnectNamedPipe` bloqueado.
+    /// Watcher: every 2 s checks whether the session user is still the
+    /// pipe's. If it changed (logoff and logon, even with the session number
+    /// repeated), marks the pipe as stale and "pokes" it by opening it as a
+    /// client (SYSTEM has access), to release the blocked `ConnectNamedPipe`.
     fn watch_user(session: u32, name: Vec<u16>) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
@@ -1003,9 +1002,9 @@ mod win {
                 continue;
             }
             if !STALE.swap(true, Ordering::SeqCst) {
-                tracing::info!("usuario da sessao mudou; recriando o pipe da bandeja");
+                tracing::info!("session user changed; recreating the tray pipe");
             }
-            // SAFETY: nome terminado em zero; handle fechado logo em seguida.
+            // SAFETY: zero-terminated name; handle closed right after.
             let h = unsafe {
                 CreateFileW(
                     name.as_ptr(),
@@ -1021,7 +1020,7 @@ mod win {
         }
     }
 
-    /// Sobe a thread do servidor do pipe no auxiliar.
+    /// Starts the pipe server thread in the helper.
     pub fn serve_helper(info: HelperInfo) {
         std::thread::Builder::new()
             .name("tray-pipe".into())
@@ -1033,18 +1032,18 @@ mod win {
         let session = current_session();
         let name = wide(&super::pipe_name(session));
         let _ = std::fs::remove_dir_all(&info.outbox);
-        // falha fechada: sem saber quem e o servico, nenhuma bandeja entra
+        // fail closed: without knowing who the service is, no tray gets in
         let origin = match Origin::load() {
             Ok(o) => o,
             Err(e) => {
-                tracing::error!("pipe da bandeja desligado: {e}");
+                tracing::error!("tray pipe disabled: {e}");
                 return;
             }
         };
         {
             let name = name.clone();
             std::thread::Builder::new()
-                .name("tray-pipe-vigia".into())
+                .name("tray-pipe-watch".into())
                 .spawn(move || watch_user(session, name))
                 .ok();
         }
@@ -1061,7 +1060,7 @@ mod win {
                 Ok(p) => p,
                 Err(e) => {
                     if !warned {
-                        tracing::warn!("pipe da bandeja nao criado: {e}");
+                        tracing::warn!("tray pipe not created: {e}");
                         warned = true;
                     }
                     std::thread::sleep(Duration::from_secs(2));
@@ -1069,32 +1068,32 @@ mod win {
                 }
             };
             warned = false;
-            // SAFETY: pipe valido e sincrono; bloqueia ate um cliente.
+            // SAFETY: valid synchronous pipe; blocks until a client.
             let ok = unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0
-                // SAFETY: sem pre-condicoes.
+                // SAFETY: no preconditions.
                 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            // usuario trocou enquanto esperava: o pipe (e a DACL) e do
-            // usuario antigo; recria sem atender ninguem
+            // the user changed while waiting: the pipe (and the DACL) belong
+            // to the old user; recreate without serving anyone
             let stale = STALE.load(Ordering::SeqCst)
                 || session_user_sid(session).as_deref() != Some(user.as_str());
             if ok && stale {
-                // SAFETY: pipe valido.
+                // SAFETY: valid pipe.
                 unsafe { DisconnectNamedPipe(pipe.0) };
             } else if ok {
                 match verify_client(&pipe, session, &user, &origin) {
                     Ok(()) => {
-                        tracing::info!("bandeja conectada ao pipe");
+                        tracing::info!("tray connected to the pipe");
                         let mut io = PipeIo(&pipe);
                         loop {
                             let req = match Req::read_from(&mut io) {
                                 Ok(r) => r,
                                 Err(e) => {
-                                    tracing::info!("bandeja desconectou: {e}");
+                                    tracing::info!("tray disconnected: {e}");
                                     break;
                                 }
                             };
                             if STALE.load(Ordering::SeqCst) {
-                                tracing::info!("usuario da sessao mudou; bandeja antiga desligada");
+                                tracing::info!("session user changed; old tray disconnected");
                                 break;
                             }
                             let resp = handle(req, &info, &mut seq);
@@ -1103,9 +1102,9 @@ mod win {
                             }
                         }
                     }
-                    Err(e) => tracing::warn!("cliente do pipe recusado: {e}"),
+                    Err(e) => tracing::warn!("pipe client refused: {e}"),
                 }
-                // SAFETY: pipe valido.
+                // SAFETY: valid pipe.
                 unsafe { DisconnectNamedPipe(pipe.0) };
             } else {
                 std::thread::sleep(Duration::from_secs(1));
@@ -1116,13 +1115,13 @@ mod win {
         }
     }
 
-    /// Dono do pipe e LocalSystem? (evita falar com um pipe falso criado
-    /// por outro processo do usuario antes do auxiliar).
+    /// Is the pipe owner LocalSystem? (avoids talking to a fake pipe created
+    /// by another user process before the helper).
     fn owned_by_system(h: &Owned) -> bool {
         let mut owner: PSID = null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        // SAFETY: handle valido aberto com READ_CONTROL (FILE_GENERIC_READ);
-        // `owner` aponta para dentro de `sd`, liberado abaixo.
+        // SAFETY: valid handle opened with READ_CONTROL (FILE_GENERIC_READ);
+        // `owner` points inside `sd`, freed below.
         let e = unsafe {
             GetSecurityInfo(
                 h.0,
@@ -1138,16 +1137,16 @@ mod win {
         if e != 0 {
             return false;
         }
-        // SAFETY: `owner` valido enquanto `sd` vive.
+        // SAFETY: `owner` valid while `sd` lives.
         let sys = !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
-        // SAFETY: alocado pela API com LocalAlloc.
+        // SAFETY: allocated by the API with LocalAlloc.
         unsafe { LocalFree(sd) };
         sys
     }
 
     fn connect(name: &[u16]) -> io::Result<Owned> {
-        // SAFETY: nome terminado em zero; SQOS de identificacao impede que
-        // o servidor se passe pelo usuario.
+        // SAFETY: zero-terminated name; identification SQOS prevents the
+        // server from impersonating the user.
         let h = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -1164,17 +1163,17 @@ mod win {
         }
         let h = Owned(h);
         if !owned_by_system(&h) {
-            return Err(io::Error::other("pipe nao pertence ao SYSTEM"));
+            return Err(io::Error::other("pipe is not owned by SYSTEM"));
         }
         Ok(h)
     }
 
-    /// Conexao do agente com o auxiliar.
+    /// Agent connection to the helper.
     static CONN: Mutex<Option<Owned>> = Mutex::new(None);
-    /// Ultimo estado recebido (None = sem conexao).
+    /// Last state received (None = no connection).
     static REMOTE: Mutex<Option<Status>> = Mutex::new(None);
 
-    /// Ultimo estado recebido pelo agente.
+    /// Last state received by the agent.
     pub fn remote_status() -> Option<Status> {
         REMOTE.lock().ok().and_then(|g| g.clone())
     }
@@ -1187,41 +1186,38 @@ mod win {
         match r {
             Ok(r) => Some(r),
             Err(e) => {
-                tracing::info!("pipe da bandeja caiu: {e}");
+                tracing::info!("tray pipe dropped: {e}");
                 *g = None;
                 None
             }
         }
     }
 
-    /// Le o arquivo com o token do usuario (este processo) e manda ao
-    /// auxiliar. Devolve quantos clientes receberam a oferta.
+    /// Reads the file with the user's token (this process) and sends it to
+    /// the helper. Returns how many clients received the offer.
     pub fn send_file(path: &std::path::Path) -> Result<usize, String> {
         use std::io::Read as _;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .and_then(|n| super::sanitize_send_name(&n))
-            .ok_or("nome de arquivo invalido")?;
-        let f = std::fs::File::open(path).map_err(|e| format!("abrindo o arquivo: {e}"))?;
+            .ok_or("invalid file name")?;
+        let f = std::fs::File::open(path).map_err(|e| format!("opening the file: {e}"))?;
         let mut data = Vec::new();
         f.take(super::MAX_FILE as u64 + 1)
             .read_to_end(&mut data)
-            .map_err(|e| format!("lendo o arquivo: {e}"))?;
+            .map_err(|e| format!("reading the file: {e}"))?;
         if data.len() > super::MAX_FILE {
-            return Err(format!(
-                "arquivo acima do limite de {} MiB",
-                super::MAX_FILE >> 20
-            ));
+            return Err(format!("file over the {} MiB limit", super::MAX_FILE >> 20));
         }
         match request(&Req::SendFile { name, data }) {
             Some(Resp::Sent(n)) => Ok(n as usize),
-            Some(_) => Err("resposta inesperada do servidor".into()),
-            None => Err("servidor OpenVNC indisponivel".into()),
+            Some(_) => Err("unexpected reply from the server".into()),
+            None => Err("OpenVNC server unavailable".into()),
         }
     }
 
-    /// Agente da bandeja (`--tray-agent`): roda como o usuario logado.
+    /// Tray agent (`--tray-agent`): runs as the logged-on user.
     pub fn run_agent() -> anyhow::Result<()> {
         if !agent_single_instance() {
             return Ok(());
@@ -1236,17 +1232,17 @@ mod win {
         use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
         use windows_sys::Win32::System::Threading::CreateMutexW;
         let name = wide("Local\\OpenVNC.Server.TrayAgent");
-        // SAFETY: nome terminado em zero; o handle fica aberto ate sair.
+        // SAFETY: zero-terminated name; the handle stays open until exit.
         let h = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-        // SAFETY: sem pre-condicoes.
+        // SAFETY: no preconditions.
         !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
     }
 
     fn ipc_loop() {
         let name = wide(&super::pipe_name(current_session()));
         let mut shown: Vec<u64> = Vec::new();
-        // ultimo aviso ja visto; o primeiro estado so marca a base (avisos
-        // antigos, de antes desta bandeja, nao aparecem)
+        // last notice already seen; the first state only sets the baseline
+        // (old notices, from before this tray, do not show up)
         let mut last_notice: Option<u64> = None;
         loop {
             let connected = CONN.lock().map(|g| g.is_some()).unwrap_or(false);
@@ -1279,7 +1275,7 @@ mod win {
                 if let Some(text) = super::new_notice(&mut last_notice, s.notice_id, &s.notice) {
                     std::thread::spawn(move || crate::tray::notice_dialog(&text));
                 }
-                // esquece ids que o auxiliar ja fechou (ids nunca se repetem)
+                // forgets ids the helper already closed (ids never repeat)
                 shown.retain(|id| s.asks.iter().any(|(a, _)| a == id));
                 if let Ok(mut r) = REMOTE.lock() {
                     *r = Some(s);
@@ -1306,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn pedidos_vao_e_voltam() {
+    fn requests_roundtrip() {
         for r in [
             Req::Poll,
             Req::Answer { id: 7, yes: true },
@@ -1320,16 +1316,16 @@ mod tests {
     }
 
     #[test]
-    fn estado_vai_e_volta() {
+    fn state_roundtrip() {
         let s = Resp::Status(Status {
             name: "pc".into(),
             port: 5900,
             clients: 2,
             send: true,
             admin: false,
-            asks: vec![(1, "ana de 1.2.3.4:5".into())],
+            asks: vec![(1, "ana from 1.2.3.4:5".into())],
             notice_id: 4,
-            notice: "Ctrl+Alt+Del nao enviado: teste".into(),
+            notice: "Ctrl+Alt+Del not sent: test".into(),
         });
         let mut buf = Vec::new();
         s.write_to(&mut buf).unwrap();
@@ -1342,45 +1338,45 @@ mod tests {
     }
 
     #[test]
-    fn limites_do_quadro() {
-        // tamanho acima do limite e recusado antes de alocar
+    fn frame_limits() {
+        // size over the limit is refused before allocating
         let mut head = vec![T_POLL];
         head.extend_from_slice(&((MAX_MSG + 1) as u32).to_le_bytes());
         assert!(Req::read_from(&mut head.as_slice()).is_err());
         let mut head = vec![T_SEND];
         head.extend_from_slice(&u32::MAX.to_le_bytes());
         assert!(Req::read_from(&mut head.as_slice()).is_err());
-        // tag desconhecida, tag de resposta no lado do pedido
+        // unknown tag, reply tag on the request side
         assert!(Req::read_from(&mut [9u8, 0, 0, 0, 0].as_slice()).is_err());
         assert!(Req::read_from(&mut [T_OK, 0, 0, 0, 0].as_slice()).is_err());
         assert!(Resp::read_from(&mut [T_POLL, 0, 0, 0, 0].as_slice()).is_err());
-        // quadro truncado
+        // truncated frame
         assert!(Req::read_from(&mut [T_ANSWER, 9, 0, 0, 0, 1].as_slice()).is_err());
     }
 
     #[test]
-    fn carga_invalida_e_recusada() {
-        // bytes sobrando
+    fn invalid_payload_is_refused() {
+        // trailing bytes
         assert!(Req::decode(T_POLL, &[0]).is_err());
-        // booleano fora de 0/1
+        // boolean outside 0/1
         let mut p = 1u64.to_le_bytes().to_vec();
         p.push(2);
         assert!(Req::decode(T_ANSWER, &p).is_err());
-        // texto que nao e UTF-8
+        // text that is not UTF-8
         let p = [2u8, 0, 0xff, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0];
         assert!(Req::decode(T_SEND, &p).is_err());
-        // tamanho declarado do arquivo maior que a carga
+        // declared file size larger than the payload
         let mut p = Vec::new();
         put_str(&mut p, "a", MAX_NAME);
         p.extend_from_slice(&10u64.to_le_bytes());
         p.extend_from_slice(&[0; 3]);
         assert!(Req::decode(T_SEND, &p).is_err());
-        // tamanho declarado acima do limite
+        // declared size over the limit
         let mut p = Vec::new();
         put_str(&mut p, "a", MAX_NAME);
         p.extend_from_slice(&(MAX_FILE as u64 + 1).to_le_bytes());
         assert!(Req::decode(T_SEND, &p).is_err());
-        // perguntas demais no estado
+        // too many prompts in the state
         let mut p = Vec::new();
         put_str(&mut p, "x", MAX_LABEL);
         p.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
@@ -1389,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn textos_longos_sao_cortados_na_codificacao() {
+    fn long_texts_are_cut_when_encoding() {
         let s = Status {
             name: "é".repeat(1000),
             ..Default::default()
@@ -1403,10 +1399,10 @@ mod tests {
     }
 
     #[test]
-    fn nome_do_arquivo_sanitizado() {
+    fn file_name_sanitized() {
         assert_eq!(
-            sanitize_send_name("relatorio.pdf").as_deref(),
-            Some("relatorio.pdf")
+            sanitize_send_name("report.pdf").as_deref(),
+            Some("report.pdf")
         );
         assert_eq!(
             sanitize_send_name(r"C:\Windows\System32\config\SAM").as_deref(),
@@ -1426,13 +1422,13 @@ mod tests {
     }
 
     #[test]
-    fn rotulo_sem_controles() {
+    fn label_without_control_chars() {
         assert_eq!(sanitize_label("a\u{1b}[2Jb\nc"), "a[2Jb\nc");
         assert_eq!(sanitize_label(&"x".repeat(999)).len(), 256);
     }
 
     #[test]
-    fn linha_do_agente_e_pipe() {
+    fn agent_line_and_pipe() {
         let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
         assert_eq!(
             agent_cmdline(exe),
@@ -1444,14 +1440,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sem_bandeja_nega() {
+    async fn no_tray_denies() {
         let a = Mutex::new(Asks::default());
         assert!(!ask_with(&a, "x", Duration::from_secs(30)).await);
         assert!(a.lock().unwrap().pending().is_empty());
     }
 
     #[tokio::test]
-    async fn bandeja_que_cai_nega() {
+    async fn dropping_tray_denies() {
         let a = std::sync::Arc::new(Mutex::new(Asks::default()));
         a.lock().unwrap().touch();
         let b = a.clone();
@@ -1464,7 +1460,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resposta_da_bandeja_vale() {
+    async fn tray_answer_counts() {
         for yes in [true, false] {
             let a = std::sync::Arc::new(Mutex::new(Asks::default()));
             a.lock().unwrap().touch();
@@ -1472,21 +1468,21 @@ mod tests {
             let t = tokio::spawn(async move { ask_with(&b, "x", Duration::from_secs(30)).await });
             tokio::time::sleep(Duration::from_millis(300)).await;
             let id = a.lock().unwrap().pending()[0].0;
-            // id desconhecido e ignorado
+            // unknown id is ignored
             a.lock().unwrap().answer(id + 100, !yes);
             a.lock().unwrap().answer(id, yes);
-            // segunda resposta nao muda a primeira
+            // second answer does not change the first
             a.lock().unwrap().answer(id, !yes);
             assert_eq!(t.await.unwrap(), yes);
         }
     }
 
     #[tokio::test]
-    async fn sem_resposta_no_prazo_nega() {
+    async fn no_answer_in_time_denies() {
         let a = std::sync::Arc::new(Mutex::new(Asks::default()));
         a.lock().unwrap().touch();
         let b = a.clone();
-        // mantem a bandeja "viva" sem responder
+        // keeps the tray "alive" without answering
         let keep = tokio::spawn(async move {
             loop {
                 b.lock().unwrap().touch();
@@ -1494,47 +1490,47 @@ mod tests {
             }
         });
         let t0 = Instant::now();
-        // prazo 0 + folga de 5 s
+        // deadline 0 + 5 s of slack
         assert!(!ask_with(&a, "x", Duration::ZERO).await);
         assert!(t0.elapsed() >= Duration::from_secs(5));
         keep.abort();
     }
 
     #[test]
-    fn origem_do_cliente_conferida() {
+    fn client_origin_checked() {
         let ours = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
-        // mesmo executavel (caixa e prefixo diferentes) e mesmo pai
+        // same executable (different case and prefix) and same parent
         let same = Path::new(r"\\?\c:\program files\openvnc\OPENVNC-SERVER.EXE");
         assert!(check_origin(same, Some(100), ours, 100).is_ok());
-        // outro executavel do usuario
-        let other = Path::new(r"C:\Users\ana\AppData\Local\Temp\falso.exe");
+        // another user executable
+        let other = Path::new(r"C:\Users\ana\AppData\Local\Temp\fake.exe");
         assert!(check_origin(other, Some(100), ours, 100).is_err());
-        // copia do executavel em outra pasta
+        // copy of the executable in another folder
         let copy = Path::new(r"C:\Users\ana\openvnc-server.exe");
         assert!(check_origin(copy, Some(100), ours, 100).is_err());
-        // o executavel certo lancado pelo proprio usuario (pai = explorer)
+        // the right executable launched by the user themselves (parent = explorer)
         assert!(check_origin(same, Some(4242), ours, 100).is_err());
         assert!(check_origin(same, None, ours, 100).is_err());
     }
 
     #[test]
-    fn aviso_mostrado_uma_vez_e_nao_na_base() {
+    fn notice_shown_once_and_not_on_baseline() {
         let mut last = None;
-        // primeiro estado: base, mesmo com aviso antigo
-        assert_eq!(new_notice(&mut last, 3, "velho"), None);
-        assert_eq!(new_notice(&mut last, 3, "velho"), None);
+        // first state: baseline, even with an old notice
+        assert_eq!(new_notice(&mut last, 3, "old"), None);
+        assert_eq!(new_notice(&mut last, 3, "old"), None);
         assert_eq!(
-            new_notice(&mut last, 4, "Ctrl+Alt+Del\u{1b} nao enviado").as_deref(),
-            Some("Ctrl+Alt+Del nao enviado")
+            new_notice(&mut last, 4, "Ctrl+Alt+Del\u{1b} not sent").as_deref(),
+            Some("Ctrl+Alt+Del not sent")
         );
         assert_eq!(new_notice(&mut last, 4, "x"), None);
-        // auxiliar reiniciado: numero volta, vira a nova base
+        // restarted helper: number goes back, becomes the new baseline
         assert_eq!(new_notice(&mut last, 1, "x"), None);
         assert_eq!(new_notice(&mut last, 2, "y").as_deref(), Some("y"));
     }
 
     #[test]
-    fn limite_de_perguntas() {
+    fn prompt_limit() {
         let mut a = Asks::default();
         for _ in 0..MAX_ASKS {
             assert!(a.open("x").is_some());
@@ -1543,17 +1539,17 @@ mod tests {
     }
 
     #[test]
-    fn arquivo_gravado_no_outbox() {
+    fn file_written_to_outbox() {
         let d = tempfile::tempdir().unwrap();
         let ob = d.path().join("outbox");
-        let p = stage_file(&ob, 0, r"..\..\segredo.txt", b"oi").unwrap();
-        assert_eq!(p, ob.join("0").join("segredo.txt"));
-        assert_eq!(std::fs::read(&p).unwrap(), b"oi");
+        let p = stage_file(&ob, 0, r"..\..\secret.txt", b"hi").unwrap();
+        assert_eq!(p, ob.join("0").join("secret.txt"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"hi");
         assert!(stage_file(&ob, 1, "..", b"x").is_err());
         for s in 2..8 {
             stage_file(&ob, s, "a", b"x").unwrap();
         }
-        // so as ultimas entradas ficam
+        // only the latest entries remain
         assert!(!ob.join("0").exists());
         assert!(ob.join("7").exists());
     }

@@ -1,4 +1,4 @@
-/* OpenVNC C ABI v0. Mantido em sincronia com src/lib.rs. */
+/* OpenVNC C ABI v0. Kept in sync with src/lib.rs. */
 #ifndef OPENVNC_H
 #define OPENVNC_H
 #include <stddef.h>

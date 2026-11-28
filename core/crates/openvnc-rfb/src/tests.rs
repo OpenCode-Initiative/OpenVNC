@@ -23,7 +23,7 @@ fn raw_update(r: Rect, px: [u8; 4]) -> Vec<u8> {
     v
 }
 
-/// Script completo do servidor para cada versao com security None.
+/// Full server script for each version with security None.
 fn script(version: &[u8; 12]) -> Vec<u8> {
     let mut s = version.to_vec();
     match version {
@@ -83,10 +83,10 @@ fn handshake_all_versions_whole_and_bytewise() {
             c2.framebuffer().unwrap().data(),
             c1.framebuffer().unwrap().data()
         );
-        // 3.3 nao envia escolha de seguranca; ClientInit shared=1 em seguida
+        // 3.3 does not send a security choice; ClientInit shared=1 right after
         let after = if ver == ProtocolVersion::V3_3 { 12 } else { 13 };
         assert_eq!(out1[after], 1);
-        // SetPixelFormat vem logo depois
+        // SetPixelFormat comes right after
         assert_eq!(out1[after + 1], 0);
     }
 }
@@ -156,17 +156,17 @@ fn server_refusal_33() {
 fn limits_enforced() {
     let mut base = script(b"RFB 003.008\n");
     base.truncate(12 + 3 + 4);
-    // largura acima do limite
+    // width above the limit
     let mut s = base.clone();
     s.extend(server_init(20000, 1, ""));
     assert!(Client::new(Config::default()).feed(&s).is_err());
-    // nome gigante
+    // huge name
     let mut s = base.clone();
     let mut si = server_init(1, 1, "");
     si[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
     s.extend(si);
     assert!(Client::new(Config::default()).feed(&s).is_err());
-    // cut text gigante
+    // huge cut text
     let mut s = base;
     s.extend(server_init(1, 1, ""));
     s.extend_from_slice(&[3, 0, 0, 0]);
@@ -238,17 +238,17 @@ fn pseudo_script() -> Vec<u8> {
 #[test]
 fn desktop_size_and_extended_resize() {
     let mut s = pseudo_script();
-    // DesktopSize 8x6 seguido de um Raw no tamanho novo, mesmo update
+    // DesktopSize 8x6 followed by a Raw in the new size, same update
     s.extend_from_slice(&[0, 0, 0, 2]);
     s.extend(rect_hdr(0, 0, 8, 6, -223));
     s.extend(rect_hdr(7, 5, 1, 1, 0));
     s.extend_from_slice(&[1, 2, 3, 0]);
-    // ExtendedDesktopSize recusado (y = 3): nada muda
+    // ExtendedDesktopSize refused (y = 3): nothing changes
     s.extend_from_slice(&[0, 0, 0, 1]);
     s.extend(rect_hdr(1, 3, 99, 99, -308));
     s.extend_from_slice(&[1, 0, 0, 0]);
     s.extend_from_slice(&[0; 16]);
-    // ExtendedDesktopSize aceito 10x10 com 1 tela
+    // ExtendedDesktopSize accepted 10x10 with 1 screen
     s.extend_from_slice(&[0, 0, 0, 1]);
     s.extend(rect_hdr(0, 0, 10, 10, -308));
     s.extend_from_slice(&[1, 0, 0, 0]);
@@ -273,7 +273,7 @@ fn desktop_size_and_extended_resize() {
         assert_eq!(resized, vec![(8, 6), (10, 10)]);
         assert_eq!(c.framebuffer().unwrap().width(), 10);
     }
-    // retangulo fora da tela e erro
+    // rectangle outside the screen is an error
     let mut s = pseudo_script();
     s.extend_from_slice(&[0, 0, 0, 1]);
     s.extend(rect_hdr(3, 3, 2, 2, 0));
@@ -297,7 +297,7 @@ fn cursor_shape() {
         height: 1,
         rgba: vec![255, 0, 0, 255, 0, 255, 0, 0],
     }));
-    // cursor gigante e recusado
+    // huge cursor is refused
     let mut s = pseudo_script();
     s.extend_from_slice(&[0, 0, 0, 1]);
     s.extend(rect_hdr(0, 0, 4000, 4000, -239));

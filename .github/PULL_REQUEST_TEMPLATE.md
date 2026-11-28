@@ -1,11 +1,11 @@
-## Resumo
+## Summary
 
-## Como foi testado
+## How it was tested
 
 ## Checklist
-- [ ] Titulo do PR em Conventional Commits (`feat: ...`, `fix(escopo): ...`)
-- [ ] CI disparado manualmente na branch (Actions > CI > Run workflow) e verde
-- [ ] `cargo fmt`, `cargo clippy -D warnings` e `cargo test` passam
-- [ ] Commits assinados com DCO (`git commit -s`)
-- [ ] Nenhum log de senha ou conteúdo de tela
-- [ ] Parsers novos têm limites de tamanho e testes com entrada malformada
+- [ ] PR title and description in English; title in Conventional Commits (`feat: ...`, `fix(scope): ...`)
+- [ ] CI triggered manually on the branch (Actions > CI > Run workflow) and green
+- [ ] `cargo fmt`, `cargo clippy -D warnings` and `cargo test` pass
+- [ ] Commits signed off with DCO (`git commit -s`)
+- [ ] No logging of passwords or screen content
+- [ ] New parsers have size limits and tests with malformed input

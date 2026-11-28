@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-client"
-description = "Sessao de cliente assincrona: roda openvnc-rfb sobre TCP com reconexao."
+description = "Async client session: runs openvnc-rfb over TCP with reconnection."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,7 +23,7 @@ openvnc-codecs = { workspace = true, optional = true }
 
 [features]
 default = ["h264"]
-# Decodificacao de video H.264 no protocolo nativo (compila o openh264 da Cisco)
+# H.264 video decoding in the native protocol (builds Cisco's openh264)
 h264 = ["dep:openvnc-codecs", "openvnc-codecs/h264"]
 
 [lints]

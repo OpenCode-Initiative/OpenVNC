@@ -1,15 +1,15 @@
 ---
 name: Bug
-about: Reportar um defeito
+about: Report a defect
 labels: bug
 ---
 
-**Descrição**
+**Description**
 
-**Passos para reproduzir**
+**Steps to reproduce**
 
-**Esperado vs. obtido**
+**Expected vs. actual**
 
-**Ambiente** (SO, versão do OpenVNC, servidor/cliente VNC do outro lado)
+**Environment** (OS, OpenVNC version, VNC server/client on the other side)
 
-> Vulnerabilidades de segurança: NÃO abra issue pública. Veja `SECURITY.md`.
+> Security vulnerabilities: do NOT open a public issue. See `SECURITY.md`.

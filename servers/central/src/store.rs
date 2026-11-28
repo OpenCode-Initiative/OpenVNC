@@ -1,6 +1,6 @@
-//! Banco do servidor central: um arquivo JSON gravado de forma atomica
-//! (arquivo temporario + rename). A CLI de administracao grava; o servidor
-//! le de novo quando o arquivo muda.
+//! Central server database: a JSON file written atomically
+//! (temporary file + rename). The admin CLI writes it; the server
+//! reloads it when the file changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -10,82 +10,82 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Permissoes conhecidas.
+/// Known permissions.
 pub const PERMS: [&str; 4] = ["view", "control", "files", "clipboard"];
 
-/// Usuario.
+/// User.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct User {
     /// Hash Argon2id (PHC).
     pub hash: String,
-    /// Grupos.
+    /// Groups.
     #[serde(default)]
     pub groups: BTreeSet<String>,
-    /// Desativado (nao autentica).
+    /// Disabled (does not authenticate).
     #[serde(default)]
     pub disabled: bool,
-    /// Administrador (le a auditoria central).
+    /// Administrator (reads the central audit log).
     #[serde(default)]
     pub admin: bool,
 }
 
-/// Maquina cadastrada.
+/// Registered machine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Machine {
-    /// Nome para exibir.
+    /// Display name.
     pub name: String,
-    /// Host ou IP.
+    /// Host or IP.
     pub address: String,
-    /// Porta do protocolo nativo.
+    /// Native protocol port.
     pub port: u16,
-    /// Impressao digital do certificado do servidor.
+    /// Fingerprint of the server certificate.
     #[serde(default)]
     pub fingerprint: Option<String>,
-    /// SHA-256 (hex) do segredo da maquina.
+    /// SHA-256 (hex) of the machine secret.
     pub secret_sha256: String,
 }
 
-/// Concessao de acesso.
+/// Access grant.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Grant {
-    /// `user:<nome>` ou `group:<nome>`.
+    /// `user:<name>` or `group:<name>`.
     pub subject: String,
-    /// Id da maquina.
+    /// Machine id.
     pub machine: String,
-    /// Permissoes.
+    /// Permissions.
     pub perms: BTreeSet<String>,
-    /// Sobrepoe `ask_before_accept` do servidor.
+    /// Overrides the server's `ask_before_accept`.
     #[serde(default)]
     pub ask: Option<bool>,
 }
 
-/// Permissoes efetivas de um usuario numa maquina.
+/// Effective permissions of a user on a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effective {
-    /// Uniao das permissoes (sempre inclui `view`).
+    /// Union of the permissions (always includes `view`).
     pub perms: Vec<String>,
-    /// `Some(true)` se alguma concessao exige aprovacao.
+    /// `Some(true)` if any grant requires approval.
     pub ask: Option<bool>,
 }
 
-/// Banco completo.
+/// Full database.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Store {
-    /// Usuarios por nome.
+    /// Users by name.
     #[serde(default)]
     pub users: BTreeMap<String, User>,
-    /// Grupos existentes.
+    /// Existing groups.
     #[serde(default)]
     pub groups: BTreeSet<String>,
-    /// Maquinas por id.
+    /// Machines by id.
     #[serde(default)]
     pub machines: BTreeMap<String, Machine>,
-    /// Concessoes.
+    /// Grants.
     #[serde(default)]
     pub grants: Vec<Grant>,
 }
 
-/// Grava `data` em `p` de forma atomica. `private`: 0600 no Unix.
+/// Writes `data` to `p` atomically. `private`: 0600 on Unix.
 pub fn write_atomic(p: &Path, data: &[u8], private: bool) -> Result<()> {
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
     if let Some(d) = dir {
@@ -104,15 +104,15 @@ pub fn write_atomic(p: &Path, data: &[u8], private: bool) -> Result<()> {
         let _ = private;
         let mut f = o
             .open(&tmp)
-            .with_context(|| format!("gravando {}", tmp.display()))?;
+            .with_context(|| format!("writing {}", tmp.display()))?;
         f.write_all(data)?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, p).with_context(|| format!("substituindo {}", p.display()))?;
+    std::fs::rename(&tmp, p).with_context(|| format!("replacing {}", p.display()))?;
     Ok(())
 }
 
-/// SHA-256 em hex.
+/// SHA-256 in hex.
 pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b)
         .iter()
@@ -120,7 +120,7 @@ pub fn sha256_hex(b: &[u8]) -> String {
         .collect()
 }
 
-/// Nome aceito para usuario, grupo ou maquina.
+/// Accepted name for a user, group or machine.
 pub fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -128,7 +128,7 @@ pub fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
 }
 
-/// Identidade canonica do AD: `usuario@dominio`, minusculas.
+/// Canonical AD identity: `user@domain`, lowercase.
 pub fn is_ad_identity(s: &str) -> bool {
     valid_name(s)
         && s.split_once('@')
@@ -136,49 +136,49 @@ pub fn is_ad_identity(s: &str) -> bool {
         && !s.bytes().any(|b| b.is_ascii_uppercase())
 }
 
-/// Interpreta `view,control,...`.
+/// Parses `view,control,...`.
 pub fn parse_perms(s: &str) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for p in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         if !PERMS.contains(&p) {
-            bail!("permissao desconhecida: {p} (use {})", PERMS.join(","));
+            bail!("unknown permission: {p} (use {})", PERMS.join(","));
         }
         out.insert(p.to_owned());
     }
     if out.is_empty() {
-        bail!("nenhuma permissao informada");
+        bail!("no permission given");
     }
     Ok(out)
 }
 
 impl Store {
-    /// Le `p` (inexistente: banco vazio).
+    /// Reads `p` (missing: empty database).
     pub fn load(p: &Path) -> Result<Self> {
         match std::fs::read(p) {
             Ok(b) => serde_json::from_slice(&b)
-                .with_context(|| format!("banco invalido: {}", p.display())),
+                .with_context(|| format!("invalid database: {}", p.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// Grava de forma atomica.
+    /// Writes atomically.
     pub fn save(&self, p: &Path) -> Result<()> {
         let mut b = serde_json::to_vec_pretty(self)?;
         b.push(b'\n');
         write_atomic(p, &b, true)
     }
 
-    /// Permissoes efetivas: uniao das concessoes do usuario e dos grupos
-    /// dele. `None`: sem acesso (ou usuario/maquina inexistente/desativado).
+    /// Effective permissions: union of the grants of the user and of their
+    /// groups. `None`: no access (or missing/disabled user or machine).
     pub fn effective(&self, user: &str, machine: &str) -> Option<Effective> {
         self.users.get(user).filter(|u| !u.disabled)?;
         self.effective_for(user, &self.groups_of(user), machine)
     }
 
-    /// Permissoes efetivas de uma identidade ja autenticada (local ou AD)
-    /// com os grupos do central dela. Grupos que nao existem no banco sao
-    /// ignorados.
+    /// Effective permissions of an already authenticated identity (local or
+    /// AD) with its central groups. Groups that do not exist in the database
+    /// are ignored.
     pub fn effective_for(&self, user: &str, groups: &[String], machine: &str) -> Option<Effective> {
         self.machines.get(machine)?;
         let mut perms: BTreeSet<String> = BTreeSet::new();
@@ -204,7 +204,7 @@ impl Store {
         if !any {
             return None;
         }
-        // qualquer permissao implica ver a tela
+        // any permission implies viewing the screen
         perms.insert("view".into());
         Some(Effective {
             perms: PERMS
@@ -216,7 +216,7 @@ impl Store {
         })
     }
 
-    /// Grupos validos do usuario.
+    /// Valid groups of the user.
     pub fn groups_of(&self, user: &str) -> Vec<String> {
         self.users
             .get(user)
@@ -230,7 +230,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Confere o segredo de uma maquina (comparacao do hash em tempo fixo).
+    /// Checks a machine secret (constant time hash comparison).
     pub fn machine_secret_ok(&self, id: &str, secret: &str) -> bool {
         let Some(m) = self.machines.get(id) else {
             return false;
@@ -240,7 +240,7 @@ impl Store {
         got.len() == want.len() && got.bytes().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
     }
 
-    /// Adiciona ou substitui a concessao de `subject` em `machine`.
+    /// Adds or replaces the grant of `subject` on `machine`.
     pub fn grant(
         &mut self,
         subject: &str,
@@ -250,13 +250,13 @@ impl Store {
     ) -> Result<()> {
         match subject.split_once(':') {
             Some(("user", n)) if self.users.contains_key(n) => {}
-            // identidade do AD (`usuario@dominio`): nao fica em `users`
+            // AD identity (`user@domain`): not stored in `users`
             Some(("user", n)) if is_ad_identity(n) => {}
             Some(("group", n)) if self.groups.contains(n) => {}
-            _ => bail!("sujeito inexistente: {subject}"),
+            _ => bail!("subject does not exist: {subject}"),
         }
         if !self.machines.contains_key(machine) {
-            bail!("maquina inexistente: {machine}");
+            bail!("machine does not exist: {machine}");
         }
         self.grants
             .retain(|g| !(g.subject == subject && g.machine == machine));
@@ -276,12 +276,12 @@ mod tests {
 
     fn base() -> Store {
         let mut s = Store::default();
-        s.groups.insert("suporte".into());
+        s.groups.insert("support".into());
         s.users.insert(
             "alice".into(),
             User {
-                hash: openvnc_security::passhash::hash("senha-da-alice").unwrap(),
-                groups: ["suporte".to_string()].into(),
+                hash: openvnc_security::passhash::hash("alice-password").unwrap(),
+                groups: ["support".to_string()].into(),
                 ..User::default()
             },
         );
@@ -293,18 +293,18 @@ mod tests {
                 address: "10.0.0.1".into(),
                 port: 5902,
                 fingerprint: None,
-                secret_sha256: sha256_hex(b"segredo-maquina"),
+                secret_sha256: sha256_hex(b"machine-secret"),
             },
         );
         s
     }
 
     #[test]
-    fn uniao_de_permissoes_e_grupos() {
+    fn union_of_permissions_and_groups() {
         let mut s = base();
         assert_eq!(s.effective("alice", "pc-01"), None);
         s.grant(
-            "group:suporte",
+            "group:support",
             "pc-01",
             parse_perms("control").unwrap(),
             None,
@@ -321,20 +321,20 @@ mod tests {
         assert_eq!(e.perms, vec!["view", "control", "files"]);
         assert_eq!(e.ask, Some(true));
         assert_eq!(s.effective("bob", "pc-01"), None);
-        // regravar a concessao substitui
+        // rewriting the grant replaces it
         s.grant("user:alice", "pc-01", parse_perms("view").unwrap(), None)
             .unwrap();
         assert_eq!(s.effective("alice", "pc-01").unwrap().ask, None);
-        // usuario desativado perde tudo
+        // a disabled user loses everything
         s.users.get_mut("alice").unwrap().disabled = true;
         assert_eq!(s.effective("alice", "pc-01"), None);
         assert!(s
             .grant("user:zeca", "pc-01", parse_perms("view").unwrap(), None)
             .is_err());
         assert!(parse_perms("view,root").is_err());
-        // identidade do AD: grant direto e grupos vindos do mapeamento
+        // AD identity: direct grant and groups coming from the mapping
         s.grant(
-            "user:maria@empresa.local",
+            "user:maria@corp.local",
             "pc-01",
             parse_perms("clipboard").unwrap(),
             None,
@@ -342,34 +342,32 @@ mod tests {
         .unwrap();
         assert!(s
             .grant(
-                "user:Maria@Empresa.local",
+                "user:Maria@Corp.local",
                 "pc-01",
                 parse_perms("view").unwrap(),
                 None
             )
             .is_err());
-        let e = s
-            .effective_for("maria@empresa.local", &[], "pc-01")
-            .unwrap();
+        let e = s.effective_for("maria@corp.local", &[], "pc-01").unwrap();
         assert_eq!(e.perms, vec!["view", "clipboard"]);
         let e = s
             .effective_for(
-                "jose@empresa.local",
-                &["suporte".into(), "fantasma".into()],
+                "jose@corp.local",
+                &["support".into(), "ghost".into()],
                 "pc-01",
             )
             .unwrap();
         assert_eq!(e.perms, vec!["view", "control"]);
         assert_eq!(
-            s.effective_for("jose@empresa.local", &["fantasma".into()], "pc-01"),
+            s.effective_for("jose@corp.local", &["ghost".into()], "pc-01"),
             None
         );
-        assert_eq!(s.effective_for("maria@empresa.local", &[], "pc-99"), None);
+        assert_eq!(s.effective_for("maria@corp.local", &[], "pc-99"), None);
         assert!(parse_perms("").is_err());
     }
 
     #[test]
-    fn grava_atomico_e_le_de_volta() {
+    fn writes_atomically_and_reads_back() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("store.json");
         assert!(Store::load(&p).unwrap().users.is_empty());
@@ -377,19 +375,19 @@ mod tests {
         s.save(&p).unwrap();
         let t = Store::load(&p).unwrap();
         assert!(openvnc_security::passhash::verify(
-            b"senha-da-alice",
+            b"alice-password",
             &t.users["alice"].hash
         ));
         assert!(!openvnc_security::passhash::verify(
-            b"errada",
+            b"wrong",
             &t.users["alice"].hash
         ));
-        assert!(t.machine_secret_ok("pc-01", "segredo-maquina"));
-        assert!(!t.machine_secret_ok("pc-01", "outro"));
-        assert!(!t.machine_secret_ok("pc-02", "segredo-maquina"));
-        // texto do banco nao contem a senha nem o segredo
+        assert!(t.machine_secret_ok("pc-01", "machine-secret"));
+        assert!(!t.machine_secret_ok("pc-01", "other"));
+        assert!(!t.machine_secret_ok("pc-02", "machine-secret"));
+        // database text contains neither the password nor the secret
         let raw = std::fs::read_to_string(&p).unwrap();
-        assert!(!raw.contains("senha-da-alice") && !raw.contains("segredo-maquina"));
+        assert!(!raw.contains("alice-password") && !raw.contains("machine-secret"));
         assert!(valid_name("pc-01") && !valid_name("a b") && !valid_name(""));
     }
 }

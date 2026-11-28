@@ -1,12 +1,12 @@
-//! Windows: seguir a area de trabalho de entrada (Default, Winlogon,
-//! UAC) e Ctrl+Alt+Del por `SendSAS`.
+//! Windows: following the input desktop (Default, Winlogon,
+//! UAC) and Ctrl+Alt+Del through `SendSAS`.
 //!
-//! Quando o servidor roda como auxiliar do servico (LocalSystem na sessao
-//! do console), a tela de login e o prompt do UAC ficam na area de
-//! trabalho `Winlogon`. Cada thread que captura ou injeta precisa estar
-//! nela (`SetThreadDesktop`); por isso as threads chamam
-//! [`sync_thread_desktop`] antes de trabalhar e recriam a captura quando a
-//! area de trabalho muda. Sem [`set_follow_input_desktop`] nada muda.
+//! When the server runs as the service helper (LocalSystem in the console
+//! session), the login screen and the UAC prompt live on the `Winlogon`
+//! desktop. Every thread that captures or injects must be
+//! on it (`SetThreadDesktop`); that is why the threads call
+//! [`sync_thread_desktop`] before working and recreate the capture when the
+//! desktop changes. Without [`set_follow_input_desktop`] nothing changes.
 #![allow(unsafe_code)]
 
 use std::cell::Cell;
@@ -29,27 +29,27 @@ use crate::ScreenCapture;
 
 static FOLLOW: AtomicBool = AtomicBool::new(false);
 
-/// Liga (ou desliga) o acompanhamento da area de trabalho de entrada.
+/// Turns on (or off) following the input desktop.
 pub fn set_follow_input_desktop(on: bool) {
     FOLLOW.store(on, Ordering::Relaxed);
 }
 
-/// O acompanhamento esta ligado?
+/// Is following turned on?
 pub fn follow_input_desktop() -> bool {
     FOLLOW.load(Ordering::Relaxed)
 }
 
 thread_local! {
-    /// Area de trabalho que esta thread abriu e associou; fechada na troca.
+    /// Desktop this thread opened and associated; closed on switch.
     static OWNED: Cell<HDESK> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// Nome de um objeto de janela (`Default`, `Winlogon`...).
+/// Name of a window object (`Default`, `Winlogon`...).
 fn desktop_name(h: HDESK) -> Option<String> {
     let mut buf = [0u16; 128];
     let mut need = 0u32;
-    // SAFETY: `h` e um HDESK valido do chamador; o buffer tem o tamanho
-    // informado em bytes e a API so escreve nele.
+    // SAFETY: `h` is a valid HDESK from the caller; the buffer has the size
+    // given in bytes and the API only writes to it.
     let ok = unsafe {
         GetUserObjectInformationW(
             h,
@@ -66,48 +66,48 @@ fn desktop_name(h: HDESK) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..n]))
 }
 
-/// Poe a thread atual na area de trabalho que recebe a entrada, se o
-/// acompanhamento estiver ligado. `true` = trocou (o chamador recria o que
-/// dependia da area de trabalho anterior, como a captura).
+/// Puts the current thread on the desktop that receives input, if
+/// following is turned on. `true` = switched (the caller recreates what
+/// depended on the previous desktop, such as the capture).
 pub fn sync_thread_desktop() -> bool {
     if !follow_input_desktop() {
         return false;
     }
-    // SAFETY: sem pre-condicoes; devolve nulo sem permissao (usuario comum
-    // na tela de login), caso em que nada muda.
+    // SAFETY: no preconditions; returns null without permission (regular user
+    // on the login screen), in which case nothing changes.
     let input = unsafe { OpenInputDesktop(0, 0, GENERIC_ALL) };
     if input.is_null() {
         return false;
     }
-    // SAFETY: GetThreadDesktop da thread atual nao precisa ser fechado.
+    // SAFETY: GetThreadDesktop of the current thread does not need to be closed.
     let cur = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
     let same = !cur.is_null() && desktop_name(cur) == desktop_name(input);
     if same {
-        // SAFETY: `input` foi aberto acima e nao foi associado a thread.
+        // SAFETY: `input` was opened above and was not associated with the thread.
         unsafe { CloseDesktop(input) };
         return false;
     }
-    // SAFETY: `input` e valido; falha se a thread ja tem janelas/ganchos
-    // (as threads de captura e entrada nao tem).
+    // SAFETY: `input` is valid; fails if the thread already has windows/hooks
+    // (the capture and input threads do not).
     if unsafe { SetThreadDesktop(input) } == 0 {
-        // SAFETY: nao associado; fecha o handle aberto acima.
+        // SAFETY: not associated; closes the handle opened above.
         unsafe { CloseDesktop(input) };
         return false;
     }
     let old = OWNED.with(|o| o.replace(input));
     if !old.is_null() {
-        // SAFETY: `old` foi aberto por esta thread e nao esta mais associado.
+        // SAFETY: `old` was opened by this thread and is no longer associated.
         unsafe { CloseDesktop(old) };
     }
     tracing::info!(
         desktop = desktop_name(input).unwrap_or_default(),
-        "area de trabalho de entrada trocada"
+        "input desktop switched"
     );
     true
 }
 
-/// Valor da politica `SoftwareSASGeneration` (None = ausente). 1 = servicos,
-/// 2 = aplicativos de acessibilidade, 3 = ambos.
+/// Value of the `SoftwareSASGeneration` policy (None = missing). 1 = services,
+/// 2 = accessibility applications, 3 = both.
 fn software_sas_policy() -> Option<u32> {
     let key: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\0"
         .encode_utf16()
@@ -115,8 +115,8 @@ fn software_sas_policy() -> Option<u32> {
     let name: Vec<u16> = "SoftwareSASGeneration\0".encode_utf16().collect();
     let mut v = 0u32;
     let mut len = std::mem::size_of::<u32>() as u32;
-    // SAFETY: nomes terminados em zero; `v` tem `len` bytes; RRF_RT_REG_DWORD
-    // garante que so um DWORD e escrito.
+    // SAFETY: zero terminated names; `v` has `len` bytes; RRF_RT_REG_DWORD
+    // ensures only a DWORD is written.
     let r = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -131,34 +131,34 @@ fn software_sas_policy() -> Option<u32> {
     (r == 0).then_some(v)
 }
 
-/// Nome da area de trabalho que recebe a entrada; None se nao pode ser
-/// aberta (sem permissao: usuario comum com a tela segura ativa).
+/// Name of the desktop that receives input; None if it cannot be
+/// opened (no permission: regular user with the secure screen active).
 fn input_desktop_name() -> Option<String> {
-    // SAFETY: sem pre-condicoes; handle fechado logo abaixo.
+    // SAFETY: no preconditions; handle closed right below.
     let h = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
     if h.is_null() {
         return None;
     }
     let n = desktop_name(h);
-    // SAFETY: `h` aberto acima e nao associado a nenhuma thread.
+    // SAFETY: `h` opened above and not associated with any thread.
     unsafe { CloseDesktop(h) };
     n
 }
 
-/// Tempo maximo esperando a tela segura aparecer depois do `SendSAS`.
+/// Maximum time waiting for the secure screen to show up after `SendSAS`.
 const SAS_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
 
-/// Pede ao Windows a sequencia de atencao segura (Ctrl+Alt+Del). Exige
-/// LocalSystem ou a politica `SoftwareSASGeneration`. `SendSAS` nao devolve
-/// erro: o resultado e conferido vendo a area de trabalho de entrada ir
-/// para `Winlogon`. Erro = Ctrl+Alt+Del nao aconteceu (o chamador avisa o
-/// operador); `Ok` tambem quando nao da para conferir (ja estava na tela
-/// segura).
+/// Asks Windows for the secure attention sequence (Ctrl+Alt+Del). Requires
+/// LocalSystem or the `SoftwareSASGeneration` policy. `SendSAS` returns no
+/// error: the result is verified by watching the input desktop move
+/// to `Winlogon`. Error = Ctrl+Alt+Del did not happen (the caller warns the
+/// operator); `Ok` also when it cannot be verified (it was already on the secure
+/// screen).
 pub fn send_sas() -> std::result::Result<(), String> {
     let lib: Vec<u16> = "sas.dll\0".encode_utf16().collect();
-    // SAFETY: nome terminado em zero; so procura em System32 (nunca no
-    // diretorio atual nem no PATH, contra DLL plantada); a DLL fica
-    // carregada (uso raro).
+    // SAFETY: zero terminated name; only searches System32 (never the
+    // current directory nor PATH, against a planted DLL); the DLL stays
+    // loaded (rare use).
     let h = unsafe {
         LoadLibraryExW(
             lib.as_ptr(),
@@ -167,51 +167,51 @@ pub fn send_sas() -> std::result::Result<(), String> {
         )
     };
     if h.is_null() {
-        return Err("sas.dll indisponivel neste Windows".into());
+        return Err("sas.dll unavailable on this Windows".into());
     }
-    // SAFETY: nome ASCII terminado em zero; `h` valido.
+    // SAFETY: zero terminated ASCII name; `h` valid.
     let Some(f) = (unsafe { GetProcAddress(h, c"SendSAS".as_ptr().cast()) }) else {
-        return Err("SendSAS ausente em sas.dll".into());
+        return Err("SendSAS missing from sas.dll".into());
     };
-    // SAFETY: a assinatura documentada e `void SendSAS(BOOL AsUser)`.
+    // SAFETY: the documented signature is `void SendSAS(BOOL AsUser)`.
     let send: unsafe extern "system" fn(i32) = unsafe { std::mem::transmute(f) };
     let before = input_desktop_name();
     let already_secure = before
         .as_deref()
         .is_none_or(|n| n.eq_ignore_ascii_case("Winlogon"));
-    // SAFETY: FALSE = como servico (o auxiliar roda como LocalSystem).
+    // SAFETY: FALSE = as a service (the helper runs as LocalSystem).
     unsafe { send(0) };
     if already_secure {
-        // tela de login ou bloqueio: nao ha troca para conferir
-        tracing::info!("Ctrl+Alt+Del enviado (SendSAS) na tela segura");
+        // login or lock screen: there is no switch to verify
+        tracing::info!("Ctrl+Alt+Del sent (SendSAS) on the secure screen");
         return Ok(());
     }
     let t0 = std::time::Instant::now();
     while t0.elapsed() < SAS_WAIT {
         std::thread::sleep(std::time::Duration::from_millis(100));
         match input_desktop_name() {
-            // sem acesso tambem indica a tela segura (Winlogon e protegida)
+            // no access also indicates the secure screen (Winlogon is protected)
             None => return Ok(()),
             Some(n) if n.eq_ignore_ascii_case("Winlogon") => {
-                tracing::info!("Ctrl+Alt+Del enviado (SendSAS)");
+                tracing::info!("Ctrl+Alt+Del sent (SendSAS)");
                 return Ok(());
             }
             Some(_) => {}
         }
     }
     let why = match (follow_input_desktop(), software_sas_policy()) {
-        (true, _) | (false, Some(1 | 3)) => "o Windows ignorou o pedido".to_string(),
+        (true, _) | (false, Some(1 | 3)) => "Windows ignored the request".to_string(),
         (false, p) => format!(
-            "o servidor nao roda como servico e a politica SoftwareSASGeneration \
+            "the server does not run as a service and the SoftwareSASGeneration policy \
              (HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System) \
-             esta {}",
-            p.map_or("ausente".to_string(), |v| format!("em {v}"))
+             is {}",
+            p.map_or("missing".to_string(), |v| format!("set to {v}"))
         ),
     };
-    Err(format!("a tela segura nao apareceu: {why}"))
+    Err(format!("the secure screen did not appear: {why}"))
 }
 
-/// Detecta Ctrl+Alt+Del nos keysyms que chegam.
+/// Detects Ctrl+Alt+Del in incoming keysyms.
 #[derive(Debug, Default)]
 pub struct SasDetector {
     ctrl: u8,
@@ -219,7 +219,7 @@ pub struct SasDetector {
 }
 
 impl SasDetector {
-    /// Registra a tecla; `true` quando e Delete pressionado com Ctrl e Alt.
+    /// Records the key; `true` when it is Delete pressed with Ctrl and Alt.
     pub fn on_key(&mut self, ev: KeyEvent) -> bool {
         let bit = |ks: u32| -> u8 {
             if ks & 1 == 1 {
@@ -246,16 +246,16 @@ fn set(v: &mut u8, bit: u8, down: bool) {
     }
 }
 
-/// Captura que acompanha a area de trabalho de entrada: ao trocar
-/// (Default para Winlogon e vice-versa) recria a captura interna, pois
-/// DXGI e GDI ficam presos a area de trabalho em que nasceram.
+/// Capture that follows the input desktop: on a switch
+/// (Default to Winlogon and back) it recreates the inner capture, since
+/// DXGI and GDI are bound to the desktop they were created on.
 pub struct FollowDesktop {
     inner: Box<dyn ScreenCapture>,
     make: fn() -> Result<Box<dyn ScreenCapture>>,
 }
 
 impl FollowDesktop {
-    /// Envolve `inner`; `make` recria a captura na area de trabalho atual.
+    /// Wraps `inner`; `make` recreates the capture on the current desktop.
     pub fn new(
         inner: Box<dyn ScreenCapture>,
         make: fn() -> Result<Box<dyn ScreenCapture>>,
@@ -273,16 +273,16 @@ impl ScreenCapture for FollowDesktop {
         if sync_thread_desktop() {
             match (self.make)() {
                 Ok(c) => self.inner = c,
-                Err(e) => tracing::warn!(%e, "recriando a captura apos troca de area de trabalho"),
+                Err(e) => tracing::warn!(%e, "recreating the capture after a desktop switch"),
             }
             if self.inner.size() != (fb.width(), fb.height()) {
                 return Ok(false);
             }
         }
         match self.inner.capture(fb) {
-            // falha comum logo apos a troca: tenta recriar na proxima volta
+            // common failure right after the switch: tries to recreate on the next round
             Err(e) if follow_input_desktop() => {
-                tracing::debug!(%e, "captura falhou; recriando");
+                tracing::debug!(%e, "capture failed; recreating");
                 match (self.make)() {
                     Ok(c) => {
                         self.inner = c;
@@ -317,23 +317,23 @@ mod tests {
     }
 
     #[test]
-    fn detecta_ctrl_alt_del() {
+    fn detects_ctrl_alt_del() {
         let mut d = SasDetector::default();
-        assert!(!d.on_key(k(0xffff, true)), "Delete sozinho");
+        assert!(!d.on_key(k(0xffff, true)), "Delete alone");
         assert!(!d.on_key(k(0xffe3, true)));
-        assert!(!d.on_key(k(0xffff, true)), "so Ctrl");
+        assert!(!d.on_key(k(0xffff, true)), "Ctrl only");
         assert!(!d.on_key(k(0xffe9, true)));
         assert!(d.on_key(k(0xffff, true)), "Ctrl+Alt+Del");
-        assert!(!d.on_key(k(0xffff, false)), "soltar nao repete");
+        assert!(!d.on_key(k(0xffff, false)), "release does not repeat");
         assert!(!d.on_key(k(0xffe3, false)));
-        assert!(!d.on_key(k(0xffff, true)), "Ctrl solto");
-        // lados diferentes: Ctrl direito + Alt esquerdo
+        assert!(!d.on_key(k(0xffff, true)), "Ctrl released");
+        // different sides: right Ctrl + left Alt
         assert!(!d.on_key(k(0xffe4, true)));
-        assert!(d.on_key(k(0xff9f, true)), "KP_Delete tambem vale");
+        assert!(d.on_key(k(0xff9f, true)), "KP_Delete counts too");
     }
 
     #[test]
-    fn sem_acompanhamento_nao_troca() {
+    fn no_follow_does_not_switch() {
         set_follow_input_desktop(false);
         assert!(!sync_thread_desktop());
     }

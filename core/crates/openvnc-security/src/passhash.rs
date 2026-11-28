@@ -1,10 +1,10 @@
-//! Hash de senhas com Argon2id (formato PHC). A configuracao guarda so o
-//! hash; a senha nunca e gravada em disco.
+//! Password hashing with Argon2id (PHC format). The configuration stores only
+//! the hash; the password is never written to disk.
 
 use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, SaltString};
 use argon2::{Argon2, PasswordVerifier};
 
-/// Gera o hash PHC (`$argon2id$...`) de `password`.
+/// Generates the PHC hash (`$argon2id$...`) of `password`.
 pub fn hash(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -13,14 +13,14 @@ pub fn hash(password: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Confere `password` contra um hash PHC. Hash invalido nunca confere.
+/// Checks `password` against a PHC hash. An invalid hash never matches.
 pub fn verify(password: &[u8], phc: &str) -> bool {
     PasswordHash::new(phc)
         .map(|h| Argon2::default().verify_password(password, &h).is_ok())
         .unwrap_or(false)
 }
 
-/// Forca estimada de 0 (fraca) a 4 (forte), por tamanho e variedade.
+/// Estimated strength from 0 (weak) to 4 (strong), by length and variety.
 pub fn strength(password: &str) -> u8 {
     let n = password.chars().count();
     let classes = [
@@ -41,7 +41,7 @@ pub fn strength(password: &str) -> u8 {
     }
 }
 
-/// Senha aleatoria forte (20 caracteres sem ambiguos).
+/// Strong random password (20 characters, no ambiguous ones).
 pub fn generate() -> String {
     use rand::Rng;
     const A: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789-_.!@#";
@@ -57,15 +57,15 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let h = hash("segredo-forte").unwrap();
+        let h = hash("strong-secret").unwrap();
         assert!(h.starts_with("$argon2id$"));
-        assert!(verify(b"segredo-forte", &h));
-        assert!(!verify(b"outra", &h));
-        assert!(!verify(b"x", "lixo"));
+        assert!(verify(b"strong-secret", &h));
+        assert!(!verify(b"other", &h));
+        assert!(!verify(b"x", "garbage"));
     }
 
     #[test]
-    fn forca() {
+    fn strength_levels() {
         assert_eq!(strength("abc"), 0);
         assert!(strength(&generate()) >= 4);
     }

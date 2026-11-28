@@ -1,7 +1,7 @@
-//! `openvnc`: cliente VNC de linha de comando.
+//! `openvnc`: command-line VNC client.
 //!
-//! A senha nunca e aceita como argumento (ficaria no historico do shell e
-//! visivel em `ps`): use a variavel `OPENVNC_PASSWORD` ou `--password-stdin`.
+//! The password is never accepted as an argument (it would end up in the shell
+//! history and visible in `ps`): use the `OPENVNC_PASSWORD` variable or `--password-stdin`.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use openvnc_rfb::Password;
 use openvnc_transport::tls::{load_certs, normalize_fingerprint, ClientTls, KnownHosts, Trust};
 
 #[derive(Parser)]
-#[command(name = "openvnc", version, about = "Cliente VNC (RFB 3.3/3.7/3.8)")]
+#[command(name = "openvnc", version, about = "VNC client (RFB 3.3/3.7/3.8)")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -25,110 +25,110 @@ struct Cli {
 
 #[derive(clap::Args)]
 struct Conn {
-    /// host, host:display (ex.: host:1 = 5901) ou host::porta
+    /// host, host:display (e.g. host:1 = 5901) or host::port
     address: String,
-    /// Le a senha da primeira linha da entrada padrao
+    /// Reads the password from the first line of standard input
     #[arg(long)]
     password_stdin: bool,
-    /// Pede acesso exclusivo (desconecta outros clientes)
+    /// Requests exclusive access (disconnects other clients)
     #[arg(long)]
     exclusive: bool,
-    /// Timeout total em segundos (cobre os 30 s da aprovacao no host)
+    /// Total timeout in seconds (covers the 30 s host approval window)
     #[arg(long, default_value_t = 45)]
     timeout: u64,
-    /// Exige VeNCrypt (TLS 1.3); sem downgrade para texto claro
+    /// Requires VeNCrypt (TLS 1.3); no downgrade to plaintext
     #[arg(long)]
     tls: bool,
-    /// Fixa a impressao digital SHA-256 do certificado (implica --tls)
+    /// Pins the certificate's SHA-256 fingerprint (implies --tls)
     #[arg(long, value_name = "SHA256")]
     pin: Option<String>,
-    /// Trust on first use: aceita e grava um servidor ainda desconhecido
-    /// em known_hosts (implica --tls; depois exige o mesmo certificado)
+    /// Trust on first use: accepts and records a not yet known server
+    /// in known_hosts (implies --tls; afterwards requires the same certificate)
     #[arg(long)]
     tofu_accept: bool,
-    /// Usa known_hosts sem aceitar hosts novos (implica --tls)
+    /// Uses known_hosts without accepting new hosts (implies --tls)
     #[arg(long)]
     tofu: bool,
-    /// CA extra em PEM para validar o certificado (implica --tls)
+    /// Extra PEM CA to validate the certificate (implies --tls)
     #[arg(long, value_name = "PEM")]
     ca: Option<PathBuf>,
-    /// Usuario / id de dispositivo pareado (VeNCrypt X509Plain)
+    /// User / paired device id (VeNCrypt X509Plain)
     #[arg(long)]
     user: Option<String>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Conecta e salva o framebuffer como PNG
+    /// Connects and saves the framebuffer as PNG
     Screenshot {
         #[command(flatten)]
         conn: Conn,
-        /// Arquivo de saida
+        /// Output file
         #[arg(short, long, default_value = "screenshot.png")]
         output: PathBuf,
     },
-    /// Digita um texto no servidor (KeyEvents; quebra de linha vira Return)
+    /// Types text on the server (KeyEvents; a line break becomes Return)
     Type {
         #[command(flatten)]
         conn: Conn,
-        /// Clica em X,Y antes de digitar (para dar foco a uma janela)
+        /// Clicks at X,Y before typing (to focus a window)
         #[arg(long, value_parser = parse_xy)]
         at: Option<(u16, u16)>,
-        /// Texto a digitar
+        /// Text to type
         text: String,
     },
-    /// Protocolo nativo OpenVNC (QUIC com fallback TCP+TLS): salva um PNG
+    /// OpenVNC native protocol (QUIC with TCP+TLS fallback): saves a PNG
     Native {
         #[command(flatten)]
         conn: Conn,
-        /// Transporte: auto, quic ou tcp
+        /// Transport: auto, quic or tcp
         #[arg(long, default_value = "auto")]
         transport: String,
-        /// Login SSO (OpenID Connect): mostra um codigo para aprovar no navegador
+        /// SSO login (OpenID Connect): shows a code to approve in the browser
         #[arg(long)]
         sso: bool,
-        /// CA extra (PEM) do provedor SSO, se nao estiver instalada no sistema
+        /// Extra CA (PEM) of the SSO provider, if not installed on the system
         #[arg(long, value_name = "PEM")]
         sso_ca: Option<PathBuf>,
-        /// Servidor central da empresa (https://...): `address` vira o id da
-        /// maquina. Sem `--user`, entra com a conta da sessao (Kerberos);
-        /// com `--user`, senha em OPENVNC_CENTRAL_PASSWORD, --password-stdin
-        /// ou pedida no terminal.
+        /// Company central server (https://...): `address` becomes the machine
+        /// id. Without `--user`, signs in with the session account (Kerberos);
+        /// with `--user`, password from OPENVNC_CENTRAL_PASSWORD, --password-stdin
+        /// or prompted in the terminal.
         #[arg(long, value_name = "URL")]
         central: Option<String>,
-        /// CA (PEM) do servidor central (`openvnc-central export-ca`)
+        /// CA (PEM) of the central server (`openvnc-central export-ca`)
         #[arg(long, value_name = "PEM")]
         central_ca: Option<PathBuf>,
-        /// Nunca tenta o login Kerberos com a conta da sessao no central
+        /// Never attempts Kerberos login with the session account on the central server
         #[arg(long)]
         no_kerberos: bool,
-        /// Depois do primeiro quadro, envia Shift pressionado e solto (teste
-        /// de permissao de controle; nao digita nada)
+        /// After the first frame, sends a Shift press and release (control
+        /// permission test; types nothing)
         #[arg(long)]
         nudge: bool,
-        /// Arquivo de saida
+        /// Output file
         #[arg(short, long, default_value = "screenshot.png")]
         output: PathBuf,
     },
-    /// Entra no servidor central e lista as maquinas liberadas
+    /// Signs in to the central server and lists the allowed machines
     CentralLogin {
-        /// URL do servidor central (https://...)
+        /// Central server URL (https://...)
         url: String,
-        /// Usuario do central (sem ele, entra com a conta da sessao via
+        /// Central server user (without it, signs in with the session account via
         /// Kerberos)
         #[arg(long)]
         user: Option<String>,
-        /// Nunca tenta o login Kerberos com a conta da sessao
+        /// Never attempts Kerberos login with the session account
         #[arg(long)]
         no_kerberos: bool,
-        /// CA (PEM) do servidor central
+        /// CA (PEM) of the central server
         #[arg(long, value_name = "PEM")]
         ca: Option<PathBuf>,
-        /// Le a senha da primeira linha da entrada padrao
+        /// Reads the password from the first line of standard input
         #[arg(long)]
         password_stdin: bool,
     },
-    /// Conecta e mostra informacoes do servidor
+    /// Connects and shows server information
     Info {
         #[command(flatten)]
         conn: Conn,
@@ -155,13 +155,13 @@ fn options(c: &Conn) -> anyhow::Result<ConnectOptions> {
 fn tls_options(c: &Conn) -> anyhow::Result<Option<ClientTls>> {
     let modes = [c.pin.is_some(), c.tofu || c.tofu_accept, c.ca.is_some()];
     if modes.iter().filter(|m| **m).count() > 1 {
-        bail!("use so um de --pin, --tofu/--tofu-accept, --ca");
+        bail!("use only one of --pin, --tofu/--tofu-accept, --ca");
     }
     let trust = if let Some(fp) = &c.pin {
         Trust::Pinned(normalize_fingerprint(fp)?)
     } else if c.tofu || c.tofu_accept {
         let path = KnownHosts::default_path()
-            .ok_or_else(|| anyhow::anyhow!("sem diretorio para known_hosts"))?;
+            .ok_or_else(|| anyhow::anyhow!("no directory for known_hosts"))?;
         Trust::Tofu {
             store: KnownHosts::new(path),
             accept_new: c.tofu_accept,
@@ -174,27 +174,27 @@ fn tls_options(c: &Conn) -> anyhow::Result<Option<ClientTls>> {
         Trust::default()
     } else {
         if c.user.is_some() {
-            bail!("--user exige TLS (--tls, --pin, --tofu ou --ca)");
+            bail!("--user requires TLS (--tls, --pin, --tofu or --ca)");
         }
         return Ok(None);
     };
     Ok(Some(ClientTls { trust }))
 }
 
-/// Senha do servidor central: variavel de ambiente, stdin ou terminal.
-/// Nunca vem de argumento.
+/// Central server password: environment variable, stdin or terminal.
+/// Never comes from an argument.
 fn central_password(stdin: bool) -> anyhow::Result<String> {
     if !stdin {
         if let Ok(p) = std::env::var("OPENVNC_CENTRAL_PASSWORD") {
             return Ok(p);
         }
-        eprint!("senha do servidor central: ");
+        eprint!("central server password: ");
     }
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let p = line.trim_end_matches(['\r', '\n']).to_owned();
     if p.is_empty() {
-        bail!("senha vazia");
+        bail!("empty password");
     }
     Ok(p)
 }
@@ -204,14 +204,14 @@ fn central_client(
     ca: Option<&PathBuf>,
 ) -> anyhow::Result<openvnc_security::central::Central> {
     let pem = match ca {
-        Some(p) => Some(std::fs::read(p).with_context(|| format!("lendo {}", p.display()))?),
+        Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
         None => None,
     };
     openvnc_security::central::Central::new(url, pem.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// Sessao no central: usuario e senha com `user`; sem ele, a conta da
-/// sessao do sistema (Kerberos), a menos que `no_kerberos`.
+/// Central server session: user and password with `user`; without it, the
+/// system session account (Kerberos), unless `no_kerberos`.
 fn central_session(
     central: &openvnc_security::central::Central,
     user: Option<&str>,
@@ -227,23 +227,23 @@ fn central_session(
         return Ok(s);
     }
     if no_kerberos {
-        bail!("informe --user (o login Kerberos foi desligado com --no-kerberos)");
+        bail!("provide --user (Kerberos login was disabled with --no-kerberos)");
     }
     match central.login_negotiate_opt() {
         Ok(Some(s)) => {
             eprintln!(
-                "central: entrou como {} (conta da sessao, Kerberos)",
+                "central: signed in as {} (session account, Kerberos)",
                 s.display.as_deref().unwrap_or(&s.user)
             );
             Ok(s)
         }
-        Ok(None) => bail!("o servidor central nao aceita Kerberos: informe --user"),
-        Err(e) => bail!("{e}; use --user para entrar com usuario e senha"),
+        Ok(None) => bail!("the central server does not accept Kerberos: provide --user"),
+        Err(e) => bail!("{e}; use --user to sign in with user and password"),
     }
 }
 
-/// Modo servidor central: login, ticket para a maquina e opcoes nativas
-/// com o ticket no lugar do token OIDC.
+/// Central server mode: login, ticket for the machine and native options
+/// with the ticket in place of the OIDC token.
 fn central_native(
     c: &Conn,
     url: &str,
@@ -259,7 +259,7 @@ fn central_native(
     let m = list
         .iter()
         .find(|m| m.id == c.address)
-        .with_context(|| format!("maquina {} nao liberada para {user}", c.address))?;
+        .with_context(|| format!("machine {} not allowed for {user}", c.address))?;
     let ticket = central
         .ticket(&s, &m.id)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -272,7 +272,7 @@ fn central_native(
     } else {
         Trust::default()
     };
-    eprintln!("central: ticket para {} ({})", m.id, m.perms.join(","));
+    eprintln!("central: ticket for {} ({})", m.id, m.perms.join(","));
     Ok(NativeOptions {
         address: format!("{}:{}", m.address, m.port),
         tls: ClientTls { trust },
@@ -299,21 +299,23 @@ fn connect(
                 } = &e
                 {
                     if *encrypted {
-                        eprintln!("conexao criptografada (VeNCrypt, TLS 1.3)");
+                        eprintln!("encrypted connection (VeNCrypt, TLS 1.3)");
                     } else {
                         eprintln!(
-                            "aviso: conexao SEM criptografia; use --tls ou um tunel SSH em redes nao confiaveis"
+                            "warning: UNENCRYPTED connection; use --tls or an SSH tunnel on untrusted networks"
                         );
                     }
                     if *legacy_auth && !*encrypted {
-                        eprintln!("aviso: VNC Auth (DES) e fraca e nao protege a sessao");
+                        eprintln!(
+                            "warning: VNC Auth (DES) is weak and does not protect the session"
+                        );
                     }
                 }
                 return Ok((sess, e, deadline));
             }
-            Some(SessionEvent::Disconnected { reason, .. }) => bail!("falha ao conectar: {reason}"),
+            Some(SessionEvent::Disconnected { reason, .. }) => bail!("failed to connect: {reason}"),
             Some(_) => {}
-            None => bail!("timeout ao conectar"),
+            None => bail!("timed out connecting"),
         }
     }
 }
@@ -337,25 +339,25 @@ fn main() -> anyhow::Result<()> {
                 encrypted,
             } = e
             {
-                println!("nome:       {name}");
-                println!("tamanho:    {width}x{height}");
-                println!("protocolo:  {version:?}");
+                println!("name:       {name}");
+                println!("size:       {width}x{height}");
+                println!("protocol:   {version:?}");
                 println!(
                     "auth:       {}",
                     match (legacy_auth, encrypted, conn.user.is_some()) {
-                        (true, true, _) => "VNC Auth dentro do TLS (X509Vnc)",
+                        (true, true, _) => "VNC Auth inside TLS (X509Vnc)",
                         (true, false, _) => "VNC Auth (DES)",
-                        (false, true, true) => "usuario/dispositivo (X509Plain)",
-                        (false, true, false) => "nenhuma (X509None)",
+                        (false, true, true) => "user/device (X509Plain)",
+                        (false, true, false) => "none (X509None)",
                         (false, false, _) => "None",
                     }
                 );
                 println!(
-                    "criptografia: {}",
+                    "encryption: {}",
                     if encrypted {
                         "TLS 1.3 (VeNCrypt)"
                     } else {
-                        "nao"
+                        "no"
                     }
                 );
             }
@@ -382,9 +384,9 @@ fn main() -> anyhow::Result<()> {
                     keysym: ks,
                 }));
             }
-            // da tempo para a task de rede escrever antes de fechar
+            // gives the network task time to write before closing
             std::thread::sleep(Duration::from_millis(300));
-            println!("{} caracteres enviados", text.chars().count());
+            println!("{} characters sent", text.chars().count());
         }
         Cmd::Native {
             conn,
@@ -402,7 +404,7 @@ fn main() -> anyhow::Result<()> {
                 "auto" => NativeTransport::Auto,
                 "quic" => NativeTransport::Quic,
                 "tcp" => NativeTransport::Tcp,
-                t => bail!("transporte invalido: {t} (auto, quic, tcp)"),
+                t => bail!("invalid transport: {t} (auto, quic, tcp)"),
             };
             let no = if let Some(url) = &central {
                 central_native(&conn, url, central_ca.as_ref(), transport, no_kerberos)?
@@ -410,7 +412,7 @@ fn main() -> anyhow::Result<()> {
                 let o = options(&conn)?;
                 let tls = o
                     .tls
-                    .context("o protocolo nativo exige --tls, --pin, --tofu ou --ca")?;
+                    .context("the native protocol requires --tls, --pin, --tofu or --ca")?;
                 let secret = o.config.password.as_ref().map(|p| p.expose().to_string());
                 let auth = match (conn.user.clone(), secret) {
                     (Some(id), Some(token)) => NativeAuth::Device { id, token },
@@ -431,19 +433,19 @@ fn main() -> anyhow::Result<()> {
                         &no,
                         |c| {
                             match &c.verification_uri_complete {
-                                Some(u) => eprintln!("SSO: abra {u}"),
+                                Some(u) => eprintln!("SSO: open {u}"),
                                 None => eprintln!(
-                                    "SSO: abra {} e digite o codigo {}",
+                                    "SSO: open {} and enter the code {}",
                                     c.verification_uri, c.user_code
                                 ),
                             }
-                            eprintln!("(codigo {}, valido por {} s)", c.user_code, c.expires_in);
+                            eprintln!("(code {}, valid for {} s)", c.user_code, c.expires_in);
                         },
                         || false,
                         match &sso_ca {
                             Some(p) => Some(
                                 std::fs::read(p)
-                                    .with_context(|| format!("lendo {}", p.display()))?,
+                                    .with_context(|| format!("reading {}", p.display()))?,
                             ),
                             None => None,
                         },
@@ -454,7 +456,7 @@ fn main() -> anyhow::Result<()> {
                 };
                 let mut c = NativeClient::connect(&no).await?;
                 println!(
-                    "conectado via {} a \"{}\" ({}x{})",
+                    "connected via {} to \"{}\" ({}x{})",
                     c.transport(),
                     c.display_name(),
                     c.framebuffer().width(),
@@ -464,7 +466,7 @@ fn main() -> anyhow::Result<()> {
                     let ev =
                         tokio::time::timeout(Duration::from_secs(conn.timeout), c.next_event())
                             .await
-                            .context("timeout esperando o primeiro quadro")??;
+                            .context("timed out waiting for the first frame")??;
                     if matches!(ev, NativeEvent::Frame(_)) {
                         break;
                     }
@@ -478,7 +480,7 @@ fn main() -> anyhow::Result<()> {
                         })?;
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    println!("entrada enviada (Shift)");
+                    println!("input sent (Shift)");
                 }
                 let fb = c.framebuffer();
                 write_png(
@@ -488,7 +490,7 @@ fn main() -> anyhow::Result<()> {
                     fb.data(),
                 )?;
                 println!(
-                    "{}x{} salvo em {}",
+                    "{}x{} saved to {}",
                     fb.width(),
                     fb.height(),
                     output.display()
@@ -507,7 +509,7 @@ fn main() -> anyhow::Result<()> {
             let central = central_client(&url, ca.as_ref())?;
             let s = central_session(&central, user.as_deref(), password_stdin, no_kerberos)?;
             let list = central.machines(&s).map_err(|e| anyhow::anyhow!("{e}"))?;
-            println!("{} maquina(s) liberada(s) para {}:", list.len(), s.user);
+            println!("{} machine(s) allowed for {}:", list.len(), s.user);
             for m in list {
                 println!(
                     "  {}  {}  {}:{}  {}",
@@ -521,7 +523,7 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Screenshot { conn, output } => {
             let (sess, _, deadline) = connect(&conn, &rt)?;
-            // apos um resize o quadro e descartado; espera o update completo seguinte
+            // after a resize the frame is discarded; wait for the next full update
             let mut resized = false;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -530,14 +532,14 @@ fn main() -> anyhow::Result<()> {
                     Some(SessionEvent::Updated) if resized => resized = false,
                     Some(SessionEvent::Updated) => break,
                     Some(SessionEvent::Disconnected { reason, .. }) => {
-                        bail!("desconectado: {reason}")
+                        bail!("disconnected: {reason}")
                     }
                     Some(_) => {}
-                    None => bail!("timeout esperando o primeiro quadro"),
+                    None => bail!("timed out waiting for the first frame"),
                 }
             }
             let f = sess.frame().lock().expect("mutex");
-            let fb = f.fb.as_ref().context("sem framebuffer")?;
+            let fb = f.fb.as_ref().context("no framebuffer")?;
             write_png(
                 &output,
                 u32::from(fb.width()),
@@ -545,7 +547,7 @@ fn main() -> anyhow::Result<()> {
                 fb.data(),
             )?;
             println!(
-                "{}x{} salvo em {}",
+                "{}x{} saved to {}",
                 fb.width(),
                 fb.height(),
                 output.display()
@@ -565,7 +567,7 @@ fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> anyhow::Res
 }
 
 fn parse_xy(s: &str) -> Result<(u16, u16), String> {
-    let (x, y) = s.split_once(',').ok_or("formato esperado: X,Y")?;
+    let (x, y) = s.split_once(',').ok_or("expected format: X,Y")?;
     let n = |v: &str| v.trim().parse::<u16>().map_err(|e| e.to_string());
     Ok((n(x)?, n(y)?))
 }

@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-platform"
-description = "Captura de tela e injecao de entrada por SO (traits ScreenCapture/InputInjector)."
+description = "Per OS screen capture and input injection (ScreenCapture/InputInjector traits)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -35,15 +35,15 @@ windows = { version = "0.58", features = [
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13", features = ["xtest", "damage", "shm"] }
-# mapeia o segmento MIT-SHM criado pelo servidor X (ShmCreateSegment)
+# maps the MIT-SHM segment created by the X server (ShmCreateSegment)
 memmap2 = "0.9"
 ashpd = { version = "0.10", optional = true, default-features = false, features = ["tokio"] }
 pipewire = { version = "0.8", optional = true }
 tokio = { workspace = true, optional = true }
 
 [features]
-# Captura/entrada Wayland pelo xdg-desktop-portal + PipeWire.
-# Exige libpipewire-0.3-dev e clang no build.
+# Wayland capture/input through xdg-desktop-portal + PipeWire.
+# Requires libpipewire-0.3-dev and clang at build time.
 wayland = ["dep:ashpd", "dep:pipewire", "dep:tokio"]
 
 [lints]

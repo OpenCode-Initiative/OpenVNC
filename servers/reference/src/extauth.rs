@@ -1,23 +1,23 @@
-//! Autenticacao externa (`auth_command`): delega usuario e senha a um
-//! programa da empresa (LDAP/Active Directory, RADIUS, PAM, ponte para SSO).
+//! External authentication (`auth_command`): delegates user and password to
+//! a company program (LDAP/Active Directory, RADIUS, PAM, SSO bridge).
 //!
-//! Contrato do programa:
-//! - recebe a senha na entrada padrao (sem `\n` no fim) e nunca na linha de
-//!   comando, para nao aparecer na lista de processos;
-//! - recebe `OPENVNC_USER` e `OPENVNC_PEER` no ambiente;
-//! - sai com codigo 0 para aceitar; qualquer outro codigo, falha ao iniciar
-//!   ou estouro do tempo limite recusa;
-//! - a saida padrao e ignorada; a de erro vai para o log de diagnostico
-//!   (nunca para o de auditoria).
+//! Program contract:
+//! - receives the password on standard input (no trailing `\n`) and never
+//!   on the command line, so it does not show up in the process list;
+//! - receives `OPENVNC_USER` and `OPENVNC_PEER` in the environment;
+//! - exits with code 0 to accept; any other code, a failure to start or
+//!   exceeding the timeout refuses;
+//! - standard output is ignored; standard error goes to the diagnostic log
+//!   (never to the audit log).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Limite de usuario aceito (evita abuso do ambiente do processo filho).
+/// Accepted user name limit (avoids abuse of the child process environment).
 const MAX_USER: usize = 256;
 
-/// Roda `cmd` e devolve `Ok(())` se aceitou, `Err(motivo)` se nao.
+/// Runs `cmd` and returns `Ok(())` if it accepted, `Err(reason)` if not.
 pub fn check(
     cmd: &[String],
     timeout: Duration,
@@ -26,10 +26,10 @@ pub fn check(
     secret: &[u8],
 ) -> Result<(), String> {
     let Some((prog, args)) = cmd.split_first() else {
-        return Err("auth_command vazio".into());
+        return Err("empty auth_command".into());
     };
     if user.is_empty() || user.len() > MAX_USER || user.chars().any(char::is_control) {
-        return Err("usuario invalido".into());
+        return Err("invalid user".into());
     }
     let mut child = Command::new(prog)
         .args(args)
@@ -39,9 +39,9 @@ pub fn check(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("auth_command nao iniciou: {e}"))?;
+        .map_err(|e| format!("auth_command did not start: {e}"))?;
     if let Some(mut si) = child.stdin.take() {
-        // erro de escrita (programa saiu cedo) cai no codigo de saida
+        // a write error (program exited early) ends up in the exit code
         let _ = si.write_all(secret);
     }
     let start = Instant::now();
@@ -58,13 +58,13 @@ pub fn check(
                 return if st.success() {
                     Ok(())
                 } else {
-                    Err(format!("recusado pelo auth_command ({st})"))
+                    Err(format!("refused by auth_command ({st})"))
                 };
             }
             Ok(None) if start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("auth_command excedeu o tempo limite".into());
+                return Err("auth_command exceeded the timeout".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => return Err(format!("auth_command: {e}")),
@@ -85,38 +85,38 @@ mod tests {
     }
 
     #[test]
-    fn aceita_e_recusa_pelo_codigo_de_saida() {
+    fn accepts_and_refuses_by_exit_code() {
         let t = Duration::from_secs(10);
         assert!(check(&sh("exit 0"), t, "ana", "1.2.3.4", b"x").is_ok());
         assert!(check(&sh("exit 1"), t, "ana", "1.2.3.4", b"x").is_err());
     }
 
     #[test]
-    fn usuario_invalido_nem_chama() {
+    fn invalid_user_is_not_even_called() {
         let t = Duration::from_secs(10);
         assert!(check(&sh("exit 0"), t, "", "p", b"x").is_err());
         assert!(check(&sh("exit 0"), t, "a\nb", "p", b"x").is_err());
     }
 
     #[test]
-    fn programa_inexistente_recusa() {
-        let cmd = vec!["openvnc-programa-que-nao-existe".to_string()];
+    fn missing_program_refuses() {
+        let cmd = vec!["openvnc-program-that-does-not-exist".to_string()];
         assert!(check(&cmd, Duration::from_secs(5), "ana", "p", b"x").is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn senha_vai_pelo_stdin() {
-        let cmd = sh(r#"read -r p; [ "$OPENVNC_USER" = ana ] && [ "$p" = segredo ]"#);
+    fn password_goes_through_stdin() {
+        let cmd = sh(r#"read -r p; [ "$OPENVNC_USER" = ana ] && [ "$p" = secret ]"#);
         let t = Duration::from_secs(10);
-        assert!(check(&cmd, t, "ana", "p", b"segredo\n").is_ok());
-        assert!(check(&cmd, t, "ana", "p", b"outra\n").is_err());
+        assert!(check(&cmd, t, "ana", "p", b"secret\n").is_ok());
+        assert!(check(&cmd, t, "ana", "p", b"other\n").is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn tempo_limite() {
+    fn timeout() {
         let r = check(&sh("sleep 5"), Duration::from_millis(200), "ana", "p", b"x");
-        assert!(r.unwrap_err().contains("tempo"));
+        assert!(r.unwrap_err().contains("timeout"));
     }
 }

@@ -1,27 +1,27 @@
-//! Bloqueio do mouse e teclado locais durante o acesso remoto.
+//! Locks the local mouse and keyboard during remote access.
 //!
-//! No Windows usa ganchos de baixo nivel (WH_KEYBOARD_LL e WH_MOUSE_LL) que
-//! descartam eventos fisicos e deixam passar so os injetados (os do proprio
-//! OpenVNC via SendInput). Nao usa BlockInput, que bloquearia a injecao.
-//! Ctrl+Alt+Del (Secure Attention Sequence) nunca e bloqueado pelo sistema,
-//! entao o usuario local sempre consegue recuperar a maquina.
+//! On Windows it uses low-level hooks (WH_KEYBOARD_LL and WH_MOUSE_LL) that
+//! drop physical events and let only injected ones through (OpenVNC's own,
+//! via SendInput). It does not use BlockInput, which would block injection.
+//! Ctrl+Alt+Del (Secure Attention Sequence) is never blocked by the system,
+//! so the local user can always take the machine back.
 //!
-//! A liberacao e garantida por [`Hold`]: ao ser descartado (fim da sessao,
-//! queda da conexao, panico ou saida do processo pelo caminho normal) o
-//! contador cai e, chegando a zero, os ganchos saem. Se o processo morrer,
-//! o sistema remove os ganchos junto com a thread.
+//! Release is guaranteed by [`Hold`]: when it is dropped (end of session,
+//! dropped connection, panic or normal process exit) the counter goes down
+//! and, at zero, the hooks are removed. If the process dies, the system
+//! removes the hooks along with the thread.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Sem trafego do cliente por este tempo, o bloqueio e liberado.
+/// With no client traffic for this long, the lock is released.
 pub const IDLE_RELEASE: Duration = Duration::from_secs(10);
 
-/// Implementacao do bloqueio (trocavel nos testes).
+/// Lock implementation (swappable in tests).
 pub trait LockBackend: Send {
-    /// Liga o bloqueio.
+    /// Turns the lock on.
     fn engage(&mut self) -> Result<(), String>;
-    /// Desliga o bloqueio (idempotente).
+    /// Turns the lock off (idempotent).
     fn release(&mut self);
 }
 
@@ -30,13 +30,13 @@ struct State {
     holders: usize,
 }
 
-/// Contagem de sessoes que pediram o bloqueio.
+/// Count of sessions that requested the lock.
 pub struct Manager {
     st: Mutex<State>,
 }
 
 impl Manager {
-    /// Cria com um backend.
+    /// Creates with a backend.
     pub fn new(backend: Box<dyn LockBackend>) -> Arc<Self> {
         Arc::new(Manager {
             st: Mutex::new(State {
@@ -46,7 +46,7 @@ impl Manager {
         })
     }
 
-    /// Pede o bloqueio; liberado quando o `Hold` cair.
+    /// Requests the lock; released when the `Hold` drops.
     pub fn acquire(this: &Arc<Self>) -> Result<Hold, String> {
         let mut st = this.st.lock().unwrap_or_else(|e| e.into_inner());
         if st.holders == 0 {
@@ -56,14 +56,14 @@ impl Manager {
         Ok(Hold { m: this.clone() })
     }
 
-    /// Quantas sessoes seguram o bloqueio.
+    /// How many sessions hold the lock.
     #[cfg(test)]
     pub fn holders(&self) -> usize {
         self.st.lock().unwrap_or_else(|e| e.into_inner()).holders
     }
 }
 
-/// Posse do bloqueio por uma sessao.
+/// Lock ownership by a session.
 pub struct Hold {
     m: Arc<Manager>,
 }
@@ -78,18 +78,18 @@ impl Drop for Hold {
     }
 }
 
-/// Gerenciador global com o backend da plataforma.
+/// Global manager with the platform backend.
 pub fn global() -> &'static Arc<Manager> {
     static G: OnceLock<Arc<Manager>> = OnceLock::new();
     G.get_or_init(|| Manager::new(platform()))
 }
 
-/// Prazo da liberacao por inatividade.
+/// Idle release deadline.
 pub fn idle_deadline(last_seen: Instant) -> Instant {
     last_seen + IDLE_RELEASE
 }
 
-/// Inatividade expirou.
+/// Idle time expired.
 #[cfg(test)]
 pub fn idle_expired(last_seen: Instant, now: Instant) -> bool {
     now >= idle_deadline(last_seen)
@@ -100,7 +100,7 @@ fn platform() -> Box<dyn LockBackend> {
     struct Unsupported;
     impl LockBackend for Unsupported {
         fn engage(&mut self) -> Result<(), String> {
-            Err("nao suportado neste sistema".into())
+            Err("not supported on this system".into())
         }
         fn release(&mut self) {}
     }
@@ -165,14 +165,14 @@ mod win {
                     if !hm.is_null() {
                         UnhookWindowsHookEx(hm);
                     }
-                    let _ = tx.send(Err("falha ao instalar os ganchos de entrada".into()));
+                    let _ = tx.send(Err("failed to install the input hooks".into()));
                     return;
                 }
-                // aviso na tela da maquina remota
+                // notice on the remote machine's screen
                 let cls = wide("STATIC");
                 let txt = wide(
-                    "  Mouse e teclado bloqueados pelo acesso remoto (OpenVNC).  \
-                     Ctrl+Alt+Del sempre funciona.",
+                    "  Mouse and keyboard locked by remote access (OpenVNC).  \
+                     Ctrl+Alt+Del always works.",
                 );
                 let hwnd: HWND = CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -212,14 +212,14 @@ mod win {
                     let _ = th.join();
                     Err(e)
                 }
-                Err(_) => Err("thread de bloqueio terminou".into()),
+                Err(_) => Err("lock thread ended".into()),
             }
         }
 
         fn release(&mut self) {
             if let Some((h, th)) = self.th.take() {
                 let tid = unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) };
-                // sem janela, o id vem 0: usa o id da thread pelo handle
+                // with no window, the id is 0: use the thread id from the handle
                 let tid = if tid != 0 {
                     tid
                 } else {
@@ -266,7 +266,7 @@ mod tests {
     impl LockBackend for Mock {
         fn engage(&mut self) -> Result<(), String> {
             if self.1 {
-                return Err("falhou".into());
+                return Err("failed".into());
             }
             self.0.on.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn libera_ao_descartar() {
+    fn releases_on_drop() {
         let c = Arc::new(Count::default());
         let m = Manager::new(Box::new(Mock(c.clone(), false)));
         let a = Manager::acquire(&m).unwrap();
@@ -292,13 +292,13 @@ mod tests {
     }
 
     #[test]
-    fn libera_em_panico() {
+    fn releases_on_panic() {
         let c = Arc::new(Count::default());
         let m = Manager::new(Box::new(Mock(c.clone(), false)));
         let m2 = m.clone();
         let r = std::thread::spawn(move || {
             let _h = Manager::acquire(&m2).unwrap();
-            panic!("sessao caiu");
+            panic!("session dropped");
         })
         .join();
         assert!(r.is_err());
@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn falha_nao_conta() {
+    fn failure_does_not_count() {
         let c = Arc::new(Count::default());
         let m = Manager::new(Box::new(Mock(c, true)));
         assert!(Manager::acquire(&m).is_err());
@@ -315,11 +315,11 @@ mod tests {
     }
 
     #[test]
-    fn inatividade() {
+    fn idle() {
         let t = Instant::now();
         assert!(!idle_expired(t, t + Duration::from_secs(9)));
         assert!(idle_expired(t, t + IDLE_RELEASE));
-        // simula o laco da sessao: sem trafego, o bloqueio cai no prazo
+        // simulates the session loop: with no traffic, the lock drops on time
         let c = Arc::new(Count::default());
         let m = Manager::new(Box::new(Mock(c.clone(), false)));
         let mut hold = Some(Manager::acquire(&m).unwrap());

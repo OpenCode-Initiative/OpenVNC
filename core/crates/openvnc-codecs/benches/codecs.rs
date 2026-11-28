@@ -1,4 +1,4 @@
-//! Benchmarks de encode/decode sobre um quadro sintetico 1280x720.
+//! Encode/decode benchmarks over a synthetic 1280x720 frame.
 #![allow(missing_docs)]
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
@@ -35,8 +35,8 @@ fn bench(c: &mut Criterion) {
                 st.encode_rect(&fb, r, enc, &pf, &mut out).unwrap();
             })
         });
-        // stream para decodificar: cada iteracao usa estados novos e
-        // pareados, porque o zlib do ZRLE e continuo
+        // stream to decode: each iteration uses fresh, paired states,
+        // because the ZRLE zlib stream is continuous
         let mut st = EncoderState::default();
         let mut bytes = Vec::new();
         st.encode_rect(&fb, r, enc, &pf, &mut bytes).unwrap();

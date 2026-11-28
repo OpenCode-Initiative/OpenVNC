@@ -1,10 +1,10 @@
-//! Backend Linux X11: captura com `GetImage` e entrada com XTest.
+//! Linux X11 backend: capture with `GetImage` and input with XTest.
 //!
-//! Usa o x11rb em Rust puro. Com a extensao Damage, so o retangulo
-//! envolvente das areas alteradas e lido a cada quadro; sem ela, cai para a
-//! copia completa. Com MIT-SHM 1.2, o servidor X escreve os pixels num
-//! segmento compartilhado (`ShmCreateSegment` + `mmap`), evitando copiar a
-//! imagem pelo socket; sem a extensao (ou em X remoto), usa `GetImage`.
+//! Uses x11rb in pure Rust. With the Damage extension, only the bounding
+//! rectangle of the changed areas is read each frame; without it, it falls back to a
+//! full copy. With MIT-SHM 1.2, the X server writes the pixels into a
+//! shared segment (`ShmCreateSegment` + `mmap`), avoiding copying the
+//! image over the socket; without the extension (or on a remote X), it uses `GetImage`.
 
 use openvnc_core::{Error, KeyEvent, PointerEvent, Result};
 use openvnc_framebuffer::Framebuffer;
@@ -22,31 +22,31 @@ fn err(e: impl std::fmt::Display) -> Error {
     Error::Unsupported(format!("X11: {e}"))
 }
 
-/// Captura da janela raiz do X.
+/// Capture of the X root window.
 pub struct X11Capture {
     conn: RustConnection,
     root: Window,
     w: u16,
     h: u16,
-    /// Deslocamentos (bytes) de R, G e B num pixel de 32 bits.
+    /// Offsets (bytes) of R, G and B in a 32 bit pixel.
     order: [usize; 3],
     row: Vec<[u8; 4]>,
-    /// Objeto Damage na raiz, se a extensao existe.
+    /// Damage object on the root, if the extension exists.
     damage: Option<u32>,
-    /// Proximo quadro precisa ser completo.
+    /// Next frame must be full.
     full: bool,
-    /// Segmento MIT-SHM do tamanho da tela, se disponivel.
+    /// Screen sized MIT-SHM segment, if available.
     shm: Option<Shm>,
 }
 
-/// Segmento MIT-SHM mapeado neste processo.
+/// MIT-SHM segment mapped in this process.
 struct Shm {
     seg: u32,
     map: memmap2::Mmap,
 }
 
 impl Shm {
-    /// Cria um segmento de `size` bytes no servidor X e o mapeia (MIT-SHM 1.2).
+    /// Creates a `size` byte segment on the X server and maps it (MIT-SHM 1.2).
     fn new(conn: &RustConnection, size: usize) -> Option<Shm> {
         let v = conn.shm_query_version().ok()?.reply().ok()?;
         if (v.major_version, v.minor_version) < (1, 2) {
@@ -58,16 +58,16 @@ impl Shm {
             .ok()?
             .reply()
             .ok()?;
-        // SAFETY: o fd e um segmento de memoria anonima de `size` bytes
-        // criado pelo servidor X para este cliente. O mapeamento e somente
-        // leitura e so e lido depois que o ShmGetImage correspondente
-        // respondeu, quando o servidor ja terminou de escrever.
+        // SAFETY: the fd is an anonymous memory segment of `size` bytes
+        // created by the X server for this client. The mapping is read
+        // only and is only read after the matching ShmGetImage
+        // has replied, when the server has already finished writing.
         #[allow(unsafe_code)]
         let map = unsafe { memmap2::MmapOptions::new().len(size).map(&r.shm_fd) };
         match map {
             Ok(map) => Some(Shm { seg, map }),
             Err(e) => {
-                tracing::info!("mmap do segmento MIT-SHM falhou: {e}");
+                tracing::info!("mmap of the MIT-SHM segment failed: {e}");
                 let _ = conn.shm_detach(seg);
                 None
             }
@@ -76,7 +76,7 @@ impl Shm {
 }
 
 impl X11Capture {
-    /// Conecta ao `$DISPLAY`.
+    /// Connects to `$DISPLAY`.
     pub fn new() -> Result<Self> {
         let (conn, n) = x11rb::connect(None).map_err(err)?;
         let screen = &conn.setup().roots[n];
@@ -86,7 +86,7 @@ impl X11Capture {
             .iter()
             .flat_map(|d| d.visuals.iter())
             .find(|v| v.visual_id == screen.root_visual)
-            .ok_or_else(|| err("visual raiz ausente"))?;
+            .ok_or_else(|| err("root visual missing"))?;
         let lsb = conn.setup().image_byte_order == x11rb::protocol::xproto::ImageOrder::LSB_FIRST;
         let idx = |mask: u32| {
             let byte = (mask.trailing_zeros() / 8) as usize;
@@ -109,16 +109,16 @@ impl X11Capture {
             .map(|f| f.bits_per_pixel)
             .unwrap_or(0);
         if bpp != 32 {
-            return Err(err(format!("profundidade nao suportada: {bpp} bpp")));
+            return Err(err(format!("unsupported depth: {bpp} bpp")));
         }
         let damage = Self::init_damage(&conn, root);
         if damage.is_none() {
-            tracing::info!("extensao Damage ausente; captura completa a cada quadro");
+            tracing::info!("Damage extension missing; full capture every frame");
         }
         let shm = Self::local()
             .then(|| Shm::new(&conn, usize::from(w) * usize::from(h) * 4))
             .flatten();
-        tracing::info!(shm = shm.is_some(), "captura X11");
+        tracing::info!(shm = shm.is_some(), "X11 capture");
         Ok(X11Capture {
             conn,
             root,
@@ -132,8 +132,8 @@ impl X11Capture {
         })
     }
 
-    /// MIT-SHM e opt-in (`OPENVNC_X11_SHM=1`) e so com o servidor X local:
-    /// no Xvfb gastou mais CPU que GetImage (ver TD-004).
+    /// MIT-SHM is opt in (`OPENVNC_X11_SHM=1`) and only with a local X server:
+    /// on Xvfb it used more CPU than GetImage (see TD-004).
     fn local() -> bool {
         if std::env::var_os("OPENVNC_X11_SHM").is_none_or(|v| v != "1") {
             return false;
@@ -159,7 +159,7 @@ impl X11Capture {
         Some(id)
     }
 
-    /// Uniao dos retangulos danificados desde a ultima chamada.
+    /// Union of the damaged rectangles since the last call.
     fn drain_damage(&mut self) -> Result<Option<(u16, u16, u16, u16)>> {
         let mut acc: Option<(i32, i32, i32, i32)> = None;
         while let Some(ev) = self.conn.poll_for_event().map_err(err)? {
@@ -178,7 +178,7 @@ impl X11Capture {
             }
         }
         if let (Some(id), Some(_)) = (self.damage, acc) {
-            // zera a regiao acumulada no servidor para voltar a notificar
+            // resets the region accumulated on the server so it notifies again
             self.conn
                 .damage_subtract(id, x11rb::NONE, x11rb::NONE)
                 .map_err(err)?;
@@ -188,7 +188,7 @@ impl X11Capture {
 }
 
 impl X11Capture {
-    /// Le um retangulo pelo segmento MIT-SHM. `false` se precisa de fallback.
+    /// Reads a rectangle through the MIT-SHM segment. `false` if it needs a fallback.
     fn fetch_shm(&mut self, fb: &mut Framebuffer, x: u16, y: u16, w: u16, h: u16) -> Result<bool> {
         let Some(shm) = &self.shm else {
             return Ok(false);
@@ -214,7 +214,7 @@ impl X11Capture {
             .map_err(err)?
             .reply();
         if let Err(e) = reply {
-            tracing::info!("ShmGetImage falhou ({e}); voltando para GetImage");
+            tracing::info!("ShmGetImage failed ({e}); falling back to GetImage");
             if let Some(s) = self.shm.take() {
                 let _ = self.conn.shm_detach(s.seg);
             }
@@ -230,7 +230,7 @@ impl X11Capture {
         Ok(true)
     }
 
-    /// Le um retangulo com GetImage em faixas de ~4 MiB.
+    /// Reads a rectangle with GetImage in strips of ~4 MiB.
     fn fetch(&mut self, fb: &mut Framebuffer, x: u16, y: u16, w: u16, h: u16) -> Result<()> {
         if self.fetch_shm(fb, x, y, w, h)? {
             return Ok(());
@@ -272,7 +272,7 @@ impl X11Capture {
     }
 }
 
-/// Recorta `[x0,x1) x [y0,y1)` a tela; `None` se vazio.
+/// Clips `[x0,x1) x [y0,y1)` to the screen; `None` if empty.
 fn clip(x0: i32, y0: i32, x1: i32, y1: i32, w: u16, h: u16) -> Option<(u16, u16, u16, u16)> {
     let (x0, y0) = (x0.max(0), y0.max(0));
     let (x1, y1) = (x1.min(i32::from(w)), y1.min(i32::from(h)));
@@ -308,7 +308,7 @@ impl ScreenCapture for X11Capture {
         }
         let rect = if self.full || self.damage.is_none() {
             self.full = false;
-            // descarta eventos antigos: o quadro completo ja os cobre
+            // drops old events: the full frame already covers them
             let _ = self.drain_damage()?;
             Some((0, 0, self.w, self.h))
         } else {
@@ -330,7 +330,7 @@ impl ScreenCapture for X11Capture {
     }
 }
 
-/// Injecao com a extensao XTest.
+/// Injection with the XTest extension.
 pub struct XTestInjector {
     conn: RustConnection,
     root: Window,
@@ -341,14 +341,14 @@ pub struct XTestInjector {
 }
 
 impl XTestInjector {
-    /// Conecta ao `$DISPLAY` e carrega o mapa de teclado.
+    /// Connects to `$DISPLAY` and loads the keyboard map.
     pub fn new() -> Result<Self> {
         let (conn, n) = x11rb::connect(None).map_err(err)?;
         let root = conn.setup().roots[n].root;
         conn.xtest_get_version(2, 2)
             .map_err(err)?
             .reply()
-            .map_err(|_| err("extensao XTest ausente"))?;
+            .map_err(|_| err("XTest extension missing"))?;
         let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
         let km = conn
             .get_keyboard_mapping(min, max - min + 1)
@@ -365,8 +365,8 @@ impl XTestInjector {
         })
     }
 
-    /// Keycode cujo nivel 1 ou 2 produz o keysym. O cliente RFB ja envia
-    /// Shift como tecla propria, entao nao sintetizamos modificadores.
+    /// Keycode whose level 1 or 2 produces the keysym. The RFB client already sends
+    /// Shift as its own key, so we do not synthesize modifiers.
     fn keycode(&self, ks: u32) -> Option<u8> {
         let per = self.per.max(1);
         self.map.iter().enumerate().find_map(|(i, &k)| {
@@ -391,7 +391,7 @@ const MOTION: u8 = 6;
 impl InputInjector for XTestInjector {
     fn key(&mut self, ev: KeyEvent) -> Result<()> {
         let Some(code) = self.keycode(ev.keysym) else {
-            tracing::debug!(keysym = ev.keysym, "keysym sem keycode; ignorado");
+            tracing::debug!(keysym = ev.keysym, "keysym without keycode; ignored");
             return Ok(());
         };
         self.fake(if ev.down { KEY_PRESS } else { KEY_RELEASE }, code, 0, 0)?;
@@ -401,7 +401,7 @@ impl InputInjector for XTestInjector {
     fn pointer(&mut self, ev: PointerEvent) -> Result<()> {
         self.fake(MOTION, 0, ev.x as i16, ev.y as i16)?;
         for (b, down) in button_changes(self.buttons, ev.buttons) {
-            // RFB bit n -> botao X n+1
+            // RFB bit n -> X button n+1
             self.fake(
                 if down { BUTTON_PRESS } else { BUTTON_RELEASE },
                 b + 1,
@@ -419,30 +419,30 @@ mod tests {
     use super::clip;
 
     #[test]
-    fn recorte() {
+    fn clipping() {
         assert_eq!(clip(-5, -5, 10, 10, 8, 8), Some((0, 0, 8, 8)));
         assert_eq!(clip(2, 3, 4, 9, 8, 8), Some((2, 3, 2, 5)));
         assert_eq!(clip(9, 0, 12, 4, 8, 8), None);
     }
 
-    /// Precisa de um servidor X local com MIT-SHM (ex.: `Xvfb :9`).
-    /// `ci/x11/run.sh` roda este teste em container.
+    /// Needs a local X server with MIT-SHM (e.g. `Xvfb :9`).
+    /// `ci/x11/run.sh` runs this test in a container.
     #[test]
-    #[ignore = "precisa de $DISPLAY"]
-    fn shm_igual_getimage_e_mais_rapido() {
+    #[ignore = "needs $DISPLAY"]
+    fn shm_matches_getimage_and_is_faster() {
         use super::*;
         let mut c = X11Capture::new().expect("X11");
-        assert!(c.shm.is_some(), "MIT-SHM indisponivel");
+        assert!(c.shm.is_some(), "MIT-SHM unavailable");
         let (w, h) = c.size();
         let mut a = Framebuffer::new(w, h, 1 << 30).unwrap();
         let mut b = Framebuffer::new(w, h, 1 << 30).unwrap();
         let n = 120;
-        // aquece os dois caminhos (page faults do framebuffer e do mmap)
+        // warms up both paths (framebuffer and mmap page faults)
         c.fetch(&mut a, 0, 0, w, h).unwrap();
         let seg = c.shm.take();
         c.fetch(&mut b, 0, 0, w, h).unwrap();
         c.shm = seg;
-        // tempo de CPU do processo (utime+stime em ticks de /proc/self/stat)
+        // process CPU time (utime+stime in ticks from /proc/self/stat)
         fn cpu() -> u64 {
             let s = std::fs::read_to_string("/proc/self/stat").unwrap();
             let f: Vec<&str> = s[s.rfind(')').unwrap() + 2..].split(' ').collect();
@@ -460,25 +460,25 @@ mod tests {
         }
         let (get, get_cpu) = (t.elapsed() / n, cpu() - c0);
         c.shm = seg;
-        assert_eq!(a.data(), b.data(), "SHM e GetImage divergem");
-        assert!(a.data().iter().any(|&p| p != 0 && p != 255), "tela vazia");
-        // retangulo parcial tambem
+        assert_eq!(a.data(), b.data(), "SHM and GetImage differ");
+        assert!(a.data().iter().any(|&p| p != 0 && p != 255), "empty screen");
+        // partial rectangle too
         c.fetch(&mut a, 10, 20, 100, 50).unwrap();
         assert_eq!(a.data(), b.data());
         println!(
-            "{w}x{h}, {n} quadros: MIT-SHM {shm:?}/quadro {shm_cpu} ticks de CPU, GetImage {get:?}/quadro {get_cpu} ticks de CPU"
+            "{w}x{h}, {n} frames: MIT-SHM {shm:?}/frame {shm_cpu} CPU ticks, GetImage {get:?}/frame {get_cpu} CPU ticks"
         );
     }
 
-    /// Damage contra quadro completo, com uma area de 64x64 mudando a cada
-    /// quadro (caso tipico: cursor, relogio, digitacao). `ci/x11/run.sh`.
+    /// Damage versus full frame, with a 64x64 area changing every
+    /// frame (typical case: cursor, clock, typing). `ci/x11/run.sh`.
     #[test]
-    #[ignore = "precisa de $DISPLAY"]
-    fn damage_reduz_cpu() {
+    #[ignore = "needs $DISPLAY"]
+    fn damage_reduces_cpu() {
         use super::*;
         use x11rb::protocol::xproto::{CreateGCAux, Rectangle};
         let mut c = X11Capture::new().expect("X11");
-        assert!(c.damage.is_some(), "Damage indisponivel");
+        assert!(c.damage.is_some(), "Damage unavailable");
         let _ = c.shm.take();
         let (w, h) = c.size();
         let mut fb = Framebuffer::new(w, h, 1 << 30).unwrap();
@@ -512,7 +512,7 @@ mod tests {
             c.conn.poly_fill_rectangle(c.root, gc, &[r]).unwrap();
             c.conn.get_input_focus().unwrap().reply().unwrap();
         };
-        assert!(c.capture(&mut fb).unwrap()); // quadro completo inicial
+        assert!(c.capture(&mut fb).unwrap()); // initial full frame
         let n = 120;
         let (t, c0) = (std::time::Instant::now(), cpu());
         for i in 0..n {
@@ -527,8 +527,8 @@ mod tests {
         }
         let (full, full_cpu) = (t.elapsed() / n, cpu() - c0);
         println!(
-            "{w}x{h}, {n} quadros: Damage {dmg:?}/quadro {dmg_cpu} ticks de CPU, quadro completo {full:?}/quadro {full_cpu} ticks de CPU"
+            "{w}x{h}, {n} frames: Damage {dmg:?}/frame {dmg_cpu} CPU ticks, full frame {full:?}/frame {full_cpu} CPU ticks"
         );
-        assert!(dmg_cpu < full_cpu, "Damage nao reduziu CPU");
+        assert!(dmg_cpu < full_cpu, "Damage did not reduce CPU");
     }
 }

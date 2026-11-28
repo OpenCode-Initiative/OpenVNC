@@ -1,18 +1,18 @@
-//! Captura de tela e injecao de entrada, isoladas atras de traits.
+//! Screen capture and input injection, isolated behind traits.
 //!
 //! Backends:
 //!
-//! | SO | Captura | Entrada |
+//! | OS | Capture | Input |
 //! |---|---|---|
-//! | Qualquer | [`TestPattern`] (sintetico, para CI e benchmarks) | [`NullInjector`] |
-//! | Windows | DXGI Desktop Duplication ([`dxgi::DxgiCapture`]), GDI `BitBlt` ([`windows::GdiCapture`]) como reserva | `SendInput` ([`windows::SendInputInjector`]) |
+//! | Any | [`TestPattern`] (synthetic, for CI and benchmarks) | [`NullInjector`] |
+//! | Windows | DXGI Desktop Duplication ([`dxgi::DxgiCapture`]), GDI `BitBlt` ([`windows::GdiCapture`]) as fallback | `SendInput` ([`windows::SendInputInjector`]) |
 //! | Linux X11 | `GetImage` ([`x11::X11Capture`]) | XTest ([`x11::XTestInjector`]) |
 //! | Wayland (feature `wayland`) | portal ScreenCast + PipeWire ([`wayland::WaylandCapture`]) | portal RemoteDesktop ([`wayland::PortalInjector`]) |
-//! | macOS (so compilado, nao testado) | CoreGraphics `CGDisplayCreateImage` ([`macos::CgCapture`]) | `CGEventPost` ([`macos::CgEventInjector`]) |
+//! | macOS (compiled only, not tested) | CoreGraphics `CGDisplayCreateImage` ([`macos::CgCapture`]) | `CGEventPost` ([`macos::CgEventInjector`]) |
 //!
-//! O MIT-SHM/Damage (X11) e o ScreenCaptureKit (macOS) ficam para depois;
-//! os backends copiam o quadro inteiro e o servidor descobre as regioes
-//! alteradas comparando tiles.
+//! MIT-SHM/Damage (X11) and ScreenCaptureKit (macOS) are left for later;
+//! the backends copy the whole frame and the server finds the changed
+//! regions by comparing tiles.
 
 use openvnc_core::{Error, KeyEvent, PointerEvent, Rect, Result};
 use openvnc_framebuffer::Framebuffer;
@@ -32,44 +32,44 @@ pub mod x11;
 #[cfg(all(unix, not(target_os = "macos"), feature = "wayland"))]
 pub mod wayland;
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Inicio da mensagem de [`Error::Unsupported`] quando o Ctrl+Alt+Del
-/// remoto nao aconteceu; o servidor usa para avisar o operador e a bandeja.
-pub const SAS_FAILED: &str = "Ctrl+Alt+Del nao enviado";
+/// Start of the [`Error::Unsupported`] message when the remote Ctrl+Alt+Del
+/// did not happen; the server uses it to warn the operator and the tray.
+pub const SAS_FAILED: &str = "Ctrl+Alt+Del not sent";
 
-/// Fonte de quadros da tela.
+/// Source of screen frames.
 pub trait ScreenCapture: Send {
-    /// Tamanho atual da tela.
+    /// Current screen size.
     fn size(&self) -> (u16, u16);
-    /// Copia o quadro atual para `fb` (mesmo tamanho de [`size`](Self::size)).
-    /// Se o tamanho da tela mudou, retorna `Ok(false)` sem copiar; o
-    /// chamador recria o framebuffer.
+    /// Copies the current frame into `fb` (same size as [`size`](Self::size)).
+    /// If the screen size changed, returns `Ok(false)` without copying; the
+    /// caller recreates the framebuffer.
     fn capture(&mut self, fb: &mut Framebuffer) -> Result<bool>;
-    /// Nome do backend (para logs).
+    /// Backend name (for logs).
     fn name(&self) -> &'static str;
-    /// Monitor capturado e total de monitores (padrao: um so).
+    /// Captured monitor and total monitors (default: just one).
     fn screens(&self) -> (u8, u8) {
         (0, 1)
     }
-    /// Passa a capturar o monitor `index` (fora do intervalo: ignora).
-    /// Depois disso, `capture` devolve `Ok(false)` se o tamanho mudou.
+    /// Switches to capturing monitor `index` (out of range: ignored).
+    /// After that, `capture` returns `Ok(false)` if the size changed.
     fn select_screen(&mut self, index: u8) -> Result<()> {
         let _ = index;
         Ok(())
     }
 }
 
-/// Destino de eventos de entrada.
+/// Target of input events.
 pub trait InputInjector: Send {
-    /// Tecla (keysym X11).
+    /// Key (X11 keysym).
     fn key(&mut self, ev: KeyEvent) -> Result<()>;
-    /// Ponteiro em coordenadas da tela.
+    /// Pointer in screen coordinates.
     fn pointer(&mut self, ev: PointerEvent) -> Result<()>;
 }
 
-/// Injetor que descarta tudo (modo somente-visualizacao, testes).
+/// Injector that discards everything (view only mode, tests).
 #[derive(Debug, Default)]
 pub struct NullInjector;
 
@@ -82,19 +82,19 @@ impl InputInjector for NullInjector {
     }
 }
 
-/// Tela sintetica animada: fundo fixo, um quadrado que se move a cada
-/// quadro e uma faixa que acompanha o ponteiro recebido. Deterministica.
+/// Animated synthetic screen: fixed background, a square that moves every
+/// frame and a bar that follows the received pointer. Deterministic.
 #[derive(Debug)]
 pub struct TestPattern {
     width: u16,
     height: u16,
     frame: u64,
-    /// Quadros por passo da animacao (0 = parada).
+    /// Frames per animation step (0 = still).
     pub speed: u32,
 }
 
 impl TestPattern {
-    /// Nova tela sintetica.
+    /// New synthetic screen.
     pub fn new(width: u16, height: u16) -> Self {
         TestPattern {
             width,
@@ -104,7 +104,7 @@ impl TestPattern {
         }
     }
 
-    /// Posicao do quadrado no quadro `n`.
+    /// Square position in frame `n`.
     fn square(&self, n: u64) -> Rect {
         let s = 48u16.min(self.width).min(self.height);
         let span_x = u64::from(self.width - s).max(1);
@@ -155,11 +155,11 @@ impl ScreenCapture for TestPattern {
     }
 }
 
-/// Captura nativa do SO atual, se houver.
+/// Native capture for the current OS, if any.
 pub fn native_capture() -> Result<Box<dyn ScreenCapture>> {
     #[cfg(windows)]
     {
-        // auxiliar do servico: acompanha Default/Winlogon (login, UAC)
+        // service helper: follows Default/Winlogon (login, UAC)
         if windesk::follow_input_desktop() {
             let inner = windows_capture()?;
             return Ok(Box::new(windesk::FollowDesktop::new(
@@ -179,19 +179,19 @@ pub fn native_capture() -> Result<Box<dyn ScreenCapture>> {
     }
     #[cfg(not(any(windows, unix)))]
     {
-        Err(Error::Unsupported("SO sem backend de captura".into()))
+        Err(Error::Unsupported("OS without a capture backend".into()))
     }
 }
 
-/// DXGI, com GDI como reserva.
+/// DXGI, with GDI as fallback.
 #[cfg(windows)]
 fn windows_capture() -> Result<Box<dyn ScreenCapture>> {
-    // DXGI primeiro; GDI quando nao ha GPU/sessao interativa, ou com
-    // OPENVNC_CAPTURE=gdi (captura a area virtual de todos os monitores)
+    // DXGI first; GDI when there is no GPU/interactive session, or with
+    // OPENVNC_CAPTURE=gdi (captures the virtual area of all monitors)
     if std::env::var("OPENVNC_CAPTURE").as_deref() != Ok("gdi") {
         match dxgi::DxgiCapture::new() {
             Ok(c) => return Ok(Box::new(c)),
-            Err(e) => tracing::warn!(%e, "DXGI indisponivel; usando GDI"),
+            Err(e) => tracing::warn!(%e, "DXGI unavailable; using GDI"),
         }
     }
     Ok(Box::new(windows::GdiCapture::new()?))
@@ -204,14 +204,14 @@ fn unix_capture() -> Result<Box<dyn ScreenCapture>> {
         return Ok(Box::new(wayland::WaylandCapture::new()?));
         #[cfg(not(feature = "wayland"))]
         return Err(Error::Unsupported(
-            "sessao Wayland: compile com a feature `wayland` (portal + PipeWire)".into(),
+            "Wayland session: build with the feature `wayland` (portal + PipeWire)".into(),
         ));
     }
     Ok(Box::new(x11::X11Capture::new()?))
 }
 
-/// Wayland quando ha `WAYLAND_DISPLAY` e nao ha `DISPLAY` (XWayland), ou
-/// quando `OPENVNC_CAPTURE=wayland` forca.
+/// Wayland when there is `WAYLAND_DISPLAY` and no `DISPLAY` (XWayland), or
+/// when `OPENVNC_CAPTURE=wayland` forces it.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn wayland_session() -> bool {
     match std::env::var("OPENVNC_CAPTURE").as_deref() {
@@ -221,7 +221,7 @@ fn wayland_session() -> bool {
     }
 }
 
-/// Injetor nativo do SO atual, se houver.
+/// Native injector for the current OS, if any.
 pub fn native_injector() -> Result<Box<dyn InputInjector>> {
     #[cfg(windows)]
     {
@@ -234,7 +234,7 @@ pub fn native_injector() -> Result<Box<dyn InputInjector>> {
             return Ok(Box::new(wayland::PortalInjector::new()?));
             #[cfg(not(feature = "wayland"))]
             return Err(Error::Unsupported(
-                "sessao Wayland: compile com a feature `wayland` (portal + PipeWire)".into(),
+                "Wayland session: build with the feature `wayland` (portal + PipeWire)".into(),
             ));
         }
         Ok(Box::new(x11::XTestInjector::new()?))
@@ -245,12 +245,12 @@ pub fn native_injector() -> Result<Box<dyn InputInjector>> {
     }
     #[cfg(not(any(windows, unix)))]
     {
-        Err(Error::Unsupported("SO sem backend de entrada".into()))
+        Err(Error::Unsupported("OS without an input backend".into()))
     }
 }
 
-/// Converte a mascara RFB em transicoes (botao, pressionado) desde `prev`.
-/// Botoes RFB: 0 esquerdo, 1 meio, 2 direito, 3/4 roda.
+/// Converts the RFB mask into transitions (button, pressed) since `prev`.
+/// RFB buttons: 0 left, 1 middle, 2 right, 3/4 wheel.
 pub fn button_changes(prev: u8, now: u8) -> impl Iterator<Item = (u8, bool)> {
     (0..8u8).filter_map(move |b| {
         let (was, is) = (prev >> b & 1 == 1, now >> b & 1 == 1);

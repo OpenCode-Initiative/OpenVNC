@@ -1,8 +1,8 @@
-//! Tipos centrais do OpenVNC: PixelFormat, Rect, eventos e erros comuns.
+//! OpenVNC core types: PixelFormat, Rect, events and common errors.
 //!
-//! Convencoes do projeto definidas aqui:
-//! - Erros com [`thiserror`], expostos via [`Error`] e [`Result`].
-//! - Logs com `tracing`; nunca registrar senhas nem conteudo de tela.
+//! Project conventions defined here:
+//! - Errors with [`thiserror`], exposed via [`Error`] and [`Result`].
+//! - Logs with `tracing`; never log passwords or screen content.
 
 pub mod input;
 pub mod pixel;
@@ -12,38 +12,38 @@ pub use input::{KeyEvent, PointerEvent};
 pub use pixel::PixelFormat;
 pub use rect::Rect;
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Erro comum do OpenVNC.
+/// Common OpenVNC error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Mensagem malformada ou invalida recebida do par remoto.
+    /// Malformed or invalid message received from the remote peer.
     #[error("protocol violation: {0}")]
     Protocol(String),
-    /// Um limite configurado (tamanho, contagem) foi excedido.
+    /// A configured limit (size, count) was exceeded.
     #[error("limit exceeded: {what} ({got} > {max})")]
     LimitExceeded {
-        /// O que excedeu o limite.
+        /// What exceeded the limit.
         what: &'static str,
-        /// Valor recebido.
+        /// Value received.
         got: u64,
-        /// Valor maximo permitido.
+        /// Maximum value allowed.
         max: u64,
     },
-    /// Funcionalidade ainda nao suportada.
+    /// Feature not supported yet.
     #[error("unsupported: {0}")]
     Unsupported(String),
-    /// Erro de E/S.
+    /// I/O error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-/// Alias de resultado do OpenVNC.
+/// OpenVNC result alias.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Verifica `got <= max`, retornando [`Error::LimitExceeded`] caso contrario.
+/// Checks `got <= max`, returning [`Error::LimitExceeded`] otherwise.
 pub fn check_limit(what: &'static str, got: u64, max: u64) -> Result<()> {
     if got > max {
         tracing::warn!(what, got, max, "limit exceeded");

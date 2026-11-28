@@ -1,14 +1,14 @@
-# RFB no OpenVNC
+# RFB in OpenVNC
 
-## Handshake por versão
-| Etapa | 3.3 | 3.7 | 3.8 |
+## Handshake by version
+| Step | 3.3 | 3.7 | 3.8 |
 |---|---|---|---|
-| Segurança | servidor escolhe (u32) | lista de tipos, cliente escolhe | igual 3.7 |
-| SecurityResult com None | não enviado | não enviado | enviado |
-| Motivo de falha | não | não | string |
+| Security | server chooses (u32) | list of types, client chooses | same as 3.7 |
+| SecurityResult with None | not sent | not sent | sent |
+| Failure reason | no | no | string |
 
 ## Encodings
-| Encoding | ID | Prioridade |
+| Encoding | ID | Priority |
 |---|---|---|
 | Raw | 0 | P0 |
 | CopyRect | 1 | P0 |

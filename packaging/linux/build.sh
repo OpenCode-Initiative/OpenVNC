@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Pacotes Linux x86_64 (.tar.gz e .deb), compilados em container (podman ou docker).
-# Uso: build.sh VERSAO DIST
+# Linux x86_64 packages (.tar.gz and .deb), built in a container (podman or docker).
+# Usage: build.sh VERSION DIST
 set -euo pipefail
 VER="$1"; mkdir -p "$2"; DIST="$(cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ENGINE="${ENGINE:-$(command -v podman || command -v docker || true)}"
-[ -n "$ENGINE" ] || { echo "podman ou docker necessario para o build Linux"; exit 1; }
+[ -n "$ENGINE" ] || { echo "podman or docker is required for the Linux build"; exit 1; }
 IMG=openvnc-linux-build
 
 "$ENGINE" build -q -t "$IMG" -f "$ROOT/packaging/linux/Containerfile" "$ROOT/packaging/linux"
-# o target fica num volume nomeado: builds incrementais e nada de target/ Linux no Windows
+# the target dir lives in a named volume: incremental builds and no Linux target/ on Windows
 "$ENGINE" volume create openvnc-linux-target >/dev/null 2>&1 || true
 "$ENGINE" volume create openvnc-cargo-registry >/dev/null 2>&1 || true
 
-# o codigo vai por stdin e os pacotes voltam por stdout (funciona mesmo quando a
-# VM do podman/docker nao enxerga o disco do projeto)
+# the source goes in through stdin and the packages come back through stdout (works even
+# when the podman/docker VM cannot see the project's disk)
 INNER='mkdir -p /work && tar -xf - -C /work && bash /work/packaging/linux/package.sh >&2 && tar -C /out -cf - .'
 cd "$ROOT"
 git ls-files -z --cached --others --exclude-standard \

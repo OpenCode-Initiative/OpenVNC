@@ -1,13 +1,13 @@
-//! Compara TCP, TCP+TLS 1.3 e QUIC em loopback.
+//! Compares TCP, TCP+TLS 1.3 and QUIC over loopback.
 //!
 //! `cargo run --release -p openvnc-transport --example bench_transport [MiB] [pings]`
 //!
-//! Mede: vazao de um envio em massa (cliente -> servidor) e RTT de
-//! ping-pong de 64 bytes ocioso. No QUIC mede tambem o RTT do canal de
-//! entrada enquanto o canal de graficos esta saturado (o caso que motiva
-//! streams separados). Loopback nao tem perda nem latencia: os numeros
-//! mostram so o custo de CPU de cada pilha, nao o comportamento em rede
-//! real (onde o QUIC evita head-of-line blocking entre canais).
+//! Measures: throughput of a bulk send (client -> server) and idle 64-byte
+//! ping-pong RTT. For QUIC it also measures the input channel RTT
+//! while the graphics channel is saturated (the case that motivates
+//! separate streams). Loopback has no loss or latency: the numbers
+//! only show the CPU cost of each stack, not the behavior on a real
+//! network (where QUIC avoids head-of-line blocking between channels).
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -59,7 +59,7 @@ async fn echo<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W,
     }
 }
 
-/// Devolve (mediana, p99) em microssegundos.
+/// Returns (median, p99) in microseconds.
 async fn pings<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     r: &mut R,
     w: &mut W,
@@ -89,7 +89,7 @@ async fn main() {
     let mib: u64 = args.next().map_or(512, |a| a.parse().expect("MiB"));
     let n: usize = args.next().map_or(5000, |a| a.parse().expect("pings"));
     let total = mib * 1024 * 1024;
-    println!("loopback, {mib} MiB em massa, {n} pings de {PING} B");
+    println!("loopback, {mib} MiB bulk, {n} pings of {PING} B");
     let id = ServerIdentity::self_signed(&["localhost".into()]).unwrap();
     let tls = ClientTls {
         trust: Trust::Pinned(id.fingerprint()),
@@ -138,7 +138,7 @@ async fn main() {
         report("TLS 1.3", g, p);
     }
 
-    // QUIC: massa no canal de graficos, pings no de entrada
+    // QUIC: bulk on the graphics channel, pings on the input channel
     {
         let ep = quic::server_endpoint("127.0.0.1:0".parse().unwrap(), &id).unwrap();
         let addr: SocketAddr = ep.local_addr().unwrap();
@@ -148,7 +148,7 @@ async fn main() {
             sink(&mut g.recv, &mut g.send, total).await;
             let i = &mut s.input;
             echo(&mut i.recv, &mut i.send, n).await;
-            // RTT sob carga: graficos e entrada ao mesmo tempo
+            // RTT under load: graphics and input at the same time
             let (g, i) = (&mut s.graphics, &mut s.input);
             tokio::join!(
                 sink(&mut g.recv, &mut g.send, total),
@@ -170,10 +170,10 @@ async fn main() {
             pings(&mut i.recv, &mut i.send, n)
         );
         println!(
-            "QUIC: RTT do canal de entrada com graficos saturados: p50 {:.1} us  p99 {:.1} us",
+            "QUIC: input channel RTT with saturated graphics: p50 {:.1} us  p99 {:.1} us",
             loaded.0, loaded.1
         );
-        s.connection.close(0u32.into(), b"fim");
+        s.connection.close(0u32.into(), b"end");
         cep.wait_idle().await;
         srv.await.unwrap();
     }

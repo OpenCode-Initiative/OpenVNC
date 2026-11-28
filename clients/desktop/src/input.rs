@@ -1,10 +1,10 @@
-//! Traducao de eventos de teclado do egui para keysyms X11.
+//! Translation of egui keyboard events into X11 keysyms.
 
 use eframe::egui::{self, Key, Modifiers};
 use openvnc_core::input::keysym;
 use openvnc_core::KeyEvent;
 
-/// Estado de modificadores ja enviados ao servidor.
+/// State of the modifiers already sent to the server.
 #[derive(Default)]
 pub struct KeyState {
     shift: bool,
@@ -45,7 +45,7 @@ fn named(key: Key) -> Option<u32> {
     })
 }
 
-/// Tecla alfanumerica como keysym (usada quando Ctrl/Alt suprimem `Text`).
+/// Alphanumeric key as a keysym (used when Ctrl/Alt suppress `Text`).
 fn plain(key: Key) -> Option<u32> {
     let name = key.name();
     let mut chars = name.chars();
@@ -57,7 +57,7 @@ fn plain(key: Key) -> Option<u32> {
 }
 
 impl KeyState {
-    /// Converte os eventos de um quadro em KeyEvents RFB.
+    /// Converts the events of one frame into RFB KeyEvents.
     pub fn translate(&mut self, events: &[egui::Event], mods: Modifiers) -> Vec<KeyEvent> {
         let mut out = Vec::new();
         self.sync_mods(mods, &mut out);
@@ -100,7 +100,7 @@ impl KeyState {
                     }
                 }
                 egui::Event::Copy => {
-                    // Ctrl+C e consumido pelo egui como Copy
+                    // Ctrl+C is consumed by egui as Copy
                     self.ctrl_combo(u32::from(b'c'), &mut out);
                 }
                 egui::Event::Cut => self.ctrl_combo(u32::from(b'x'), &mut out),
@@ -150,7 +150,7 @@ impl KeyState {
         }
     }
 
-    /// Solta modificadores pressionados (ao perder foco).
+    /// Releases pressed modifiers (on focus loss).
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
         let mut out = Vec::new();
         self.sync_mods(Modifiers::NONE, &mut out);
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn texto_vira_down_up_por_caractere() {
+    fn text_becomes_down_up_per_char() {
         let mut st = KeyState::default();
         let out = st.translate(&[egui::Event::Text("aÉ!".into())], Modifiers::NONE);
         assert_eq!(
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn teclas_especiais_respeitam_pressed() {
+    fn special_keys_respect_pressed() {
         let mut st = KeyState::default();
         let out = st.translate(
             &[
@@ -217,15 +217,15 @@ mod tests {
     }
 
     #[test]
-    fn letra_sem_modificador_nao_duplica_text() {
-        // sem Ctrl/Alt a letra chega via Event::Text; o Key e ignorado
+    fn letter_without_modifier_does_not_duplicate_text() {
+        // without Ctrl/Alt the letter arrives via Event::Text; the Key is ignored
         let mut st = KeyState::default();
         let out = st.translate(&[key(Key::A, true, Modifiers::NONE)], Modifiers::NONE);
         assert!(out.is_empty());
     }
 
     #[test]
-    fn ctrl_letra_envia_modificador_e_minuscula() {
+    fn ctrl_letter_sends_modifier_and_lowercase() {
         let mut st = KeyState::default();
         let out = st.translate(
             &[
@@ -242,13 +242,13 @@ mod tests {
                 ev(false, 'a' as u32),
             ]
         );
-        // soltar Ctrl no quadro seguinte
+        // release Ctrl in the next frame
         let out = st.translate(&[], Modifiers::NONE);
         assert_eq!(out, vec![ev(false, keysym::CONTROL_L)]);
     }
 
     #[test]
-    fn copy_do_egui_vira_ctrl_c() {
+    fn egui_copy_becomes_ctrl_c() {
         let mut st = KeyState::default();
         let out = st.translate(&[egui::Event::Copy], Modifiers::CTRL);
         assert_eq!(
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn modificadores_nao_repetem_e_soltam_ao_perder_foco() {
+    fn modifiers_do_not_repeat_and_release_on_focus_loss() {
         let mut st = KeyState::default();
         let m = Modifiers {
             shift: true,

@@ -1,8 +1,8 @@
-//! Lado servidor do RFB (RFC 6143) como maquina de estados *sans-IO*.
+//! RFB server side (RFC 6143) as a *sans-IO* state machine.
 //!
-//! O servidor anuncia RFB 3.8 e aceita clientes 3.3, 3.7 e 3.8. O desafio
-//! do VNC Auth e fornecido pelo chamador (vindo de um CSPRNG), para manter
-//! este modulo deterministico e testavel.
+//! The server advertises RFB 3.8 and accepts 3.3, 3.7 and 3.8 clients. The VNC Auth
+//! challenge is supplied by the caller (coming from a CSPRNG), to keep
+//! this module deterministic and testable.
 
 use std::collections::VecDeque;
 
@@ -13,13 +13,13 @@ use openvnc_security::{vnc_auth_response, Password};
 
 use crate::{be16, be32, latin1, security_type, vencrypt, ProtocolVersion};
 
-/// Verificador de usuario/senha do VeNCrypt X509Plain
-/// (`(usuario, senha) -> aceito`). No servidor de referencia consulta o
-/// armazenamento de dispositivos pareados.
+/// Username/password verifier for VeNCrypt X509Plain
+/// (`(username, password) -> accepted`). On the reference server it queries the
+/// paired device store.
 #[derive(Clone)]
 pub struct PlainVerifier(pub std::sync::Arc<PlainFn>);
 
-/// `(usuario, senha) -> aceito?`
+/// `(username, password) -> accepted?`
 pub type PlainFn = dyn Fn(&str, &[u8]) -> bool + Send + Sync;
 
 impl std::fmt::Debug for PlainVerifier {
@@ -28,30 +28,30 @@ impl std::fmt::Debug for PlainVerifier {
     }
 }
 
-/// Limite de usuario/senha no X509Plain.
+/// Username/password limit in X509Plain.
 const MAX_PLAIN_FIELD: u32 = 1024;
 
-/// Configuracao do servidor por conexao.
+/// Per-connection server configuration.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    /// Senha (VNC Auth). `None` exige `allow_no_auth`.
+    /// Password (VNC Auth). `None` requires `allow_no_auth`.
     pub password: Option<Password>,
-    /// Permitir conexao sem autenticacao (inseguro; desligado por padrao).
+    /// Allow connections without authentication (insecure; off by default).
     pub allow_no_auth: bool,
-    /// Nome do desktop.
+    /// Desktop name.
     pub name: String,
-    /// Desafio VNC Auth (16 bytes). Se ficar zerado (padrao), o servidor
-    /// sorteia um desafio aleatorio (OsRng) a cada sessao.
+    /// VNC Auth challenge (16 bytes). If left zeroed (default), the server
+    /// draws a random challenge (OsRng) for each session.
     pub challenge: [u8; 16],
-    /// Limite de texto de clipboard (bytes).
+    /// Clipboard text limit (bytes).
     pub max_cut_text: u32,
-    /// Limite de encodings no SetEncodings.
+    /// Encoding count limit in SetEncodings.
     pub max_encodings: u16,
-    /// Oferecer VeNCrypt (o driver precisa ter uma identidade TLS).
+    /// Offer VeNCrypt (the driver needs a TLS identity).
     pub vencrypt: bool,
-    /// Oferecer **somente** VeNCrypt: tipos sem TLS nao sao anunciados.
+    /// Offer **only** VeNCrypt: types without TLS are not advertised.
     pub require_tls: bool,
-    /// Habilita o sub-tipo X509Plain (usuario/senha dentro do TLS).
+    /// Enables the X509Plain subtype (username/password inside TLS).
     pub plain: Option<PlainVerifier>,
 }
 
@@ -71,44 +71,44 @@ impl Default for ServerConfig {
     }
 }
 
-/// Eventos recebidos do cliente.
+/// Events received from the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
-    /// Handshake concluido (ClientInit recebido).
+    /// Handshake completed (ClientInit received).
     Initialized {
-        /// Cliente pediu sessao compartilhada.
+        /// Client requested a shared session.
         shared: bool,
-        /// Versao negociada.
+        /// Negotiated version.
         version: ProtocolVersion,
     },
-    /// Autenticacao recusada (a conexao deve ser fechada apos enviar a saida).
+    /// Authentication refused (the connection must be closed after sending the output).
     AuthFailed,
-    /// VeNCrypt negociado: o driver envia `take_output`, faz o handshake
-    /// TLS (lado servidor) e chama [`Server::tls_established`].
+    /// VeNCrypt negotiated: the driver sends `take_output`, performs the TLS
+    /// handshake (server side) and calls [`Server::tls_established`].
     StartTls,
-    /// Tentativa de login X509Plain (para auditoria).
+    /// X509Plain login attempt (for auditing).
     PlainLogin {
-        /// Usuario informado.
+        /// Username provided.
         username: String,
-        /// Aceito pelo verificador.
+        /// Accepted by the verifier.
         accepted: bool,
     },
-    /// Novo formato de pixel.
+    /// New pixel format.
     PixelFormatChanged(PixelFormat),
-    /// Lista de encodings do cliente.
+    /// Client encoding list.
     Encodings(Vec<i32>),
     /// FramebufferUpdateRequest.
     UpdateRequest {
         /// Incremental.
         incremental: bool,
-        /// Area pedida.
+        /// Requested area.
         rect: Rect,
     },
-    /// Tecla.
+    /// Key.
     Key(KeyEvent),
-    /// Ponteiro.
+    /// Pointer.
     Pointer(PointerEvent),
-    /// Clipboard do cliente.
+    /// Client clipboard.
     CutText(String),
 }
 
@@ -126,7 +126,7 @@ enum SState {
     Failed,
 }
 
-/// Servidor RFB sans-IO (uma instancia por conexao).
+/// Sans-IO RFB server (one instance per connection).
 #[derive(Debug)]
 pub struct Server {
     cfg: ServerConfig,
@@ -141,29 +141,29 @@ pub struct Server {
     height: u16,
     enc: EncoderState,
     subtype: Option<u32>,
-    /// Sessao sem autenticacao (None ou X509None).
+    /// Session without authentication (None or X509None).
     no_auth: bool,
 }
 
 impl Server {
-    /// Cria o servidor e ja enfileira o banner `RFB 003.008`.
-    /// Falha se nao houver senha nem `allow_no_auth`.
+    /// Creates the server and immediately queues the `RFB 003.008` banner.
+    /// Fails if there is neither a password nor `allow_no_auth`.
     pub fn new(mut cfg: ServerConfig, width: u16, height: u16) -> Result<Self> {
         if cfg.challenge == [0; 16] {
             use rand::RngCore;
             rand::rngs::OsRng.fill_bytes(&mut cfg.challenge);
         }
         if cfg.require_tls && !cfg.vencrypt {
-            return Err(Error::Protocol("require_tls exige vencrypt".into()));
+            return Err(Error::Protocol("require_tls requires vencrypt".into()));
         }
         if cfg.plain.is_some() && !cfg.vencrypt {
             return Err(Error::Protocol(
-                "X509Plain so existe dentro do VeNCrypt".into(),
+                "X509Plain only exists inside VeNCrypt".into(),
             ));
         }
         if cfg.password.is_none() && !cfg.allow_no_auth && cfg.plain.is_none() {
             return Err(Error::Protocol(
-                "servidor sem senha exige allow_no_auth".into(),
+                "server without a password requires allow_no_auth".into(),
             ));
         }
         Ok(Server {
@@ -183,38 +183,38 @@ impl Server {
         })
     }
 
-    /// Bytes a enviar ao cliente.
+    /// Bytes to send to the client.
     pub fn take_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.out)
     }
 
-    /// Ha bytes pendentes de envio?
+    /// Are there bytes pending to send?
     pub fn has_output(&self) -> bool {
         !self.out.is_empty()
     }
 
-    /// Proximo evento.
+    /// Next event.
     pub fn poll_event(&mut self) -> Option<ServerEvent> {
         self.events.pop_front()
     }
 
-    /// Handshake concluido?
+    /// Handshake completed?
     pub fn is_ready(&self) -> bool {
         self.state == SState::MessageType
     }
 
-    /// Formato de pixel atual do cliente.
+    /// Client's current pixel format.
     pub fn pixel_format(&self) -> &PixelFormat {
         &self.pf
     }
 
-    /// Cliente aceita o encoding `e`?
+    /// Does the client accept encoding `e`?
     pub fn supports(&self, e: i32) -> bool {
         self.encodings.contains(&e)
     }
 
-    /// Melhor encoding de pixels que este servidor sabe gerar, na ordem
-    /// de preferencia do cliente.
+    /// Best pixel encoding this server can produce, in the client's
+    /// order of preference.
     pub fn preferred_encoding(&self) -> i32 {
         self.encodings
             .iter()
@@ -223,10 +223,10 @@ impl Server {
             .unwrap_or(encoding::RAW)
     }
 
-    /// Entrega bytes recebidos.
+    /// Hands over received bytes.
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         if self.state == SState::Failed {
-            return Err(Error::Protocol("sessao encerrada".into()));
+            return Err(Error::Protocol("session closed".into()));
         }
         self.inbuf.extend_from_slice(data);
         let buf = std::mem::take(&mut self.inbuf);
@@ -260,20 +260,20 @@ impl Server {
         0
     }
 
-    /// Sub-tipo VeNCrypt em uso (`None` = sem TLS).
+    /// VeNCrypt subtype in use (`None` = no TLS).
     pub fn tls_subtype(&self) -> Option<u32> {
         self.subtype
     }
 
-    /// O cliente entrou sem credencial (tipo None ou X509None).
+    /// The client logged in without a credential (type None or X509None).
     pub fn unauthenticated(&self) -> bool {
         self.no_auth
     }
 
-    /// Chamado pelo driver quando o handshake TLS terminou.
+    /// Called by the driver when the TLS handshake has finished.
     pub fn tls_established(&mut self) -> Result<()> {
         if self.state != SState::TlsPending {
-            return Err(Error::Protocol("tls_established fora de hora".into()));
+            return Err(Error::Protocol("tls_established at the wrong time".into()));
         }
         self.state = match self.subtype {
             Some(vencrypt::X509_VNC) => {
@@ -337,7 +337,7 @@ impl Server {
         }
     }
 
-    /// Processa um passo; retorna bytes consumidos (0 = faltam dados).
+    /// Processes one step; returns the bytes consumed (0 = more data needed).
     fn step(&mut self, b: &[u8]) -> Result<usize> {
         match self.state {
             SState::Version => {
@@ -348,11 +348,11 @@ impl Server {
                 self.version = ProtocolVersion::negotiate(&banner)?;
                 let offered = self.offered();
                 if self.version == ProtocolVersion::V3_3 {
-                    // 3.3: o servidor escolhe o tipo (u32); VeNCrypt nao
-                    // existe no 3.3
+                    // 3.3: the server picks the type (u32); VeNCrypt does not
+                    // exist in 3.3
                     let Some(&t) = offered.iter().find(|t| **t != security_type::VENCRYPT) else {
                         self.out.extend_from_slice(&0u32.to_be_bytes());
-                        let r = "TLS obrigatorio; cliente RFB 3.3 recusado";
+                        let r = "TLS required; RFB 3.3 client refused";
                         self.out.extend_from_slice(&(r.len() as u32).to_be_bytes());
                         self.out.extend_from_slice(r.as_bytes());
                         self.state = SState::Failed;
@@ -370,8 +370,8 @@ impl Server {
             SState::SecurityChoice => {
                 let Some(&t) = b.first() else { return Ok(0) };
                 if !self.offered().contains(&t) {
-                    self.fail_auth("tipo de seguranca nao oferecido");
-                    return Err(Error::Protocol(format!("security type {t} recusado")));
+                    self.fail_auth("security type not offered");
+                    return Err(Error::Protocol(format!("security type {t} refused")));
                 }
                 self.start_security(t);
                 Ok(1)
@@ -383,7 +383,7 @@ impl Server {
                 let ok = match &self.cfg.password {
                     Some(p) => {
                         let expect = vnc_auth_response(p, &self.cfg.challenge);
-                        // comparacao em tempo constante
+                        // constant-time comparison
                         expect
                             .iter()
                             .zip(&b[..16])
@@ -393,8 +393,8 @@ impl Server {
                     None => false,
                 };
                 if !ok {
-                    self.fail_auth("autenticacao falhou");
-                    return Err(Error::Protocol("autenticacao falhou".into()));
+                    self.fail_auth("authentication failed");
+                    return Err(Error::Protocol("authentication failed".into()));
                 }
                 self.out.extend_from_slice(&0u32.to_be_bytes());
                 self.state = SState::ClientInit;
@@ -408,7 +408,7 @@ impl Server {
                     self.out.push(255);
                     self.state = SState::Failed;
                     return Err(Error::Unsupported(format!(
-                        "VeNCrypt {}.{} do cliente",
+                        "client VeNCrypt {}.{}",
                         b[0], b[1]
                     )));
                 }
@@ -430,7 +430,7 @@ impl Server {
                     self.out.push(0);
                     self.events.push_back(ServerEvent::AuthFailed);
                     self.state = SState::Failed;
-                    return Err(Error::Protocol(format!("sub-tipo VeNCrypt {t} recusado")));
+                    return Err(Error::Protocol(format!("VeNCrypt subtype {t} refused")));
                 }
                 self.out.push(1);
                 self.subtype = Some(t);
@@ -442,7 +442,7 @@ impl Server {
                 if b.is_empty() {
                     Ok(0)
                 } else {
-                    Err(Error::Protocol("dados antes do handshake TLS".into()))
+                    Err(Error::Protocol("data before the TLS handshake".into()))
                 }
             }
             SState::PlainCreds => {
@@ -451,8 +451,8 @@ impl Server {
                 }
                 let ulen = be32(b);
                 let plen = be32(&b[4..]);
-                check_limit("usuario", u64::from(ulen), u64::from(MAX_PLAIN_FIELD))?;
-                check_limit("senha", u64::from(plen), u64::from(MAX_PLAIN_FIELD))?;
+                check_limit("username", u64::from(ulen), u64::from(MAX_PLAIN_FIELD))?;
+                check_limit("password", u64::from(plen), u64::from(MAX_PLAIN_FIELD))?;
                 let total = 8 + ulen as usize + plen as usize;
                 if b.len() < total {
                     return Ok(0);
@@ -465,8 +465,8 @@ impl Server {
                     accepted: ok,
                 });
                 if !ok {
-                    self.fail_auth("autenticacao falhou");
-                    return Err(Error::Protocol("autenticacao falhou".into()));
+                    self.fail_auth("authentication failed");
+                    return Err(Error::Protocol("authentication failed".into()));
                 }
                 self.out.extend_from_slice(&0u32.to_be_bytes());
                 self.state = SState::ClientInit;
@@ -485,7 +485,7 @@ impl Server {
                 Ok(1)
             }
             SState::MessageType => self.message(b),
-            SState::Failed => Err(Error::Protocol("estado de falha".into())),
+            SState::Failed => Err(Error::Protocol("failed state".into())),
         }
     }
 
@@ -567,7 +567,7 @@ impl Server {
                     .push_back(ServerEvent::CutText(latin1(&b[8..len])));
                 Ok(len)
             }
-            other => Err(Error::Protocol(format!("mensagem de cliente {other}"))),
+            other => Err(Error::Protocol(format!("client message {other}"))),
         }
     }
 
@@ -582,8 +582,8 @@ impl Server {
         self.out.extend_from_slice(name);
     }
 
-    /// Envia um FramebufferUpdate com `copies` (CopyRect: destino, origem)
-    /// seguidos de `rects` codificados no encoding preferido do cliente.
+    /// Sends a FramebufferUpdate with `copies` (CopyRect: destination, source)
+    /// followed by `rects` encoded in the client's preferred encoding.
     pub fn send_update(
         &mut self,
         fb: &Framebuffer,
@@ -593,7 +593,7 @@ impl Server {
         let use_copy = self.supports(encoding::COPY_RECT);
         let copies: &[(Rect, u16, u16)] = if use_copy { copies } else { &[] };
         let n = copies.len() + rects.len();
-        let n = u16::try_from(n).map_err(|_| Error::Protocol("retangulos demais".into()))?;
+        let n = u16::try_from(n).map_err(|_| Error::Protocol("too many rectangles".into()))?;
         self.out.extend_from_slice(&[0, 0]);
         self.out.extend_from_slice(&n.to_be_bytes());
         for (dst, sx, sy) in copies {
@@ -607,7 +607,7 @@ impl Server {
         Ok(())
     }
 
-    /// Envia DesktopSize (-223) se o cliente aceitar; retorna se enviou.
+    /// Sends DesktopSize (-223) if the client accepts it; returns whether it was sent.
     pub fn send_desktop_size(&mut self, width: u16, height: u16) -> bool {
         if !self.supports(encoding::DESKTOP_SIZE) {
             return false;
@@ -628,7 +628,7 @@ impl Server {
         self.out.push(2);
     }
 
-    /// ServerCutText (caracteres fora do Latin-1 viram '?').
+    /// ServerCutText (characters outside Latin-1 become '?').
     pub fn send_cut_text(&mut self, text: &str) {
         let bytes: Vec<u8> = text
             .chars()
@@ -685,8 +685,8 @@ mod tests {
         (c, s)
     }
 
-    /// Simula o TLS: bytes passam direto; nos eventos StartTls os dois lados
-    /// sao "promovidos".
+    /// Simulates TLS: bytes pass straight through; on the StartTls events both sides
+    /// are "promoted".
     fn pump_tls(c: &mut Client, s: &mut Server) -> Vec<ServerEvent> {
         let mut sev = Vec::new();
         let (mut ctls, mut stls) = (false, false);
@@ -773,7 +773,7 @@ mod tests {
             username: "dev1".into(),
             accepted: true
         }));
-        // token errado
+        // wrong token
         let mut s = tls_server(None, true, true);
         let mut c = Client::new(Config {
             username: Some("dev1".into()),
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn no_silent_downgrade() {
-        // cliente exige TLS, servidor sem VeNCrypt -> erro
+        // client requires TLS, server without VeNCrypt -> error
         let (_, mut s) = session(Some("pw"), None);
         let mut c = Client::new(Config {
             password: Some(Password::new("pw")),
@@ -799,12 +799,12 @@ mod tests {
         c.feed(&a).unwrap();
         s.feed(&c.take_output()).unwrap();
         let e = c.feed(&s.take_output()).unwrap_err();
-        assert!(e.to_string().contains("sem downgrade"), "{e}");
+        assert!(e.to_string().contains("no downgrade"), "{e}");
         assert!(c.take_output().is_empty() || !c.is_connected());
-        // servidor exige TLS: nao anuncia VNC Auth
+        // server requires TLS: does not advertise VNC Auth
         let mut s = tls_server(Some("pw"), false, true);
         assert_eq!(s.offered(), vec![security_type::VENCRYPT]);
-        // cliente sem TLS contra servidor so-TLS -> erro claro
+        // client without TLS against a TLS-only server -> clear error
         let mut c = Client::new(Config {
             password: Some(Password::new("pw")),
             ..Default::default()
@@ -812,8 +812,8 @@ mod tests {
         c.feed(&s.take_output()).unwrap();
         s.feed(&c.take_output()).unwrap();
         let e = c.feed(&s.take_output()).unwrap_err();
-        assert!(e.to_string().contains("ative o TLS"), "{e}");
-        // dados em claro durante TlsPending sao erro
+        assert!(e.to_string().contains("enable TLS"), "{e}");
+        // cleartext data during TlsPending is an error
         let mut s = tls_server(Some("pw"), false, true);
         let mut c = Client::new(Config {
             password: Some(Password::new("pw")),
@@ -832,14 +832,14 @@ mod tests {
 
     #[test]
     fn client_server_full_session() {
-        let (mut c, mut s) = session(Some("segredo"), Some("segredo"));
+        let (mut c, mut s) = session(Some("secret"), Some("secret"));
         pump(&mut c, &mut s);
         assert!(s.is_ready());
         assert!(matches!(
             c.poll_event(),
             Some(Event::Connected { width: 100, .. })
         ));
-        // o cliente envia SetPixelFormat/SetEncodings/Request no connect
+        // the client sends SetPixelFormat/SetEncodings/Request on connect
         let mut got_req = false;
         while let Some(e) = s.poll_event() {
             if let ServerEvent::UpdateRequest { incremental, rect } = e {
@@ -853,7 +853,7 @@ mod tests {
         let fb = scene();
         s.send_update(&fb, &[], &[Rect::new(0, 0, 100, 60)])
             .unwrap();
-        // CopyRect + ZRLE incremental no mesmo stream
+        // CopyRect + incremental ZRLE on the same stream
         s.send_update(
             &fb,
             &[(Rect::new(50, 30, 30, 20), 10, 10)],
@@ -868,7 +868,7 @@ mod tests {
 
     #[test]
     fn wrong_password_rejected_with_reason() {
-        let (mut c, mut s) = session(Some("certa"), Some("errada"));
+        let (mut c, mut s) = session(Some("right"), Some("wrong"));
         let mut client_err = None;
         for _ in 0..10 {
             if let Err(e) = c.feed(&s.take_output()) {
@@ -878,8 +878,8 @@ mod tests {
             let _ = s.feed(&c.take_output());
         }
         assert_eq!(s.poll_event(), Some(ServerEvent::AuthFailed));
-        let err = client_err.expect("cliente deveria falhar");
-        assert!(err.to_string().contains("autenticacao falhou"), "{err}");
+        let err = client_err.expect("client should fail");
+        assert!(err.to_string().contains("authentication failed"), "{err}");
     }
 
     #[test]
@@ -895,11 +895,11 @@ mod tests {
             s.feed(banner).unwrap();
             let out = s.take_output();
             if banner[10] == b'3' {
-                assert_eq!(out, 1u32.to_be_bytes()); // tipo None escolhido
+                assert_eq!(out, 1u32.to_be_bytes()); // type None chosen
             } else {
                 assert_eq!(out, [1, 1]);
                 s.feed(&[1]).unwrap();
-                assert!(s.take_output().is_empty()); // 3.7: sem SecurityResult
+                assert!(s.take_output().is_empty()); // 3.7: no SecurityResult
             }
             s.feed(&[1]).unwrap();
             assert!(s.is_ready());
@@ -920,9 +920,9 @@ mod tests {
             x: 5,
             y: 6,
         });
-        c.send_cut_text("olá");
+        c.send_cut_text("café");
         let bytes = c.take_output();
-        // entrega byte a byte (retomavel)
+        // delivered byte by byte (resumable)
         for b in &bytes {
             s.feed(&[*b]).unwrap();
         }
@@ -934,8 +934,8 @@ mod tests {
             }))
         );
         assert!(matches!(s.poll_event(), Some(ServerEvent::Pointer(_))));
-        assert_eq!(s.poll_event(), Some(ServerEvent::CutText("olá".into())));
-        // cut text gigante
+        assert_eq!(s.poll_event(), Some(ServerEvent::CutText("café".into())));
+        // huge cut text
         assert!(s.feed(&[6, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]).is_err());
     }
 }

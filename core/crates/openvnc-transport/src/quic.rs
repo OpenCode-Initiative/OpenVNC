@@ -1,13 +1,13 @@
-//! QUIC (quinn) com streams separados por funcao.
+//! QUIC (quinn) with separate streams per function.
 //!
-//! **So transporte**, sem logica de aplicacao (o protocolo nativo e a
-//! fase 4). A conexao usa TLS 1.3 com as mesmas politicas de confianca de
-//! [`crate::tls`] e ALPN [`ALPN`]. Logo apos o handshake o cliente abre
-//! quatro streams bidirecionais e escreve no primeiro byte de cada um o
-//! [`Channel`] que ele representa; o servidor aceita exatamente esses
-//! quatro, sem repeticao, antes de entregar a [`QuicSession`]. Assim uma
-//! rajada no canal de graficos nao atrasa entrada nem controle
-//! (sem head-of-line blocking entre canais).
+//! **Transport only**, no application logic (the native protocol is
+//! phase 4). The connection uses TLS 1.3 with the same trust policies as
+//! [`crate::tls`] and ALPN [`ALPN`]. Right after the handshake the client opens
+//! four bidirectional streams and writes in the first byte of each one the
+//! [`Channel`] it represents; the server accepts exactly those
+//! four, with no repeats, before handing over the [`QuicSession`]. That way a
+//! burst on the graphics channel does not delay input or control
+//! (no head-of-line blocking between channels).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,28 +19,28 @@ pub use quinn::{Connection, Endpoint, RecvStream, SendStream};
 
 use crate::tls::{server_name_of, ClientTls, ServerIdentity};
 
-/// ALPN do transporte QUIC do OpenVNC (versao 0, instavel).
+/// ALPN of the OpenVNC QUIC transport (version 0, unstable).
 pub const ALPN: &[u8] = b"openvnc-quic/0";
 
-/// Tempo maximo para o par abrir os quatro canais.
+/// Maximum time for the peer to open the four channels.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Canais logicos.
+/// Logical channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Channel {
-    /// Controle (negociacao, keepalive, encerramento).
+    /// Control (negotiation, keepalive, shutdown).
     Control = 1,
-    /// Entrada (teclado, mouse): baixa latencia.
+    /// Input (keyboard, mouse): low latency.
     Input = 2,
-    /// Graficos (atualizacoes de tela): alto volume.
+    /// Graphics (screen updates): high volume.
     Graphics = 3,
-    /// Metadados (clipboard, cursor, tamanho de tela).
+    /// Metadata (clipboard, cursor, screen size).
     Metadata = 4,
 }
 
 impl Channel {
-    /// Todos, na ordem de abertura.
+    /// All of them, in opening order.
     pub const ALL: [Channel; 4] = [
         Channel::Control,
         Channel::Input,
@@ -53,27 +53,27 @@ impl Channel {
     }
 }
 
-/// Um stream bidirecional.
+/// A bidirectional stream.
 #[derive(Debug)]
 pub struct ChannelStream {
-    /// Envio.
+    /// Sending side.
     pub send: SendStream,
-    /// Recebimento.
+    /// Receiving side.
     pub recv: RecvStream,
 }
 
-/// Conexao QUIC estabelecida com os quatro canais abertos.
+/// Established QUIC connection with the four channels open.
 #[derive(Debug)]
 pub struct QuicSession {
-    /// Conexao (estatisticas, encerramento, RTT).
+    /// Connection (statistics, shutdown, RTT).
     pub connection: Connection,
-    /// Canal de controle.
+    /// Control channel.
     pub control: ChannelStream,
-    /// Canal de entrada.
+    /// Input channel.
     pub input: ChannelStream,
-    /// Canal de graficos.
+    /// Graphics channel.
     pub graphics: ChannelStream,
-    /// Canal de metadados.
+    /// Metadata channel.
     pub metadata: ChannelStream,
 }
 
@@ -83,17 +83,17 @@ fn qerr(e: impl std::fmt::Display) -> Error {
 
 fn transport_config() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
-    // so os quatro canais; o par nao pode abrir mais streams
+    // only the four channels; the peer cannot open more streams
     t.max_concurrent_bidi_streams(4u32.into());
     t.max_concurrent_uni_streams(0u32.into());
     t.keep_alive_interval(Some(Duration::from_secs(5)));
     t.max_idle_timeout(Some(
-        quinn::IdleTimeout::try_from(Duration::from_secs(30)).expect("30s cabe"),
+        quinn::IdleTimeout::try_from(Duration::from_secs(30)).expect("30s fits"),
     ));
     Arc::new(t)
 }
 
-/// Cria um endpoint servidor em `addr`.
+/// Creates a server endpoint at `addr`.
 pub fn server_endpoint(addr: SocketAddr, id: &ServerIdentity) -> Result<Endpoint> {
     let tls = id.rustls_config(&[ALPN])?;
     let crypto = QuicServerConfig::try_from((*tls).clone()).map_err(qerr)?;
@@ -102,8 +102,8 @@ pub fn server_endpoint(addr: SocketAddr, id: &ServerIdentity) -> Result<Endpoint
     Ok(Endpoint::server(cfg, addr)?)
 }
 
-/// Aceita a proxima conexao e seus quatro canais. `Ok(None)` quando o
-/// endpoint foi fechado.
+/// Accepts the next connection and its four channels. `Ok(None)` when the
+/// endpoint was closed.
 pub async fn accept(endpoint: &Endpoint) -> Result<Option<QuicSession>> {
     let Some(incoming) = endpoint.accept().await else {
         return Ok(None);
@@ -113,12 +113,12 @@ pub async fn accept(endpoint: &Endpoint) -> Result<Option<QuicSession>> {
     match res {
         Ok(Ok(s)) => Ok(Some(s)),
         Ok(Err(e)) => {
-            conn.close(1u32.into(), b"canais invalidos");
+            conn.close(1u32.into(), b"invalid channels");
             Err(e)
         }
         Err(_) => {
             conn.close(2u32.into(), b"timeout");
-            Err(qerr("timeout esperando os canais"))
+            Err(qerr("timeout waiting for the channels"))
         }
     }
 }
@@ -129,15 +129,15 @@ async fn accept_channels(conn: &Connection) -> Result<QuicSession> {
         let (send, mut recv) = conn.accept_bi().await.map_err(qerr)?;
         let mut tag = [0u8; 1];
         recv.read_exact(&mut tag).await.map_err(qerr)?;
-        let ch = Channel::from_tag(tag[0]).ok_or_else(|| qerr("canal desconhecido"))?;
+        let ch = Channel::from_tag(tag[0]).ok_or_else(|| qerr("unknown channel"))?;
         let slot = &mut slots[ch as usize - 1];
         if slot.is_some() {
-            return Err(qerr(format!("canal {ch:?} repetido")));
+            return Err(qerr(format!("channel {ch:?} repeated")));
         }
         *slot = Some(ChannelStream { send, recv });
     }
     let [Some(control), Some(input), Some(graphics), Some(metadata)] = slots else {
-        unreachable!("4 canais distintos de 4 possiveis");
+        unreachable!("4 distinct channels out of 4 possible");
     };
     Ok(QuicSession {
         connection: conn.clone(),
@@ -148,8 +148,8 @@ async fn accept_channels(conn: &Connection) -> Result<QuicSession> {
     })
 }
 
-/// Conecta a `addr`. `server_name` e validado conforme `tls.trust`;
-/// `host_key` identifica o servidor no `known_hosts` (TOFU).
+/// Connects to `addr`. `server_name` is validated according to `tls.trust`;
+/// `host_key` identifies the server in `known_hosts` (TOFU).
 pub async fn connect(
     addr: SocketAddr,
     server_name: &str,
@@ -161,20 +161,20 @@ pub async fn connect(
     let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
     cfg.transport_config(transport_config());
     let bind: SocketAddr = if addr.is_ipv6() {
-        "[::]:0".parse().expect("fixo")
+        "[::]:0".parse().expect("fixed")
     } else {
-        "0.0.0.0:0".parse().expect("fixo")
+        "0.0.0.0:0".parse().expect("fixed")
     };
     let mut ep = Endpoint::client(bind)?;
     ep.set_default_client_config(cfg);
-    // valida o nome antes (mensagem melhor que a do quinn)
+    // validates the name first (better message than quinn's)
     server_name_of(server_name)?;
     let name = server_name.trim_start_matches('[').trim_end_matches(']');
     let conn = ep
         .connect(addr, name)
         .map_err(qerr)?
         .await
-        .map_err(|e| qerr(format!("handshake falhou: {e}")))?;
+        .map_err(|e| qerr(format!("handshake failed: {e}")))?;
     tls.commit(host_key, &observed)?;
     let mut streams = Vec::with_capacity(4);
     for ch in Channel::ALL {
@@ -210,7 +210,7 @@ mod tests {
         let addr = ep.local_addr().unwrap();
         let srv = tokio::spawn(async move {
             let mut s = accept(&ep).await.unwrap().unwrap();
-            // ecoa cada canal com o seu proprio prefixo
+            // echoes each channel with its own prefix
             for (tag, ch) in [
                 (b'c', &mut s.control),
                 (b'i', &mut s.input),
@@ -240,7 +240,7 @@ mod tests {
             assert_eq!(b[0], tag);
             assert_eq!(&b[1..], b"ping");
         }
-        s.connection.close(0u32.into(), b"fim");
+        s.connection.close(0u32.into(), b"end");
         ep.wait_idle().await;
         srv.await.unwrap();
     }
@@ -266,7 +266,7 @@ mod tests {
         let ep = server_endpoint("127.0.0.1:0".parse().unwrap(), &id).unwrap();
         let addr = ep.local_addr().unwrap();
         let srv = tokio::spawn(async move { accept(&ep).await.map(|_| ()) });
-        // cliente "manual" que abre o canal de controle duas vezes
+        // "manual" client that opens the control channel twice
         let (rcfg, _) = ClientTls {
             trust: Trust::Pinned(id.fingerprint()),
         }
@@ -284,6 +284,6 @@ mod tests {
             keep.push((s, r));
         }
         let e = srv.await.unwrap().unwrap_err();
-        assert!(e.to_string().contains("repetido"), "{e}");
+        assert!(e.to_string().contains("repeated"), "{e}");
     }
 }

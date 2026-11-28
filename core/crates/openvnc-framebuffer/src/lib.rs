@@ -1,20 +1,20 @@
-//! Framebuffer RGBA8 com rastreamento de regioes alteradas (dirty regions).
+//! RGBA8 framebuffer with tracking of changed regions (dirty regions).
 //!
-//! Todas as operacoes recortam (clip) as coordenadas ao tamanho do
-//! framebuffer: dados remotos fora dos limites nunca causam panic.
+//! All operations clip the coordinates to the framebuffer
+//! size: out-of-bounds remote data never causes a panic.
 
 use openvnc_core::{check_limit, PixelFormat, Rect, Result};
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Maximo de retangulos sujos antes de colapsar no bounding box.
+/// Maximum dirty rectangles before collapsing into the bounding box.
 const MAX_DAMAGE_RECTS: usize = 64;
 
-/// Limite padrao de memoria do framebuffer (bytes).
+/// Default framebuffer memory limit (bytes).
 pub const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Framebuffer RGBA8, linhas contiguas, alfa sempre 255.
+/// RGBA8 framebuffer, contiguous rows, alpha always 255.
 #[derive(Clone)]
 pub struct Framebuffer {
     width: u16,
@@ -34,7 +34,7 @@ impl std::fmt::Debug for Framebuffer {
 }
 
 impl Framebuffer {
-    /// Cria um framebuffer preto, validando `max_bytes`.
+    /// Creates a black framebuffer, validating `max_bytes`.
     pub fn new(width: u16, height: u16, max_bytes: u64) -> Result<Self> {
         let bytes = u64::from(width) * u64::from(height) * 4;
         check_limit("framebuffer bytes", bytes, max_bytes)?;
@@ -50,27 +50,27 @@ impl Framebuffer {
         })
     }
 
-    /// Largura.
+    /// Width.
     pub fn width(&self) -> u16 {
         self.width
     }
 
-    /// Altura.
+    /// Height.
     pub fn height(&self) -> u16 {
         self.height
     }
 
-    /// Pixels RGBA8.
+    /// RGBA8 pixels.
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 
-    /// Bytes por linha.
+    /// Bytes per row.
     pub fn stride(&self) -> usize {
         usize::from(self.width) * 4
     }
 
-    /// Pixel RGBA em (x, y), se dentro dos limites.
+    /// RGBA pixel at (x, y), if within bounds.
     pub fn pixel(&self, x: u16, y: u16) -> Option<[u8; 4]> {
         if x >= self.width || y >= self.height {
             return None;
@@ -99,18 +99,18 @@ impl Framebuffer {
         }
     }
 
-    /// Marca uma regiao como alterada.
+    /// Marks a region as changed.
     pub fn mark_damage(&mut self, r: Rect) {
         let r = r.clip_to(self.width, self.height);
         self.mark(r);
     }
 
-    /// Retira e retorna as regioes alteradas desde a ultima chamada.
+    /// Takes and returns the regions changed since the last call.
     pub fn take_damage(&mut self) -> Vec<Rect> {
         std::mem::take(&mut self.damage)
     }
 
-    /// Preenche um retangulo com uma cor RGBA.
+    /// Fills a rectangle with an RGBA color.
     pub fn fill_rect(&mut self, r: Rect, rgba: [u8; 4]) {
         let r = r.clip_to(self.width, self.height);
         if r.is_empty() {
@@ -127,8 +127,8 @@ impl Framebuffer {
         self.mark(r);
     }
 
-    /// Escreve uma linha de pixels no formato `pf` a partir de (x, y).
-    /// `pixels` contem pixels inteiros; o excesso fora do framebuffer e ignorado.
+    /// Writes a row of pixels in format `pf` starting at (x, y).
+    /// `pixels` holds integer pixels; the excess outside the framebuffer is ignored.
     pub fn put_row(&mut self, x: u16, y: u16, pixels: &[u8], pf: &PixelFormat) {
         let bpp = pf.bytes_per_pixel();
         let n = pixels.len() / bpp;
@@ -154,7 +154,7 @@ impl Framebuffer {
         self.mark(r);
     }
 
-    /// Escreve uma linha de cores RGBA ja convertidas.
+    /// Writes a row of already converted RGBA colors.
     pub fn put_rgba_row(&mut self, x: u16, y: u16, rgba: &[[u8; 4]]) {
         let r = Rect::new(x, y, rgba.len().min(usize::from(u16::MAX)) as u16, 1)
             .clip_to(self.width, self.height);
@@ -169,7 +169,7 @@ impl Framebuffer {
         self.mark(r);
     }
 
-    /// Copia a regiao `r` de outro framebuffer de mesmas dimensoes.
+    /// Copies region `r` from another framebuffer of the same dimensions.
     pub fn copy_from(&mut self, src: &Framebuffer, r: Rect) {
         if src.width != self.width || src.height != self.height {
             return;
@@ -187,8 +187,8 @@ impl Framebuffer {
         self.mark(r);
     }
 
-    /// CopyRect: copia a regiao com origem (src_x, src_y) para `dst`.
-    /// Regioes de origem fora dos limites sao recortadas.
+    /// CopyRect: copies the region with origin (src_x, src_y) to `dst`.
+    /// Out-of-bounds source regions are clipped.
     pub fn copy_rect(&mut self, src_x: u16, src_y: u16, dst: Rect) {
         let d = dst.clip_to(self.width, self.height);
         let s = Rect::new(src_x, src_y, d.width, d.height).clip_to(self.width, self.height);

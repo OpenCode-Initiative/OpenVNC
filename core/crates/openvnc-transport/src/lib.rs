@@ -1,8 +1,8 @@
-//! Transportes: TCP com timeout e backoff, TLS 1.3 ([`tls`]) e QUIC
+//! Transports: TCP with timeout and backoff, TLS 1.3 ([`tls`]) and QUIC
 //! ([`quic`]).
 //!
-//! TCP puro nao tem criptografia: a UI deve avisar o usuario e recomendar
-//! TLS (VeNCrypt) ou tunel SSH (ver `docs/security.md`).
+//! Plain TCP has no encryption: the UI must warn the user and recommend
+//! TLS (VeNCrypt) or an SSH tunnel (see `docs/security.md`).
 
 pub mod quic;
 pub mod tls;
@@ -13,42 +13,42 @@ use openvnc_core::{Error, Result};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
-/// Qualquer stream bidirecional assincrono (TCP, TLS sobre TCP, ...).
+/// Any asynchronous bidirectional stream (TCP, TLS over TCP, ...).
 pub trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
 
-/// Stream com tipo apagado, para trocar TCP por TLS no meio da sessao
+/// Type-erased stream, for switching TCP to TLS in the middle of the session
 /// (VeNCrypt).
 pub type BoxStream = Box<dyn AsyncStream>;
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Porta VNC padrao (display :0).
+/// Default VNC port (display :0).
 pub const DEFAULT_PORT: u16 = 5900;
 
-/// Conecta via TCP com timeout; desativa Nagle (latencia de entrada).
+/// Connects over TCP with a timeout; disables Nagle (input latency).
 pub async fn connect_tcp(addr: &str, timeout: Duration) -> Result<TcpStream> {
     let s = tokio::time::timeout(timeout, TcpStream::connect(addr))
         .await
         .map_err(|_| {
             Error::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "timeout de conexao",
+                "connection timeout",
             ))
         })??;
     s.set_nodelay(true)?;
     Ok(s)
 }
 
-/// Normaliza `host`, `host:porta` ou `host::porta-display` (convencao VNC `host:1` = 5901).
+/// Normalizes `host`, `host:port` or `host::port-display` (VNC convention `host:1` = 5901).
 pub fn parse_address(input: &str) -> Result<String> {
     let input = input.trim();
     if input.is_empty() {
-        return Err(Error::Protocol("endereco vazio".into()));
+        return Err(Error::Protocol("empty address".into()));
     }
     if input.starts_with('[') {
-        // IPv6 literal: [::1]:5900 ou [::1]
+        // IPv6 literal: [::1]:5900 or [::1]
         return Ok(if input.ends_with(']') {
             format!("{input}:{DEFAULT_PORT}")
         } else {
@@ -56,21 +56,21 @@ pub fn parse_address(input: &str) -> Result<String> {
         });
     }
     if input.matches(':').count() > 2 || input.starts_with("::") {
-        // IPv6 literal sem colchetes: sem porta
+        // IPv6 literal without brackets: no port
         return Ok(format!("[{input}]:{DEFAULT_PORT}"));
     }
     if let Some((host, port)) = input.split_once("::") {
         let p: u16 = port
             .parse()
-            .map_err(|_| Error::Protocol("porta invalida".into()))?;
+            .map_err(|_| Error::Protocol("invalid port".into()))?;
         return Ok(format!("{host}:{p}"));
     }
     match input.rsplit_once(':') {
         Some((host, n)) if !host.contains(':') => {
             let v: u16 = n
                 .parse()
-                .map_err(|_| Error::Protocol("porta invalida".into()))?;
-            // numeros pequenos sao displays VNC
+                .map_err(|_| Error::Protocol("invalid port".into()))?;
+            // small numbers are VNC displays
             let port = if v < 100 { DEFAULT_PORT + v } else { v };
             Ok(format!("{host}:{port}"))
         }
@@ -79,7 +79,7 @@ pub fn parse_address(input: &str) -> Result<String> {
     }
 }
 
-/// Backoff exponencial com teto e limite de tentativas.
+/// Exponential backoff with a cap and an attempt limit.
 #[derive(Debug, Clone)]
 pub struct Backoff {
     base: Duration,
@@ -89,7 +89,7 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    /// Novo backoff.
+    /// New backoff.
     pub fn new(base: Duration, max: Duration, max_attempts: u32) -> Self {
         Backoff {
             base,
@@ -99,7 +99,7 @@ impl Backoff {
         }
     }
 
-    /// Proximo atraso, ou `None` se as tentativas acabaram.
+    /// Next delay, or `None` if the attempts ran out.
     pub fn next_delay(&mut self) -> Option<Duration> {
         if self.attempt >= self.max_attempts {
             return None;
@@ -112,7 +112,7 @@ impl Backoff {
         Some(d)
     }
 
-    /// Zera apos conexao bem-sucedida.
+    /// Resets after a successful connection.
     pub fn reset(&mut self) {
         self.attempt = 0;
     }

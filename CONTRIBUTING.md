@@ -1,43 +1,50 @@
-# Contribuindo
+# Contributing
 
-1. Abra/discuta uma issue antes de mudanças grandes.
-2. Faça fork e branch a partir de `main`.
-3. Rode localmente, em `core/`:
+1. Open/discuss an issue before large changes.
+2. Fork and branch from `main`.
+3. Run locally, in `core/`:
    ```sh
    cargo fmt --all
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ```
-4. Assine cada commit com o **DCO** (`git commit -s`), certificando o [Developer Certificate of Origin](https://developercertificate.org/).
-5. Abra o PR usando o template.
+4. Sign off every commit with the **DCO** (`git commit -s`), certifying the [Developer Certificate of Origin](https://developercertificate.org/).
+5. Open the PR using the template.
 
-## Regras de código
-- Parsers de rede: sem `unwrap`/`panic`, limites via `check_limit`, testes com entrada truncada e malformada.
-- Não anuncie encodings não implementados por completo.
-- Nada de criptografia própria.
-- Logs com `tracing`, sem dados sensíveis.
+## Language
 
-Siga o [Código de Conduta](CODE_OF_CONDUCT.md).
+Everything in this repository is written in American English (en-US): code comments,
+docs, examples, string literals (UI, logs, errors, CLI help), tests, commit messages,
+and PR titles and descriptions.
 
-## Mensagens de commit e versionamento
+## Code rules
+- Network parsers: no `unwrap`/`panic`, limits via `check_limit`, tests with truncated and malformed input.
+- Do not advertise encodings that are not fully implemented.
+- No homegrown cryptography.
+- Logs with `tracing`, no sensitive data.
 
-O projeto usa [Conventional Commits](https://www.conventionalcommits.org). A versao
-de cada release e calculada automaticamente a partir dos commits desde a ultima tag:
+Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-| Commit | Exemplo | Versao |
+## Commit messages and versioning
+
+The project uses [Conventional Commits](https://www.conventionalcommits.org), written in
+English. The version of each release is computed automatically from the commits since the
+last tag:
+
+| Commit | Example | Version |
 |---|---|---|
-| `fix`, `perf`, `refactor`, `docs`, `style`, `test`, `build`, `ci`, `chore`, `revert` | `fix(tls): rejeita pin invalido` | patch (0.8.1 para 0.8.2) |
-| `feat` | `feat(central): login por Kerberos` | minor (0.8.1 para 0.9.0) |
-| `!` apos o tipo, ou `BREAKING CHANGE:` no corpo | `feat(protocolo)!: novo handshake` | major (1.2.3 para 2.0.0; em 0.x sobe o minor) |
+| `fix`, `perf`, `refactor`, `docs`, `style`, `test`, `build`, `ci`, `chore`, `revert` | `fix(tls): reject invalid pin` | patch (0.8.1 to 0.8.2) |
+| `feat` | `feat(central): Kerberos login` | minor (0.8.1 to 0.9.0) |
+| `!` after the type, or `BREAKING CHANGE:` in the body | `feat(protocol)!: new handshake` | major (1.2.3 to 2.0.0; on 0.x the minor is bumped) |
 
-- Formato: `tipo(escopo opcional): descricao`.
-- Em PRs com squash merge, o **titulo do PR** vira o commit e precisa seguir o padrao.
-  O job `lint` do CI valida titulo e commits.
-- O CI **nao roda sozinho em PRs**. Depois de abrir o PR (e a cada novo push na branch),
-  dispare manualmente: Actions > CI > Run workflow > escolha a branch, ou
-  `gh workflow run CI --ref minha-branch`. O merge so e liberado com o CI verde e a
-  aprovacao do responsavel. PRs vindos de fork sao validados por um mantenedor.
-- Para validar localmente antes de commitar: `git config core.hooksPath .githooks`.
-- Para forcar uma versao especifica, altere o arquivo `VERSION` (vale se for maior que a calculada).
-- Ao chegar na `main` com o CI verde, o workflow `Release` gera os instaladores e publica a release.
-  Use `[skip release]` na mensagem para nao publicar.
+- Format: `type(optional scope): description`.
+- In PRs with squash merge, the **PR title** becomes the commit and must follow the pattern.
+  The CI `lint` job validates the title and commits.
+- CI **does not run on its own for PRs**. After opening the PR (and on every new push to the
+  branch), trigger it manually: Actions > CI > Run workflow > pick the branch, or
+  `gh workflow run CI --ref my-branch`. The merge is only allowed with a green CI and the
+  owner's approval. PRs from forks are validated by a maintainer.
+- To validate locally before committing: `git config core.hooksPath .githooks`.
+- To force a specific version, change the `VERSION` file (it applies if it is greater than the computed one).
+- When it reaches `main` with a green CI, the `Release` workflow builds the installers and publishes the release.
+  Use `[skip release]` in the message to skip publishing.

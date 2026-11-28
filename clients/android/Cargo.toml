@@ -1,7 +1,7 @@
 [package]
 name = "openvnc-android"
-description = "Cliente OpenVNC para Android (mesma GUI do desktop, com mouse virtual)."
-# versao do APK (o Cargo.toml da raiz ainda diz 0.0.1); acompanha VERSION
+description = "OpenVNC client for Android (same GUI as the desktop, with a virtual mouse)."
+# APK version (the root Cargo.toml still says 0.0.1); tracks VERSION
 version = "0.8.1"
 edition.workspace = true
 license.workspace = true
@@ -63,7 +63,7 @@ icon = "@mipmap/ic_launcher"
 allow_backup = false
 
 [package.metadata.android.application.activity]
-# girar nao recria a activity (a sessao fica aberta); segue o sensor como
-# o RDP, inclusive deitado para os dois lados
+# rotating does not recreate the activity (the session stays open); follows the sensor like
+# RDP does, including landscape in both directions
 config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
 orientation = "fullSensor"

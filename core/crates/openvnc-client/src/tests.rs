@@ -1,4 +1,4 @@
-//! Teste ponta a ponta contra um servidor RFB falso em TCP local.
+//! End-to-end test against a fake RFB server on local TCP.
 
 use super::*;
 use openvnc_core::PixelFormat;
@@ -33,11 +33,11 @@ async fn fake_server(listener: TcpListener, drop_after_first: bool) {
         upd.extend_from_slice(&0i32.to_be_bytes());
         upd.extend_from_slice(&[200, 100, 50, 0]);
         s.write_all(&upd).await.unwrap();
-        // pedido incremental apos o update
+        // incremental request after the update
         let mut r = [0u8; 10];
         s.read_exact(&mut r).await.unwrap();
         assert_eq!(&r[..2], &[3, 1]);
-        // tecla da UI
+        // key from the UI
         let mut k = [0u8; 8];
         s.read_exact(&mut k).await.unwrap();
         assert_eq!(k[0], 4);
@@ -55,7 +55,7 @@ fn wait_for(sess: &Session, pred: impl Fn(&SessionEvent) -> bool) -> SessionEven
     loop {
         let e = sess
             .wait_event(Duration::from_secs(10))
-            .expect("timeout esperando evento");
+            .expect("timeout waiting for event");
         if pred(&e) {
             return e;
         }

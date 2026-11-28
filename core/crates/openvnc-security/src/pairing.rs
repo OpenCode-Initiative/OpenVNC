@@ -1,13 +1,13 @@
-//! Pareamento de dispositivos.
+//! Device pairing.
 //!
-//! Cada dispositivo recebe um id e um token aleatorio de 256 bits, mostrado
-//! **uma unica vez** no pareamento. O servidor guarda so o SHA-256 do token.
-//! O cliente autentica via VeNCrypt X509Plain (usuario = id, senha = token),
-//! portanto sempre dentro de TLS. Revogar marca o dispositivo; ele nunca
-//! mais autentica, e o id nao e reaproveitado.
+//! Each device gets an id and a random 256-bit token, shown
+//! **only once** at pairing time. The server stores only the token's SHA-256.
+//! The client authenticates via VeNCrypt X509Plain (user = id, password = token),
+//! so always inside TLS. Revoking marks the device; it never
+//! authenticates again, and the id is not reused.
 //!
-//! Formato do arquivo (uma linha por dispositivo, campos separados por TAB):
-//! `id  sha256-hex  criado-unix  active|revoked  nome`.
+//! File format (one line per device, TAB-separated fields):
+//! `id  sha256-hex  created-unix  active|revoked  name`.
 
 use std::fs;
 use std::io::Write;
@@ -19,21 +19,21 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// Um dispositivo pareado.
+/// A paired device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    /// Identificador (usuario no X509Plain).
+    /// Identifier (user in X509Plain).
     pub id: String,
-    /// Nome livre.
+    /// Free-form name.
     pub name: String,
-    /// Segundos desde a epoca UNIX.
+    /// Seconds since the UNIX epoch.
     pub created: u64,
-    /// Revogado?
+    /// Revoked?
     pub revoked: bool,
     hash: String,
 }
 
-/// Armazenamento de dispositivos em arquivo texto.
+/// Device storage in a text file.
 #[derive(Debug, Clone)]
 pub struct DeviceStore {
     path: PathBuf,
@@ -59,17 +59,17 @@ fn valid_name(s: &str) -> bool {
 }
 
 impl DeviceStore {
-    /// Usa (ou criara) o arquivo `path`.
+    /// Uses (or will create) the file `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         DeviceStore { path: path.into() }
     }
 
-    /// Caminho do arquivo.
+    /// File path.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Lista todos os dispositivos (inclusive revogados).
+    /// Lists all devices (including revoked ones).
     pub fn list(&self) -> Result<Vec<Device>> {
         let text = match fs::read_to_string(&self.path) {
             Ok(t) => t,
@@ -83,7 +83,7 @@ impl DeviceStore {
             }
             let f: Vec<&str> = line.splitn(5, '\t').collect();
             let bad =
-                || Error::Protocol(format!("{}:{}: linha invalida", self.path.display(), n + 1));
+                || Error::Protocol(format!("{}:{}: invalid line", self.path.display(), n + 1));
             if f.len() != 5 || f[1].len() != 64 {
                 return Err(bad());
             }
@@ -108,7 +108,7 @@ impl DeviceStore {
                 fs::create_dir_all(dir)?;
             }
         }
-        let mut s = String::from("# dispositivos pareados do OpenVNC (nao editar a mao)\n");
+        let mut s = String::from("# OpenVNC paired devices (do not edit by hand)\n");
         for d in devs {
             s.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\n",
@@ -119,7 +119,7 @@ impl DeviceStore {
                 d.name
             ));
         }
-        // grava em arquivo temporario e renomeia (atomico)
+        // writes to a temporary file and renames it (atomic)
         let tmp = self.path.with_extension("tmp");
         {
             let mut o = fs::OpenOptions::new();
@@ -137,11 +137,11 @@ impl DeviceStore {
         Ok(())
     }
 
-    /// Pareia um novo dispositivo. Retorna o dispositivo e o token (que nao
-    /// fica guardado em lugar nenhum: entregue-o ao cliente agora).
+    /// Pairs a new device. Returns the device and the token (which is not
+    /// stored anywhere: hand it to the client now).
     pub fn pair(&self, name: &str) -> Result<(Device, Zeroizing<String>)> {
         if !valid_name(name) {
-            return Err(Error::Protocol("nome com caractere de controle".into()));
+            return Err(Error::Protocol("name contains a control character".into()));
         }
         let mut devs = self.list()?;
         let mut rng = rand::rngs::OsRng;
@@ -168,19 +168,19 @@ impl DeviceStore {
         Ok((d, token))
     }
 
-    /// Revoga `id`. Erro se nao existir; revogar de novo nao e erro.
+    /// Revokes `id`. Error if it does not exist; revoking again is not an error.
     pub fn revoke(&self, id: &str) -> Result<()> {
         let mut devs = self.list()?;
         let d = devs
             .iter_mut()
             .find(|d| d.id == id)
-            .ok_or_else(|| Error::Protocol(format!("dispositivo {id} nao existe")))?;
+            .ok_or_else(|| Error::Protocol(format!("device {id} does not exist")))?;
         d.revoked = true;
         self.save(&devs)
     }
 
-    /// Confere credenciais. Le o arquivo a cada chamada, entao uma
-    /// revogacao vale para a proxima conexao sem reiniciar o servidor.
+    /// Checks credentials. Reads the file on every call, so a
+    /// revocation applies to the next connection without restarting the server.
     pub fn verify(&self, id: &str, token: &[u8]) -> Verdict {
         let devs = match self.list() {
             Ok(d) => d,
@@ -205,23 +205,23 @@ impl DeviceStore {
     }
 }
 
-/// Resultado de [`DeviceStore::verify`].
+/// Result of [`DeviceStore::verify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Aceito.
+    /// Accepted.
     Ok,
-    /// Id desconhecido.
+    /// Unknown id.
     Unknown,
-    /// Token errado.
+    /// Wrong token.
     BadToken,
-    /// Dispositivo revogado.
+    /// Device revoked.
     Revoked,
-    /// Arquivo ilegivel (falha fechada).
+    /// Unreadable file (fails closed).
     StoreError,
 }
 
 impl Verdict {
-    /// Texto curto para o log de auditoria.
+    /// Short text for the audit log.
     pub fn as_str(self) -> &'static str {
         match self {
             Verdict::Ok => "ok",
@@ -243,19 +243,19 @@ mod tests {
         let st = DeviceStore::new(dir.path().join("sub/devices"));
         assert!(st.list().unwrap().is_empty());
         let (d, tok) = st.pair("notebook").unwrap();
-        let (d2, tok2) = st.pair("celular").unwrap();
+        let (d2, tok2) = st.pair("phone").unwrap();
         assert_ne!(d.id, d2.id);
         assert_eq!(tok.len(), 64);
         assert_eq!(st.verify(&d.id, tok.as_bytes()), Verdict::Ok);
         assert_eq!(st.verify(&d.id, tok2.as_bytes()), Verdict::BadToken);
         assert_eq!(st.verify("dev-x", tok.as_bytes()), Verdict::Unknown);
-        // o token nao esta no arquivo
+        // the token is not in the file
         let raw = fs::read_to_string(st.path()).unwrap();
         assert!(!raw.contains(tok.as_str()));
         st.revoke(&d.id).unwrap();
         assert_eq!(st.verify(&d.id, tok.as_bytes()), Verdict::Revoked);
         assert_eq!(st.verify(&d2.id, tok2.as_bytes()), Verdict::Ok);
-        assert!(st.revoke("dev-nao").is_err());
+        assert!(st.revoke("dev-none").is_err());
         assert!(st.pair("a\tb").is_err());
         let l = st.list().unwrap();
         assert_eq!(l.len(), 2);
@@ -266,9 +266,9 @@ mod tests {
     fn corrupt_store_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("d");
-        fs::write(&p, "lixo\n").unwrap();
+        fs::write(&p, "garbage\n").unwrap();
         let st = DeviceStore::new(&p);
         assert!(st.list().is_err());
-        assert_eq!(st.verify("lixo", b""), Verdict::StoreError);
+        assert_eq!(st.verify("garbage", b""), Verdict::StoreError);
     }
 }

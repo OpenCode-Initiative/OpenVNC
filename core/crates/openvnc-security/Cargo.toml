@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-security"
-description = "Autenticacao e validacao de certificados."
+description = "Authentication and certificate validation."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,7 +22,7 @@ base64 = "0.22"
 serde_json = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 
-# login Kerberos com a conta da sessao (modulo negotiate)
+# Kerberos login with the session account (negotiate module)
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

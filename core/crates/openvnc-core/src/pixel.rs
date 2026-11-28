@@ -1,38 +1,38 @@
-//! Formato de pixel RFB (RFC 6143, secao 7.4).
+//! RFB pixel format (RFC 6143, section 7.4).
 
 use crate::{Error, Result};
 
-/// Formato de pixel RFB (`PIXEL_FORMAT`, 16 bytes na rede).
+/// RFB pixel format (`PIXEL_FORMAT`, 16 bytes on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelFormat {
-    /// Bits por pixel: 8, 16 ou 32.
+    /// Bits per pixel: 8, 16 or 32.
     pub bits_per_pixel: u8,
-    /// Bits uteis de cor.
+    /// Useful color bits.
     pub depth: u8,
-    /// Pixels multi-byte em big-endian.
+    /// Multi-byte pixels in big-endian.
     pub big_endian: bool,
-    /// True colour (caso contrario, mapa de cores).
+    /// True colour (otherwise, color map).
     pub true_colour: bool,
-    /// Valor maximo do vermelho.
+    /// Maximum red value.
     pub red_max: u16,
-    /// Valor maximo do verde.
+    /// Maximum green value.
     pub green_max: u16,
-    /// Valor maximo do azul.
+    /// Maximum blue value.
     pub blue_max: u16,
-    /// Deslocamento do vermelho.
+    /// Red shift.
     pub red_shift: u8,
-    /// Deslocamento do verde.
+    /// Green shift.
     pub green_shift: u8,
-    /// Deslocamento do azul.
+    /// Blue shift.
     pub blue_shift: u8,
 }
 
 impl PixelFormat {
-    /// Tamanho na rede.
+    /// Size on the wire.
     pub const WIRE_LEN: usize = 16;
 
-    /// 32 bpp, little-endian, bytes em memoria R, G, B, X.
-    /// E o formato que o cliente OpenVNC solicita por padrao.
+    /// 32 bpp, little-endian, bytes in memory R, G, B, X.
+    /// This is the format the OpenVNC client requests by default.
     pub const RGBX8888: PixelFormat = PixelFormat {
         bits_per_pixel: 32,
         depth: 24,
@@ -46,8 +46,8 @@ impl PixelFormat {
         blue_shift: 16,
     };
 
-    /// 8 bpp, 256 cores (3 bits de vermelho e verde, 2 de azul). Usado no
-    /// modo ultra rapido: imagem mais feia, um terco dos dados do RGBX8888.
+    /// 8 bpp, 256 colors (3 bits of red and green, 2 of blue). Used in
+    /// ultra fast mode: uglier image, a third of the data of RGBX8888.
     pub const BGR233: PixelFormat = PixelFormat {
         bits_per_pixel: 8,
         depth: 8,
@@ -61,12 +61,12 @@ impl PixelFormat {
         blue_shift: 6,
     };
 
-    /// Bytes por pixel.
+    /// Bytes per pixel.
     pub fn bytes_per_pixel(&self) -> usize {
         usize::from(self.bits_per_pixel / 8)
     }
 
-    /// Decodifica 16 bytes e valida.
+    /// Decodes 16 bytes and validates.
     pub fn parse(b: &[u8; 16]) -> Result<Self> {
         let pf = PixelFormat {
             bits_per_pixel: b[0],
@@ -84,7 +84,7 @@ impl PixelFormat {
         Ok(pf)
     }
 
-    /// Codifica em 16 bytes (3 de padding).
+    /// Encodes into 16 bytes (3 of padding).
     pub fn to_bytes(&self) -> [u8; 16] {
         let mut b = [0u8; 16];
         b[0] = self.bits_per_pixel;
@@ -100,7 +100,7 @@ impl PixelFormat {
         b
     }
 
-    /// Valida bpp e shifts.
+    /// Validates bpp and shifts.
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.bits_per_pixel, 8 | 16 | 32) {
             return Err(Error::Protocol(format!(
@@ -118,8 +118,8 @@ impl PixelFormat {
         Ok(())
     }
 
-    /// Le um pixel (`bytes_per_pixel` bytes) como inteiro.
-    /// `b` deve ter pelo menos `bytes_per_pixel` bytes.
+    /// Reads a pixel (`bytes_per_pixel` bytes) as an integer.
+    /// `b` must have at least `bytes_per_pixel` bytes.
     #[inline]
     pub fn read_pixel(&self, b: &[u8]) -> u32 {
         match (self.bits_per_pixel, self.big_endian) {
@@ -131,7 +131,7 @@ impl PixelFormat {
         }
     }
 
-    /// Converte um pixel true-colour em RGBA8 (alfa 255).
+    /// Converts a true-colour pixel to RGBA8 (alpha 255).
     #[inline]
     pub fn to_rgba(&self, p: u32) -> [u8; 4] {
         #[inline]
@@ -154,8 +154,8 @@ impl PixelFormat {
         ]
     }
 
-    /// Tamanho do CPIXEL do ZRLE/Tight (RFC 6143, 7.7.6): 3 bytes quando
-    /// 32 bpp, true colour, depth <= 24 e as cores cabem em 3 bytes.
+    /// ZRLE/Tight CPIXEL size (RFC 6143, 7.7.6): 3 bytes when
+    /// 32 bpp, true colour, depth <= 24 and the colors fit in 3 bytes.
     pub fn cpixel_len(&self) -> usize {
         if self.bits_per_pixel == 32 && self.true_colour && self.depth <= 24 {
             let mask = (u32::from(self.red_max) << self.red_shift)
@@ -168,7 +168,7 @@ impl PixelFormat {
         self.bytes_per_pixel()
     }
 
-    /// Le um CPIXEL e retorna o pixel inteiro.
+    /// Reads a CPIXEL and returns the integer pixel.
     #[inline]
     pub fn read_cpixel(&self, b: &[u8]) -> u32 {
         if self.cpixel_len() != 3 {
@@ -190,8 +190,8 @@ impl PixelFormat {
         }
     }
 
-    /// Converte RGBA8 em um pixel inteiro neste formato (inverso de
-    /// [`PixelFormat::to_rgba`]; o alfa e ignorado).
+    /// Converts RGBA8 to an integer pixel in this format (inverse of
+    /// [`PixelFormat::to_rgba`]; alpha is ignored).
     #[inline]
     pub fn from_rgba(&self, c: [u8; 4]) -> u32 {
         #[inline]
@@ -209,7 +209,7 @@ impl PixelFormat {
             | comp(c[2], self.blue_shift, self.blue_max)
     }
 
-    /// Escreve um pixel (`bytes_per_pixel` bytes) em `out`.
+    /// Writes a pixel (`bytes_per_pixel` bytes) into `out`.
     #[inline]
     pub fn write_pixel(&self, p: u32, out: &mut Vec<u8>) {
         match (self.bits_per_pixel, self.big_endian) {
@@ -221,7 +221,7 @@ impl PixelFormat {
         }
     }
 
-    /// Escreve um CPIXEL (ZRLE/Tight) em `out`.
+    /// Writes a CPIXEL (ZRLE/Tight) into `out`.
     #[inline]
     pub fn write_cpixel(&self, p: u32, out: &mut Vec<u8>) {
         if self.cpixel_len() != 3 {

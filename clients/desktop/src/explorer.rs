@@ -1,11 +1,10 @@
-//! Explorador de arquivos em dois paineis (local a esquerda, remoto a
-//! direita), no estilo do WinSCP.
+//! Two-pane file explorer (local on the left, remote on the right),
+//! WinSCP style.
 //!
-//! O painel remoto conversa com o servidor por [`transfer::FsClient`] (a
-//! mesma conexao nativa "so arquivos"). As transferencias recursivas rodam
-//! numa fila em segundo plano, uma de cada vez, com progresso e
-//! cancelamento. No celular aparece um painel so, com seletor
-//! local/remoto.
+//! The remote pane talks to the server through [`transfer::FsClient`] (the
+//! same "files only" native connection). Recursive transfers run in a
+//! background queue, one at a time, with progress and cancellation. On
+//! mobile a single pane is shown, with a local/remote selector.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::transfer::{self, FsClient};
 
-/// Tamanho de cada bloco transferido.
+/// Size of each transferred chunk.
 const CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,27 +56,27 @@ struct Pane {
     loading: bool,
 }
 
-/// Item arrastado entre paineis.
+/// Item dragged between panes.
 #[derive(Clone)]
 struct Drag {
     remote: bool,
     name: String,
 }
 
-/// Uma transferencia pedida (arquivo ou pasta).
+/// A requested transfer (file or folder).
 #[derive(Clone)]
 struct Spec {
     up: bool,
-    /// Caminho completo da origem.
+    /// Full source path.
     src: String,
-    /// Pasta de destino.
+    /// Destination folder.
     dst_dir: String,
     name: String,
     is_dir: bool,
     overwrite: bool,
 }
 
-/// Linha da fila.
+/// Queue row.
 pub struct Job {
     id: u32,
     up: bool,
@@ -89,10 +88,10 @@ pub struct Job {
     cancel: Arc<AtomicBool>,
 }
 
-/// Estado alterado pelas tarefas em segundo plano.
-/// Resultado de uma listagem remota: (caminho, entradas) ou erro.
+/// State changed by the background tasks.
+/// Result of a remote listing: (path, entries) or error.
 type Listing = Result<(String, Vec<Entry>), String>;
-/// Acao adiada de um dialogo.
+/// Deferred action from a dialog.
 type Deferred = Box<dyn FnOnce(&mut Explorer)>;
 
 #[derive(Default)]
@@ -135,7 +134,7 @@ enum Act {
     Dropped(Drag),
 }
 
-/// Explorador de uma aba.
+/// Explorer for one tab.
 pub struct Explorer {
     fs: FsClient,
     rt: tokio::runtime::Handle,
@@ -151,12 +150,12 @@ pub struct Explorer {
     next_job: u32,
     list_seq: u64,
     dialog: Option<Dialog>,
-    /// Celular: qual painel aparece.
+    /// Mobile: which pane is shown.
     show_remote: bool,
 }
 
 impl Explorer {
-    /// Cria o explorador e a fila de transferencias.
+    /// Creates the explorer and the transfer queue.
     pub fn new(
         link: &transfer::FileLink,
         rt: &tokio::runtime::Handle,
@@ -189,7 +188,7 @@ impl Explorer {
         x
     }
 
-    // ------------------------------------------------------------ painel local
+    // ------------------------------------------------------------- local pane
 
     fn local_go(&mut self, path: String) {
         let p = PathBuf::from(&path);
@@ -236,7 +235,7 @@ impl Explorer {
         Path::new(&self.local.path).join(name)
     }
 
-    // ----------------------------------------------------------- painel remoto
+    // ------------------------------------------------------------ remote pane
 
     fn remote_roots_load(&mut self) {
         let fs = self.fs.clone();
@@ -272,7 +271,7 @@ impl Explorer {
                     Ok((path, entries.into_iter().map(Entry::from).collect()))
                 }
                 FsReply::Error { message } => Err(message),
-                _ => Err("resposta inesperada".into()),
+                _ => Err("unexpected reply".into()),
             };
             if let Ok(mut s) = st.lock() {
                 s.remote_list = Some((seq, r));
@@ -350,9 +349,9 @@ impl Explorer {
         }
     }
 
-    // ------------------------------------------------------------ transferencia
+    // --------------------------------------------------------------- transfer
 
-    /// Prepara a copia de `name` do painel `from_remote` para o outro lado.
+    /// Prepares copying `name` from the `from_remote` pane to the other side.
     fn transfer(&mut self, from_remote: bool, name: &str) {
         let (src_pane, dst_pane) = if from_remote {
             (&self.remote, &self.local)
@@ -399,7 +398,7 @@ impl Explorer {
                 name: spec.name.clone(),
                 total: 0,
                 done: 0,
-                state: "na fila".into(),
+                state: "queued".into(),
                 finished: false,
                 cancel: cancel.clone(),
             });
@@ -409,14 +408,14 @@ impl Explorer {
 
     // -------------------------------------------------------------------- UI
 
-    /// Desenha o explorador. `mobile`: um painel por vez.
+    /// Draws the explorer. `mobile`: one pane at a time.
     pub fn ui(&mut self, ui: &mut egui::Ui, mobile: bool) {
         self.poll();
         let mut acts: Vec<(bool, Act)> = Vec::new();
         if mobile {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.show_remote, false, "Este aparelho");
-                ui.selectable_value(&mut self.show_remote, true, "Remoto");
+                ui.selectable_value(&mut self.show_remote, false, "This device");
+                ui.selectable_value(&mut self.show_remote, true, "Remote");
             });
             let remote = self.show_remote;
             let h = (ui.available_height() - 150.0).max(160.0);
@@ -424,9 +423,9 @@ impl Explorer {
         } else {
             let h = (ui.available_height() - 150.0).max(200.0);
             ui.columns(2, |cols| {
-                cols[0].strong("Este computador");
+                cols[0].strong("This computer");
                 self.pane_ui(&mut cols[0], false, h, false, &mut acts);
-                cols[1].strong("Computador remoto");
+                cols[1].strong("Remote computer");
                 self.pane_ui(&mut cols[1], true, h, false, &mut acts);
             });
         }
@@ -481,7 +480,7 @@ impl Explorer {
             }
             Act::Transfer(name) => self.transfer(remote, &name),
             Act::Dropped(d) => {
-                // soltou no painel oposto ao de origem
+                // dropped on the pane opposite the source
                 if d.remote != remote {
                     self.transfer(d.remote, &d.name);
                 }
@@ -532,15 +531,15 @@ impl Explorer {
             &mut self.local
         };
         ui.horizontal(|ui| {
-            if ui.button("^").on_hover_text("Subir um nivel").clicked() {
+            if ui.button("^").on_hover_text("Up one level").clicked() {
                 acts.push((remote, Act::Up));
             }
-            if ui.button("Atualizar").clicked() {
+            if ui.button("Refresh").clicked() {
                 acts.push((remote, Act::Refresh));
             }
             if !roots.is_empty() {
                 egui::ComboBox::from_id_salt(("roots", remote))
-                    .selected_text("Unidades")
+                    .selected_text("Drives")
                     .show_ui(ui, |ui| {
                         for r in &roots {
                             if ui.selectable_label(false, r).clicked() {
@@ -555,17 +554,17 @@ impl Explorer {
             acts.push((remote, Act::Go(p.edit.trim().to_string())));
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Nova pasta").clicked() {
+            if ui.button("New folder").clicked() {
                 acts.push((remote, Act::Mkdir));
             }
             let sel = p.selected.clone();
             ui.add_enabled_ui(sel.is_some(), |ui| {
-                let label = if remote { "Baixar" } else { "Enviar" };
+                let label = if remote { "Download" } else { "Upload" };
                 let label = if mobile {
                     if remote {
-                        "Baixar para o aparelho"
+                        "Download to device"
                     } else {
-                        "Enviar para o remoto"
+                        "Upload to remote"
                     }
                 } else {
                     label
@@ -575,12 +574,12 @@ impl Explorer {
                         acts.push((remote, Act::Transfer(s.clone())));
                     }
                 }
-                if ui.button("Renomear").clicked() {
+                if ui.button("Rename").clicked() {
                     if let Some(s) = &sel {
                         acts.push((remote, Act::Rename(s.clone())));
                     }
                 }
-                if ui.button("Apagar").clicked() {
+                if ui.button("Delete").clicked() {
                     if let Some(s) = &sel {
                         acts.push((remote, Act::Delete(s.clone())));
                     }
@@ -598,14 +597,14 @@ impl Explorer {
         let frame = egui::Frame::group(ui.style());
         let w = ui.available_width();
         let inner = frame.show(ui, |ui| {
-            // painel nunca passa da coluna (senao invade o painel vizinho)
+            // the pane never exceeds its column (otherwise it spills into the next pane)
             ui.set_max_width(w - 8.0);
             ui.set_min_height(height);
             ui.horizontal(|ui| {
                 for (s, t) in [
-                    (Sort::Name, "Nome"),
-                    (Sort::Size, "Tamanho"),
-                    (Sort::Date, "Modificado"),
+                    (Sort::Name, "Name"),
+                    (Sort::Size, "Size"),
+                    (Sort::Date, "Modified"),
                 ] {
                     let mark = if sort == s {
                         if asc {
@@ -636,9 +635,9 @@ impl Explorer {
                             for e in &entries {
                                 let icon = if e.is_dir { "[D] " } else { "" };
                                 let sel = p.selected.as_deref() == Some(e.name.as_str());
-                                // clique seleciona, duplo clique abre/transfere e
-                                // arrastar leva o item ao outro painel (dnd_drag_source
-                                // engolia o clique e impedia a selecao)
+                                // click selects, double click opens/transfers and
+                                // dragging moves the item to the other pane (dnd_drag_source
+                                // swallowed the click and prevented selection)
                                 let r = ui
                                     .selectable_label(sel, format!("{icon}{}", e.name))
                                     .interact(egui::Sense::click_and_drag());
@@ -690,8 +689,8 @@ impl Explorer {
     fn queue_ui(&mut self, ui: &mut egui::Ui) {
         let Ok(mut s) = self.st.lock() else { return };
         ui.horizontal(|ui| {
-            ui.strong("Fila de transferencias");
-            if s.jobs.iter().any(|j| j.finished) && ui.small_button("Limpar concluidas").clicked() {
+            ui.strong("Transfer queue");
+            if s.jobs.iter().any(|j| j.finished) && ui.small_button("Clear finished").clicked() {
                 s.jobs.retain(|j| !j.finished);
             }
         });
@@ -700,11 +699,11 @@ impl Explorer {
             .max_height(110.0)
             .show(ui, |ui| {
                 if s.jobs.is_empty() {
-                    ui.weak("Arraste itens de um painel para o outro, ou use Enviar e Baixar.");
+                    ui.weak("Drag items from one pane to the other, or use Upload and Download.");
                 }
                 for j in s.jobs.iter().rev() {
                     ui.horizontal(|ui| {
-                        ui.label(if j.up { "Enviar" } else { "Baixar" });
+                        ui.label(if j.up { "Upload" } else { "Download" });
                         ui.label(&j.name);
                         let f = if j.total > 0 {
                             (j.done as f32 / j.total as f32).clamp(0.0, 1.0)
@@ -719,7 +718,7 @@ impl Explorer {
                             transfer::human(j.total)
                         )));
                         ui.label(&j.state);
-                        if !j.finished && ui.small_button("Cancelar").clicked() {
+                        if !j.finished && ui.small_button("Cancel").clicked() {
                             j.cancel.store(true, Ordering::SeqCst);
                         }
                     });
@@ -733,16 +732,16 @@ impl Explorer {
         };
         let mut close = false;
         let mut run: Option<Deferred> = None;
-        egui::Window::new("Confirmar")
+        egui::Window::new("Confirm")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| match d {
                 Dialog::Mkdir { remote, name } => {
-                    ui.label("Nome da nova pasta:");
+                    ui.label("New folder name:");
                     ui.text_edit_singleline(name);
                     ui.horizontal(|ui| {
-                        if ui.button("Criar").clicked() && valid_name(name) {
+                        if ui.button("Create").clicked() && valid_name(name) {
                             let (remote, name) = (*remote, name.clone());
                             run = Some(Box::new(move |x: &mut Explorer| {
                                 if remote {
@@ -757,16 +756,16 @@ impl Explorer {
                                 }
                             }));
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
                 }
                 Dialog::Rename { remote, old, name } => {
-                    ui.label(format!("Novo nome para {old}:"));
+                    ui.label(format!("New name for {old}:"));
                     ui.text_edit_singleline(name);
                     ui.horizontal(|ui| {
-                        if ui.button("Renomear").clicked() && valid_name(name) && name != old {
+                        if ui.button("Rename").clicked() && valid_name(name) && name != old {
                             let (remote, old, name) = (*remote, old.clone(), name.clone());
                             run = Some(Box::new(move |x: &mut Explorer| {
                                 if remote {
@@ -776,7 +775,7 @@ impl Explorer {
                                 } else {
                                     let to = x.local_full(&name);
                                     if to.exists() {
-                                        x.local.error = format!("{name}: ja existe");
+                                        x.local.error = format!("{name}: already exists");
                                     } else if let Err(e) = std::fs::rename(x.local_full(&old), to) {
                                         x.local.error = e.to_string();
                                     }
@@ -785,7 +784,7 @@ impl Explorer {
                                 }
                             }));
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
@@ -795,20 +794,20 @@ impl Explorer {
                     name,
                     is_dir,
                 } => {
-                    let lado = if *remote {
-                        "no computador remoto"
+                    let side = if *remote {
+                        "on the remote computer"
                     } else {
-                        "neste computador"
+                        "on this computer"
                     };
                     if *is_dir {
                         ui.label(format!(
-                            "Apagar a pasta {name} e todo o seu conteudo {lado}?"
+                            "Delete the folder {name} and all of its contents {side}?"
                         ));
                     } else {
-                        ui.label(format!("Apagar {name} {lado}?"));
+                        ui.label(format!("Delete {name} {side}?"));
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Apagar").clicked() {
+                        if ui.button("Delete").clicked() {
                             let (remote, name, is_dir) = (*remote, name.clone(), *is_dir);
                             run = Some(Box::new(move |x: &mut Explorer| {
                                 if remote {
@@ -816,7 +815,7 @@ impl Explorer {
                                     x.remote_op(FsOp::Delete { path: p });
                                 } else {
                                     let p = x.local_full(&name);
-                                    // symlink_metadata: apaga o link, nunca o alvo
+                                    // symlink_metadata: deletes the link, never the target
                                     let link = std::fs::symlink_metadata(&p)
                                         .map(|m| m.file_type().is_symlink())
                                         .unwrap_or(false);
@@ -834,7 +833,7 @@ impl Explorer {
                                 }
                             }));
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
@@ -842,11 +841,11 @@ impl Explorer {
                 Dialog::Overwrite(specs) => {
                     let names: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
                     ui.label(format!(
-                        "{} ja existe no destino. Substituir?",
+                        "{} already exists at the destination. Replace?",
                         names.join(", ")
                     ));
                     ui.horizontal(|ui| {
-                        if ui.button("Substituir").clicked() {
+                        if ui.button("Replace").clicked() {
                             let specs = specs.clone();
                             run = Some(Box::new(move |x: &mut Explorer| {
                                 for mut s in specs {
@@ -855,7 +854,7 @@ impl Explorer {
                                 }
                             }));
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
@@ -870,22 +869,22 @@ impl Explorer {
     }
 }
 
-/// Botao "Bloquear mouse e teclado do computador remoto" (precisa da
-/// conexao de arquivos e da permissao de controle no servidor).
+/// "Lock the remote computer's mouse and keyboard" button (needs the
+/// file connection and the control permission on the server).
 pub fn lock_toggle(ui: &mut egui::Ui, link: &transfer::FileLink, short: bool) {
     let (connected, on, msg) = match link.shared.lock() {
         Ok(s) => (s.connected, s.lock_on, s.lock_msg.clone()),
         Err(_) => return,
     };
     let text = if short {
-        "Bloquear remoto"
+        "Lock remote"
     } else {
-        "Bloquear mouse e teclado do computador remoto"
+        "Lock the remote computer's mouse and keyboard"
     };
     let mut want = on;
     let r = ui.add_enabled(connected, egui::Checkbox::new(&mut want, text));
     let tip = if msg.is_empty() {
-        "Impede o uso local do mouse e do teclado enquanto voce controla. Ctrl+Alt+Del sempre funciona na maquina remota.".to_string()
+        "Prevents local use of the mouse and keyboard while you are in control. Ctrl+Alt+Del always works on the remote machine.".to_string()
     } else {
         msg
     };
@@ -895,7 +894,7 @@ pub fn lock_toggle(ui: &mut egui::Ui, link: &transfer::FileLink, short: bool) {
     }
 }
 
-/// Mostra o explorador (janela no desktop, tela inteira no celular).
+/// Shows the explorer (a window on desktop, full screen on mobile).
 pub fn show(
     ctx: &egui::Context,
     rt: &tokio::runtime::Handle,
@@ -909,8 +908,8 @@ pub fn show(
     }
     let x = slot.get_or_insert_with(|| Explorer::new(link, rt, ctx));
     if mobile {
-        // cobre a imagem remota inteira (sem disputar o painel central)
-        egui::Window::new("Arquivos")
+        // covers the whole remote image (without competing with the central panel)
+        egui::Window::new("Files")
             .id(egui::Id::new("explorador_movel"))
             .title_bar(false)
             .collapsible(false)
@@ -918,15 +917,15 @@ pub fn show(
             .fixed_rect(ctx.available_rect())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Arquivos");
-                    if ui.button("Fechar").clicked() {
+                    ui.heading("Files");
+                    if ui.button("Close").clicked() {
                         *open = false;
                     }
                 });
                 x.ui(ui, true);
             });
     } else {
-        egui::Window::new("Explorador de arquivos")
+        egui::Window::new("File explorer")
             .open(open)
             .default_size([900.0, 560.0])
             .resizable(true)
@@ -940,7 +939,7 @@ fn valid_name(n: &str) -> bool {
 
 fn sort_entries(v: &mut [Entry], sort: Sort, asc: bool) {
     v.sort_by(|a, b| {
-        // pastas sempre primeiro
+        // folders always first
         let o = b.is_dir.cmp(&a.is_dir).then_with(|| {
             let k = match sort {
                 Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
@@ -957,7 +956,7 @@ fn sort_entries(v: &mut [Entry], sort: Sort, asc: bool) {
     });
 }
 
-/// Unidades locais (Windows) ou `/`, mais a pasta do usuario.
+/// Local drives (Windows) or `/`, plus the user's home folder.
 fn local_roots() -> Vec<String> {
     let mut v = Vec::new();
     if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
@@ -976,7 +975,7 @@ fn local_roots() -> Vec<String> {
     v
 }
 
-/// Separador usado pelo servidor (deduzido do caminho).
+/// Separator used by the server (inferred from the path).
 fn rsep(p: &str) -> char {
     if p.contains('\\') || p.as_bytes().get(1) == Some(&b':') {
         '\\'
@@ -985,7 +984,7 @@ fn rsep(p: &str) -> char {
     }
 }
 
-/// Junta pasta remota e nome.
+/// Joins a remote folder and a name.
 fn rjoin(dir: &str, name: &str) -> String {
     let s = rsep(dir);
     if dir.ends_with(s) {
@@ -995,7 +994,7 @@ fn rjoin(dir: &str, name: &str) -> String {
     }
 }
 
-/// Pasta pai remota (None na raiz).
+/// Remote parent folder (None at the root).
 fn rparent(p: &str) -> Option<String> {
     let s = rsep(p);
     let t = p.trim_end_matches(s);
@@ -1011,14 +1010,14 @@ fn rparent(p: &str) -> Option<String> {
     Some(head.to_string())
 }
 
-/// Data em UTC, `aaaa-mm-dd hh:mm`.
+/// Date in UTC, `yyyy-mm-dd hh:mm`.
 fn fmt_time(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    // algoritmo civil_from_days (Howard Hinnant)
+    // civil_from_days algorithm (Howard Hinnant)
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -1036,7 +1035,7 @@ fn fmt_time(secs: u64) -> String {
     )
 }
 
-// ------------------------------------------------------------------ fila
+// ----------------------------------------------------------------- queue
 
 fn update(st: &Mutex<Async>, ctx: &egui::Context, id: u32, f: impl FnOnce(&mut Job)) {
     if let Ok(mut s) = st.lock() {
@@ -1057,11 +1056,11 @@ async fn worker(
         if cancel.load(Ordering::SeqCst) {
             update(&st, &ctx, id, |j| {
                 j.finished = true;
-                j.state = "cancelado".into();
+                j.state = "canceled".into();
             });
             continue;
         }
-        update(&st, &ctx, id, |j| j.state = "transferindo".into());
+        update(&st, &ctx, id, |j| j.state = "transferring".into());
         let prog = |add_total: u64, add_done: u64| {
             update(&st, &ctx, id, |j| {
                 j.total += add_total;
@@ -1076,10 +1075,10 @@ async fn worker(
         update(&st, &ctx, id, |j| {
             j.finished = true;
             j.state = match r {
-                _ if cancel.load(Ordering::SeqCst) => "cancelado".into(),
-                Ok(0) => "concluido".into(),
-                Ok(n) => format!("concluido com {n} falha(s)"),
-                Err(e) => format!("falhou: {e}"),
+                _ if cancel.load(Ordering::SeqCst) => "canceled".into(),
+                Ok(0) => "done".into(),
+                Ok(n) => format!("done with {n} failure(s)"),
+                Err(e) => format!("failed: {e}"),
             };
         });
         if let Ok(mut s) = st.lock() {
@@ -1111,7 +1110,7 @@ fn walk_size(p: &Path) -> u64 {
     total
 }
 
-/// Envia arquivo ou pasta. Devolve quantos itens falharam (pastas).
+/// Uploads a file or folder. Returns how many items failed (folders).
 async fn upload(
     fs: &FsClient,
     spec: &Spec,
@@ -1125,9 +1124,9 @@ async fn upload(
     let mut stack = vec![(src, rjoin(&spec.dst_dir, &spec.name))];
     while let Some((local, remote)) = stack.pop() {
         if cancel.load(Ordering::SeqCst) {
-            return Err("cancelado".into());
+            return Err("canceled".into());
         }
-        // links locais nao sao seguidos (evita lacos e vazamentos)
+        // local links are not followed (avoids loops and leaks)
         let md = std::fs::symlink_metadata(&local).map_err(|e| e.to_string())?;
         if md.file_type().is_symlink() {
             continue;
@@ -1171,7 +1170,7 @@ async fn upload(
             if !spec.is_dir {
                 return Err(e);
             }
-            if e == "cancelado" {
+            if e == "canceled" {
                 return Err(e);
             }
             failed += 1;
@@ -1203,7 +1202,7 @@ async fn upload_file(
                     })
                     .await;
             }
-            return Err("cancelado".into());
+            return Err("canceled".into());
         }
         let n = f.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 && offset > 0 {
@@ -1235,14 +1234,14 @@ async fn upload_file(
     }
 }
 
-/// Limites do download recursivo de pastas (protege contra servidor malicioso).
+/// Limits for recursive folder downloads (protects against a malicious server).
 const MAX_DEPTH: usize = 64;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-/// Prefixo dos erros que abortam o download inteiro.
-const ABORT: &str = "abortado: ";
+/// Prefix of errors that abort the whole download.
+const ABORT: &str = "aborted: ";
 
-/// Baixa arquivo ou pasta. Devolve quantos itens falharam (pastas).
+/// Downloads a file or folder. Returns how many items failed (folders).
 async fn download(
     fs: &FsClient,
     spec: &Spec,
@@ -1262,11 +1261,11 @@ async fn download(
     let mut total_bytes = 0u64;
     while let Some((remote, local, is_dir, size, depth)) = stack.pop() {
         if cancel.load(Ordering::SeqCst) {
-            return Err("cancelado".into());
+            return Err("canceled".into());
         }
         if is_dir {
             if depth >= MAX_DEPTH {
-                return Err(format!("{ABORT}pasta com mais de {MAX_DEPTH} niveis"));
+                return Err(format!("{ABORT}folder with more than {MAX_DEPTH} levels"));
             }
             if let Err(e) = std::fs::create_dir_all(&local) {
                 if top {
@@ -1284,20 +1283,22 @@ async fn download(
                 FsReply::Entries { entries, .. } => {
                     entries_seen += entries.len();
                     if entries_seen > MAX_ENTRIES {
-                        return Err(format!("{ABORT}mais de {MAX_ENTRIES} itens na pasta"));
+                        return Err(format!(
+                            "{ABORT}more than {MAX_ENTRIES} items in the folder"
+                        ));
                     }
                     for e in entries {
                         if !e.is_dir {
                             total_bytes = total_bytes.saturating_add(e.size);
                             if total_bytes > MAX_TOTAL_BYTES {
                                 return Err(format!(
-                                    "{ABORT}pasta maior que {} GB",
+                                    "{ABORT}folder larger than {} GB",
                                     MAX_TOTAL_BYTES / (1024 * 1024 * 1024)
                                 ));
                             }
                             prog(e.size, 0);
                         }
-                        // nomes ja validados pelo protocolo (sem separador nem ..)
+                        // names already validated by the protocol (no separator or ..)
                         stack.push((
                             rjoin(&remote, &e.name),
                             local.join(&e.name),
@@ -1318,7 +1319,7 @@ async fn download(
             top = false;
             continue;
         }
-        // arquivo dentro de pasta: nao aceita mais bytes que o tamanho anunciado
+        // file inside a folder: accepts no more bytes than the announced size
         let limit = if top { None } else { Some(size) };
         let r = download_file(
             fs,
@@ -1332,7 +1333,7 @@ async fn download(
         )
         .await;
         if let Err(e) = r {
-            if top || e == "cancelado" || e.starts_with(ABORT) {
+            if top || e == "canceled" || e.starts_with(ABORT) {
                 return Err(e);
             }
             failed += 1;
@@ -1354,10 +1355,13 @@ async fn download_file(
     max_size: Option<u64>,
 ) -> Result<(), String> {
     if local.exists() && !overwrite {
-        return Err(format!("{}: ja existe", local.display()));
+        return Err(format!("{}: already exists", local.display()));
     }
     if std::fs::symlink_metadata(local).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!("{}: e um link; nao sera seguido", local.display()));
+        return Err(format!(
+            "{}: is a link; it will not be followed",
+            local.display()
+        ));
     }
     let mut f = std::fs::File::create(local).map_err(|e| format!("{}: {e}", local.display()))?;
     let mut offset = 0u64;
@@ -1368,7 +1372,7 @@ async fn download_file(
     loop {
         if cancel.load(Ordering::SeqCst) {
             drop(f);
-            return fail(local, "cancelado".into());
+            return fail(local, "canceled".into());
         }
         match fs
             .call(FsOp::Read {
@@ -1384,7 +1388,7 @@ async fn download_file(
                         drop(f);
                         return fail(
                             local,
-                            format!("{ABORT}{remote}: servidor enviou mais bytes que o anunciado"),
+                            format!("{ABORT}{remote}: server sent more bytes than announced"),
                         );
                     }
                 }
@@ -1408,7 +1412,7 @@ async fn download_file(
             }
             _ => {
                 drop(f);
-                return fail(local, "resposta inesperada".into());
+                return fail(local, "unexpected reply".into());
             }
         }
     }
@@ -1419,7 +1423,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caminhos_remotos() {
+    fn remote_paths() {
         assert_eq!(rjoin(r"C:\", "a"), r"C:\a");
         assert_eq!(rjoin(r"C:\x", "a"), r"C:\x\a");
         assert_eq!(rjoin("/", "a"), "/a");
@@ -1433,7 +1437,7 @@ mod tests {
     }
 
     #[test]
-    fn datas_e_ordem() {
+    fn dates_and_order() {
         assert_eq!(fmt_time(0), "");
         assert_eq!(fmt_time(1_700_000_000), "2023-11-14 22:13");
         let mut v = vec![

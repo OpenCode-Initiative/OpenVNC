@@ -14,7 +14,7 @@ openvnc-codecs = { path = "../core/crates/openvnc-codecs" }
 openvnc-framebuffer = { path = "../core/crates/openvnc-framebuffer" }
 openvnc-core = { path = "../core/crates/openvnc-core" }
 
-# fora do workspace principal (requer nightly)
+# outside the main workspace (requires nightly)
 [workspace]
 
 [[bin]]

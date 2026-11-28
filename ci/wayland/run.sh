@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Captura Wayland de ponta a ponta: sway headless -> xdg-desktop-portal-wlr
-# -> PipeWire -> openvnc-server -> vncviewer (Xvfb). portal-wlr nao tem
-# RemoteDesktop, entao so a captura e testada aqui.
+# End-to-end Wayland capture: headless sway -> xdg-desktop-portal-wlr
+# -> PipeWire -> openvnc-server -> vncviewer (Xvfb). portal-wlr has no
+# RemoteDesktop, so only capture is tested here.
 set -uo pipefail
 BIN=${BIN:-target/release/openvnc-server}
 export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 "$XDG_RUNTIME_DIR"
@@ -33,22 +33,22 @@ DISPLAY=:1 vncviewer -PasswordFile "$LOG/passwd" -Log '*:stderr:100' 127.0.0.1::
 sleep 6
 DISPLAY=:1 import -window root "$LOG/shot.png"
 kill $SRV 2>/dev/null || true
-grep -E "stream PipeWire|captura|WARN|ERROR" "$LOG/srv.log" | head -10
-grep -qiE "Using pixel format|connected to host" "$LOG/viewer.log" || { echo "PORTAL: sem captura"; grep -h "valid format" "$LOG/xdpw.log"; }
-# fundo do sway (#336699) chegou ao viewer
+grep -E "stream PipeWire|capture|WARN|ERROR" "$LOG/srv.log" | head -10
+grep -qiE "Using pixel format|connected to host" "$LOG/viewer.log" || { echo "PORTAL: no capture"; grep -h "valid format" "$LOG/xdpw.log"; }
+# sway background (#336699) reached the viewer
 convert "$LOG/shot.png" -format '%c' histogram:info:- | sort -rn | head -3
 convert "$LOG/shot.png" -format "%c" histogram:info:- > "$LOG/h1.txt"; grep -qi "336699" "$LOG/h1.txt" && echo "PORTAL OK"
 
-# Fase 2: caminho PipeWire de ponta a ponta sem portal (videotestsrc ->
-# pipewiresink -> openvnc-server -> vncviewer). Necessario porque o
-# xdg-desktop-portal-wlr 0.7 exige GPU (/dev/dri + gbm) para o screencopy.
+# Phase 2: end-to-end PipeWire path without the portal (videotestsrc ->
+# pipewiresink -> openvnc-server -> vncviewer). Needed because
+# xdg-desktop-portal-wlr 0.7 requires a GPU (/dev/dri + gbm) for screencopy.
 gst-launch-1.0 -q videotestsrc pattern=solid-color foreground-color=0xff336699 \
   ! video/x-raw,format=BGRx,width=320,height=240,framerate=15/1 \
   ! pipewiresink stream-properties="props,media.class=Video/Source,node.name=openvnc-test" \
   >"$LOG/gst.log" 2>&1 &
 sleep 2
 NODE=$(pw-cli ls Node | awk '/^\tid /{id=$2} /node.name = "openvnc-test"/{print id+0; exit}')
-echo "no de teste: $NODE"
+echo "test node: $NODE"
 OPENVNC_PIPEWIRE_NODE=$NODE RUST_LOG=info "$BIN" --listen 127.0.0.1:5905 --capture native --max-fps 15 >"$LOG/srv2.log" 2>&1 &
 SRV=$!
 sleep 3
@@ -59,5 +59,5 @@ kill $SRV 2>/dev/null
 grep -E "stream PipeWire|ERROR" "$LOG/srv2.log" | sed "s/\x1b\[[0-9;]*m//g"
 grep -E "Using pixel format|Desktop size" "$LOG/viewer2.log" | head -2
 convert "$LOG/shot2.png" -format '%c' histogram:info:- | sort -rn | head -2
-convert "$LOG/shot2.png" -format "%c" histogram:info:- > "$LOG/h2.txt"; grep -qi "336699" "$LOG/h2.txt" || { echo "PIPEWIRE FALHOU"; cat "$LOG/srv2.log" "$LOG/gst.log" | tail -n 20; exit 1; }
+convert "$LOG/shot2.png" -format "%c" histogram:info:- > "$LOG/h2.txt"; grep -qi "336699" "$LOG/h2.txt" || { echo "PIPEWIRE FAILED"; cat "$LOG/srv2.log" "$LOG/gst.log" | tail -n 20; exit 1; }
 echo PIPEWIRE OK

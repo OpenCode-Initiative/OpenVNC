@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Notas da release agrupadas por tipo de commit. Uso: notes.sh VERSAO [REV]
+# Release notes grouped by commit type. Usage: notes.sh VERSION [REV]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source ci/release/conventional.sh
@@ -20,9 +20,9 @@ while IFS=$'\x1f' read -r -d $'\x1e' SHA H B; do
 done < <(git log --no-merges --format='%H%x1f%s%x1f%b%x1e' "$RANGE")
 out() { [ -n "${SEC[$1]}" ] && printf '### %s\n\n%s\n' "$2" "${SEC[$1]}"; return 0; }
 echo "## OpenVNC $VER"; echo
-out break "Mudancas incompativeis"
-out feat "Novidades"
-out fix "Correcoes"
-out perf "Desempenho"
-out other "Outras mudancas"
-[ -n "$LAST" ] && echo "Comparacao: https://github.com/${GITHUB_REPOSITORY:-OpenCode-Initiative/OpenVNC}/compare/v$LAST...v$VER"
+out break "Breaking changes"
+out feat "Features"
+out fix "Bug fixes"
+out perf "Performance"
+out other "Other changes"
+[ -n "$LAST" ] && echo "Full diff: https://github.com/${GITHUB_REPOSITORY:-OpenCode-Initiative/OpenVNC}/compare/v$LAST...v$VER"

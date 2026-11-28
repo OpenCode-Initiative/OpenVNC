@@ -1,17 +1,17 @@
-# Política de segurança
+# Security policy
 
-## Reportando vulnerabilidades
-Não abra issue pública. Use **GitHub → Security → Report a vulnerability** (private advisory) neste repositório. Resposta inicial em até 7 dias; divulgação coordenada após correção.
+## Reporting vulnerabilities
+Do not open a public issue. Use **GitHub → Security → Report a vulnerability** (private advisory) in this repository. Initial response within 7 days; coordinated disclosure after the fix.
 
-## Modelo de ameaça (resumo)
-- Todo dado vindo do par remoto é hostil: parsers com limites, aritmética checada, proteção contra bombas de descompressão, fuzzing contínuo.
-- RFB sem TLS **não é seguro** (VNC Auth/DES é fraco, tráfego em claro). O cliente sempre avisa; recomenda-se SSH, VPN ou TLS.
-- Certificados inválidos nunca são aceitos silenciosamente; sem downgrade de conexão moderna para insegura.
-- Senhas, chaves e conteúdo de tela nunca vão para logs.
-- Dependências verificadas por `cargo audit` e `cargo deny` no CI.
-- Nenhum serviço externo: o servidor não abre conexões de saída, não tem telemetria nem conta online.
-- Força bruta limitada por IP (bloqueio exponencial de 30 s a 15 min).
-- Acesso restringível por rede (`allowed_networks`, `lan_only`) e autenticação delegável ao diretório da empresa (`auth_command`).
-- Toda conexão, autenticação, recusa, bloqueio e transferência de arquivo vai para o log de auditoria (JSON lines).
+## Threat model (summary)
+- All data coming from the remote peer is hostile: parsers with limits, checked arithmetic, protection against decompression bombs, continuous fuzzing.
+- RFB without TLS **is not secure** (VNC Auth/DES is weak, traffic in the clear). The client always warns; SSH, VPN or TLS is recommended.
+- Invalid certificates are never accepted silently; no downgrade from a modern connection to an insecure one.
+- Passwords, keys and screen content never go to logs.
+- Dependencies checked by `cargo audit` and `cargo deny` in CI.
+- No external service: the server opens no outbound connections and has no telemetry or online account.
+- Brute force limited per IP (exponential lockout from 30 s to 15 min).
+- Access can be restricted by network (`allowed_networks`, `lan_only`) and authentication can be delegated to the company directory (`auth_command`).
+- Every connection, authentication, rejection, lockout and file transfer goes to the audit log (JSON lines).
 
-Detalhes: [docs/security.md](docs/security.md). Uso corporativo (rede local, LDAP/AD, RADIUS, SSO, auditoria): [docs/enterprise.md](docs/enterprise.md).
+Details: [docs/security.md](docs/security.md). Corporate use (local network, LDAP/AD, RADIUS, SSO, auditing): [docs/enterprise.md](docs/enterprise.md).

@@ -1,3 +1,3 @@
-# Protocolo nativo — rascunho 0.1
+# Native protocol, draft 0.1
 
-Ver resumo em [PROTOCOL.md](../PROTOCOL.md). Streams QUIC planejados: controle, entrada, gráficos, metadados. Especificação normativa será publicada como RFC em `docs/RFC/` na Fase 4.
+See the summary in [PROTOCOL.md](../PROTOCOL.md). Planned QUIC streams: control, input, graphics, metadata. The normative specification will be published as an RFC in `docs/RFC/` in Phase 4.

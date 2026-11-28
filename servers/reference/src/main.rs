@@ -1,9 +1,9 @@
-//! Servidor RFB 3.8 de referencia do OpenVNC.
+//! OpenVNC reference RFB 3.8 server.
 //!
-//! Uma thread captura quadros (FPS adaptativo: desacelera com a tela
-//! parada) e publica num `watch`; cada cliente compara o quadro novo com o
-//! ultimo que enviou, em tiles de 64x64, e responde aos pedidos de
-//! atualizacao com CopyRect (rolagem vertical) + o encoding preferido.
+//! One thread captures frames (adaptive FPS: slows down when the screen is
+//! idle) and publishes them on a `watch`; each client compares the new frame
+//! with the last one it sent, in 64x64 tiles, and answers update requests
+//! with CopyRect (vertical scrolling) + the preferred encoding.
 
 mod config;
 mod diff;
@@ -42,46 +42,46 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Servidor RFB 3.8 de referencia do OpenVNC")]
+#[command(version, about = "OpenVNC reference RFB 3.8 server")]
 struct Cli {
-    /// Arquivo TOML de configuracao.
+    /// TOML configuration file.
     #[arg(long, short)]
     config: Option<std::path::PathBuf>,
-    /// Endereco de escuta (sobrepoe o arquivo).
+    /// Listen address (overrides the file).
     #[arg(long)]
     listen: Option<std::net::SocketAddr>,
-    /// Fonte de quadros (sobrepoe o arquivo).
+    /// Frame source (overrides the file).
     #[arg(long, value_enum)]
     capture: Option<CaptureKind>,
-    /// Limite de FPS (sobrepoe o arquivo).
+    /// FPS limit (overrides the file).
     #[arg(long)]
     max_fps: Option<u32>,
-    /// Aceitar clientes sem senha (so em loopback).
+    /// Accept clients without a password (loopback only).
     #[arg(long)]
     allow_no_auth: bool,
-    /// Oferecer VeNCrypt (TLS 1.3).
+    /// Offer VeNCrypt (TLS 1.3).
     #[arg(long)]
     tls: bool,
-    /// Oferecer somente VeNCrypt (implica --tls).
+    /// Offer only VeNCrypt (implies --tls).
     #[arg(long)]
     require_tls: bool,
-    /// Autenticar dispositivos pareados (exige TLS).
+    /// Authenticate paired devices (requires TLS).
     #[arg(long)]
     pairing: bool,
-    /// Escuta o protocolo nativo (QUIC, com fallback TCP+TLS na mesma
-    /// porta) neste endereco.
+    /// Listens for the native protocol (QUIC, with TCP+TLS fallback on the
+    /// same port) on this address.
     #[arg(long)]
     native: Option<std::net::SocketAddr>,
-    /// Diretorio de estado (certificado, dispositivos, auditoria).
+    /// State directory (certificate, devices, audit).
     #[arg(long)]
     state_dir: Option<std::path::PathBuf>,
-    /// Mostra um icone na bandeja do sistema (Windows).
+    /// Shows an icon in the system tray (Windows).
     #[arg(long)]
     tray: bool,
-    /// Uso interno: auxiliar lancado pelo servico na sessao do console.
+    /// Internal use: helper launched by the service in the console session.
     #[arg(long, hide = true)]
     session_helper: bool,
-    /// Uso interno: bandeja do modo servico, com o token do usuario.
+    /// Internal use: service mode tray, with the user's token.
     #[arg(long, hide = true)]
     tray_agent: bool,
     #[command(subcommand)]
@@ -90,40 +90,40 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Gerencia dispositivos pareados.
+    /// Manages paired devices.
     Pair {
         #[command(subcommand)]
         op: PairOp,
     },
-    /// Mostra (gerando se preciso) a impressao digital SHA-256 do
-    /// certificado TLS, para conferir/fixar no cliente.
+    /// Shows (generating it if needed) the SHA-256 fingerprint of the TLS
+    /// certificate, to check/pin on the client.
     Fingerprint,
-    /// Le uma senha da entrada padrao e imprime o hash Argon2id.
+    /// Reads a password from standard input and prints its Argon2id hash.
     HashPassword,
-    /// Le uma senha da entrada padrao e imprime cifrada com DPAPI da
-    /// maquina (para `password_protected`).
+    /// Reads a password from standard input and prints it encrypted with
+    /// machine DPAPI (for `password_protected`).
     ProtectPassword,
-    /// Roda como servico do Windows (so pelo Gerenciador de Servicos).
+    /// Runs as a Windows service (only through the Service Control Manager).
     Service,
 }
 
 #[derive(Subcommand, Debug)]
 enum PairOp {
-    /// Pareia um novo dispositivo e mostra o token (uma unica vez).
+    /// Pairs a new device and shows the token (only once).
     Add {
-        /// Nome do dispositivo.
+        /// Device name.
         name: String,
     },
-    /// Lista os dispositivos.
+    /// Lists the devices.
     List,
-    /// Revoga um dispositivo.
+    /// Revokes a device.
     Revoke {
         /// Id (`dev-...`).
         id: String,
     },
 }
 
-/// Quadro publicado pela thread de captura.
+/// Frame published by the capture thread.
 #[derive(Clone)]
 pub struct Frame {
     gen: u64,
@@ -135,19 +135,19 @@ enum Input {
     Pointer(PointerEvent),
 }
 
-/// Escolha do monitor capturado: pedido dos clientes e estado atual.
+/// Choice of the captured monitor: client requests and current state.
 #[derive(Clone)]
 pub(crate) struct Screens {
-    /// Monitor pedido; `NO_REQUEST` = nada pendente.
+    /// Requested monitor; `NO_REQUEST` = nothing pending.
     req: Arc<AtomicU8>,
-    /// (monitor atual, total).
+    /// (current monitor, total).
     pub(crate) info: watch::Receiver<(u8, u8)>,
 }
 
 const NO_REQUEST: u8 = u8::MAX;
 
 impl Screens {
-    /// Pede um monitor; 255 = o proximo.
+    /// Requests a monitor; 255 = the next one.
     pub(crate) fn select(&self, index: u8) {
         let (cur, n) = *self.info.borrow();
         let i = if index == u8::MAX {
@@ -159,26 +159,26 @@ impl Screens {
     }
 }
 
-/// Contexto compartilhado entre conexoes.
-/// Prazo para concluir conexao + TLS + autenticacao; depois disso o
-/// cliente e derrubado (evita segurar vagas sem autenticar).
+/// Context shared between connections.
+/// Deadline to complete connection + TLS + authentication; after that the
+/// client is dropped (avoids holding slots without authenticating).
 pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Conexoes simultaneas (pendentes ou ativas) por IP, somando RFB e nativo.
+/// Simultaneous connections (pending or active) per IP, counting RFB and native.
 pub(crate) const MAX_PER_IP: usize = 4;
 
-/// Contador de conexoes por IP.
+/// Connection counter per IP.
 #[derive(Default)]
 pub(crate) struct PerIp(std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>);
 
-/// Vaga reservada para um IP; libera no drop.
+/// Slot reserved for an IP; released on drop.
 pub(crate) struct IpSlot {
     owner: Arc<PerIp>,
     ip: std::net::IpAddr,
 }
 
 impl PerIp {
-    /// Reserva uma vaga para `ip`; None se o IP ja atingiu `MAX_PER_IP`.
+    /// Reserves a slot for `ip`; None if the IP already reached `MAX_PER_IP`.
     pub(crate) fn take(self: &Arc<Self>, ip: std::net::IpAddr) -> Option<IpSlot> {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let n = m.entry(ip).or_insert(0);
@@ -223,21 +223,21 @@ struct Shared {
 fn main() {
     let cli = Cli::parse();
     if cli.tray_agent {
-        // bandeja do usuario no modo servico: nao le a configuracao nem
-        // escuta nada; so fala com o auxiliar pelo pipe
+        // user tray in service mode: does not read the configuration or
+        // listen on anything; only talks to the helper over the pipe
         init_tracing(true, None);
         #[cfg(windows)]
         let r = trayipc::run_agent();
         #[cfg(not(windows))]
-        let r: anyhow::Result<()> = Err(anyhow::anyhow!("--tray-agent so existe no Windows"));
+        let r: anyhow::Result<()> = Err(anyhow::anyhow!("--tray-agent only exists on Windows"));
         if let Err(e) = r {
-            tracing::error!("bandeja do servico: {e:#}");
+            tracing::error!("service tray: {e:#}");
             std::process::exit(1);
         }
         return;
     }
-    // servico e auxiliar nao tem console nem usuario olhando: log em arquivo
-    // e nunca caixa de mensagem
+    // service and helper have no console and no user watching: log to a file
+    // and never show a message box
     let quiet = matches!(cli.cmd, Some(Cmd::Service)) || cli.session_helper;
     let path = config::resolve_config_path(
         cli.config.clone(),
@@ -247,7 +247,7 @@ fn main() {
     );
     init_tracing(quiet, path.as_deref());
     if let Err(e) = real_main(cli, path) {
-        let msg = format!("OpenVNC Server nao iniciou: {e:#}");
+        let msg = format!("OpenVNC Server failed to start: {e:#}");
         tracing::error!("{msg}");
         eprintln!("{msg}");
         #[cfg(windows)]
@@ -258,8 +258,8 @@ fn main() {
     }
 }
 
-/// Liga o log: console normalmente; em servico/auxiliar no Windows, em
-/// `logs\service.log` (ou `helper.log`) ao lado da configuracao.
+/// Turns on logging: console normally; as a service/helper on Windows, to
+/// `logs\service.log` (or `helper.log`) next to the configuration.
 fn init_tracing(quiet: bool, config: Option<&std::path::Path>) {
     let filter =
         || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -273,14 +273,14 @@ fn init_tracing(quiet: bool, config: Option<&std::path::Path>) {
             return;
         }
     }
-    // stderr: o stdout fica so para a saida dos subcomandos (ex.: `fingerprint`)
+    // stderr: stdout is reserved for subcommand output (e.g. `fingerprint`)
     tracing_subscriber::fmt()
         .with_env_filter(filter())
         .with_writer(std::io::stderr)
         .init();
 }
 
-/// Arquivo de log do servico/auxiliar; recomeca acima de 5 MB.
+/// Service/helper log file; starts over above 5 MB.
 fn quiet_log_file(config: Option<&std::path::Path>) -> Option<std::fs::File> {
     let dir = config
         .and_then(|c| c.parent())
@@ -312,18 +312,18 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         #[cfg(windows)]
         return winsvc::run_service(path);
         #[cfg(not(windows))]
-        anyhow::bail!("o subcomando `service` so existe no Windows (use systemd/launchd)");
+        anyhow::bail!("the `service` subcommand only exists on Windows (use systemd/launchd)");
     }
     let mut cfg = match &path {
         Some(p) => {
-            tracing::info!(config = %p.display(), "usando configuracao");
+            tracing::info!(config = %p.display(), "using configuration");
             Config::from_toml(
-                &std::fs::read_to_string(p).with_context(|| format!("lendo {}", p.display()))?,
+                &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
             )
-            .with_context(|| format!("configuracao {}", p.display()))?
+            .with_context(|| format!("configuration {}", p.display()))?
         }
         None => {
-            tracing::info!("nenhum arquivo de configuracao encontrado; usando padroes");
+            tracing::info!("no configuration file found; using defaults");
             Config::default()
         }
     };
@@ -368,41 +368,41 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let mut password = cfg.resolve_password();
     if password.is_none() {
         if let Some(p) = &cfg.password_protected {
-            password = Some(dpapi::unprotect(p).context("decifrando password_protected")?);
+            password = Some(dpapi::unprotect(p).context("decrypting password_protected")?);
         }
     }
     cfg.validate(&password)?;
     if cfg.require_central {
-        // so ticket do central: a senha configurada nunca e oferecida
+        // central ticket only: the configured password is never offered
         password = None;
     }
 
     #[cfg(windows)]
     if cli.session_helper {
-        // auxiliar do servico: segue a area de trabalho de entrada (login,
-        // UAC) e nao disputa o mutex da bandeja com instancias do usuario
+        // service helper: follows the input desktop (logon, UAC) and does
+        // not compete for the tray mutex with user instances
         openvnc_platform::windesk::set_follow_input_desktop(true);
     }
     if cli.tray && !cli.session_helper && !single_instance() {
-        tracing::warn!("ja existe um OpenVNC Server com bandeja rodando; saindo");
+        tracing::warn!("an OpenVNC Server with a tray is already running; exiting");
         return Ok(());
     }
     let rt = tokio::runtime::Runtime::new()?;
-    // o auxiliar SYSTEM nunca mostra interface, mesmo com --tray
+    // the SYSTEM helper never shows UI, even with --tray
     let tray = cli.tray && !cli.session_helper;
     let helper = cli.session_helper;
     let admin = cfg.admin_password_hash.is_some();
     let outbox = cfg.state_dir().join("outbox");
     rt.block_on(async move {
         let listener = TcpListener::bind(cfg.listen).await?;
-        tracing::info!(addr = %listener.local_addr()?, capture = ?cfg.capture, "escutando");
+        tracing::info!(addr = %listener.local_addr()?, capture = ?cfg.capture, "listening");
         files::set_sending(cfg.files_send);
         if tray {
             tray::spawn(listener.local_addr()?.port(), cfg.name.clone(), admin);
         }
         if helper {
             tray::set_helper_mode();
-            // arquivos sempre como o usuario logado, nunca como SYSTEM
+            // files always as the logged-on user, never as SYSTEM
             userctx::set_session_helper();
             #[cfg(windows)]
             trayipc::serve_helper(trayipc::HelperInfo {
@@ -418,8 +418,8 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     })
 }
 
-/// Garante uma so instancia com bandeja por sessao (mutex nomeado). O
-/// handle fica aberto ate o processo sair.
+/// Ensures a single tray instance per session (named mutex). The handle
+/// stays open until the process exits.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn single_instance() -> bool {
@@ -440,7 +440,7 @@ fn read_stdin_secret() -> anyhow::Result<String> {
     std::io::stdin().read_line(&mut s)?;
     let s = s.trim_end_matches(['\r', '\n']).to_string();
     if s.is_empty() {
-        anyhow::bail!("senha vazia");
+        anyhow::bail!("empty password");
     }
     Ok(s)
 }
@@ -460,15 +460,12 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
         PairOp::Add { name } => {
             let (d, tok) = st.pair(name)?;
             audit.record("device_paired", &[("device", &d.id), ("name", &d.name)]);
-            println!("dispositivo: {}", d.id);
+            println!("device: {}", d.id);
             println!("token:       {}", tok.as_str());
+            println!("server fingerprint: {}", identity(cfg)?.fingerprint());
+            println!("\nThe token is not stored on the server; give it to the device now.");
             println!(
-                "impressao digital do servidor: {}",
-                identity(cfg)?.fingerprint()
-            );
-            println!("\nO token nao fica guardado no servidor; entregue-o ao dispositivo agora.");
-            println!(
-                "Cliente: openvnc info <host> ... --tls --pin <impressao> --user {} \
+                "Client: openvnc info <host> ... --tls --pin <fingerprint> --user {} \
                  --password-stdin",
                 d.id
             );
@@ -478,7 +475,7 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
                 println!(
                     "{}\t{}\t{}\t{}",
                     d.id,
-                    if d.revoked { "revogado" } else { "ativo" },
+                    if d.revoked { "revoked" } else { "active" },
                     d.created,
                     d.name
                 );
@@ -487,13 +484,13 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
         PairOp::Revoke { id } => {
             st.revoke(id)?;
             audit.record("device_revoked", &[("device", id)]);
-            println!("{id} revogado");
+            println!("{id} revoked");
         }
     }
     Ok(())
 }
 
-/// Sobe captura, entrada e aceita conexoes para sempre.
+/// Starts capture and input, and accepts connections forever.
 async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> anyhow::Result<()> {
     let password = password.filter(|_| !cfg.require_central);
     let capture: Box<dyn ScreenCapture> = match cfg.capture {
@@ -503,7 +500,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         }
         CaptureKind::Native => openvnc_platform::native_capture()?,
     };
-    tracing::info!(backend = capture.name(), size = ?capture.size(), "captura");
+    tracing::info!(backend = capture.name(), size = ?capture.size(), "capture");
     let (frames, screens) = spawn_capture(capture, cfg.max_fps)?;
     let input = if cfg.view_only {
         None
@@ -516,7 +513,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     };
     let tls = if cfg.tls {
         let id = identity(&cfg)?;
-        tracing::info!(fingerprint = %id.fingerprint(), require = cfg.require_tls, "TLS ativo");
+        tracing::info!(fingerprint = %id.fingerprint(), require = cfg.require_tls, "TLS active");
         Some(id.acceptor()?)
     } else {
         None
@@ -528,7 +525,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         None => AuditLog::disabled(),
     });
     if let Err(e) = start_audit_forward(&cfg, &audit) {
-        tracing::warn!("encaminhamento da auditoria ao central desligado: {e}");
+        tracing::warn!("audit forwarding to the central server disabled: {e}");
     }
     audit.record(
         "server_start",
@@ -549,7 +546,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     let native = match cfg.native_listen {
         Some(a) => {
             let l = native::bind(a, &cfg).await?;
-            tracing::info!(addr = %l.local_addr()?, "protocolo nativo (QUIC + TCP/TLS)");
+            tracing::info!(addr = %l.local_addr()?, "native protocol (QUIC + TCP/TLS)");
             Some(l)
         }
         None => None,
@@ -558,7 +555,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         (Some(issuer), Some(aud)) => {
             let ca = match &cfg.oidc_ca {
                 Some(p) => {
-                    Some(std::fs::read(p).with_context(|| format!("lendo {}", p.display()))?)
+                    Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?)
                 }
                 None => None,
             };
@@ -574,10 +571,10 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
                 ca.as_deref(),
             )
             .map_err(|e| anyhow::anyhow!("oidc: {e}"))?
-            // reuso de ticket/ID token recusado tambem depois de reiniciar
+            // ticket/ID token reuse is refused even after a restart
             .with_replay_store(cfg.state_dir().join("oidc-replay"))
             .map_err(|e| anyhow::anyhow!("oidc: {e}"))?;
-            tracing::info!(%issuer, "SSO OIDC ligado");
+            tracing::info!(%issuer, "OIDC SSO enabled");
             Some(v)
         }
         _ => None,
@@ -602,7 +599,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     loop {
         let (sock, peer) = listener.accept().await?;
         if !shared.cfg.peer_allowed(peer.ip()) {
-            tracing::warn!(%peer, "fora da rede local; recusado");
+            tracing::warn!(%peer, "outside the local network; refused");
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "lan_only")],
@@ -610,8 +607,8 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             continue;
         }
         if shared.cfg.require_central {
-            // RFB nao transporta ticket do central: so o protocolo nativo
-            tracing::warn!(%peer, "require_central: RFB recusado");
+            // RFB does not carry the central ticket: native protocol only
+            tracing::warn!(%peer, "require_central: RFB refused");
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "require_central")],
@@ -619,7 +616,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             continue;
         }
         if let Some(left) = shared.lockout.blocked(peer.ip(), Instant::now()) {
-            tracing::warn!(%peer, secs = left.as_secs(), "bloqueado por falhas de autenticacao");
+            tracing::warn!(%peer, secs = left.as_secs(), "blocked due to authentication failures");
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "lockout")],
@@ -628,7 +625,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         }
         let n = shared.clients.load(Ordering::SeqCst);
         if n >= shared.cfg.max_clients {
-            tracing::warn!(%peer, "limite de clientes; recusado");
+            tracing::warn!(%peer, "client limit reached; refused");
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "max_clients")],
@@ -636,7 +633,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             continue;
         }
         let Some(ip_slot) = shared.per_ip.take(peer.ip()) else {
-            tracing::warn!(%peer, "limite de conexoes por IP; recusado");
+            tracing::warn!(%peer, "per-IP connection limit reached; refused");
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "max_per_ip")],
@@ -648,15 +645,15 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         let sh = shared.clone();
         tokio::spawn(async move {
             let _ip_slot = ip_slot;
-            tracing::info!(%peer, "conectado");
+            tracing::info!(%peer, "connected");
             let p = peer.to_string();
             sh.audit.record("connect", &[("peer", &p)]);
             if let Err(e) = serve(sock, &sh, &p).await {
-                tracing::info!(%peer, "desconectado: {e:#}");
+                tracing::info!(%peer, "disconnected: {e:#}");
                 sh.audit
                     .record("disconnect", &[("peer", &p), ("error", &format!("{e:#}"))]);
             } else {
-                tracing::info!(%peer, "desconectado");
+                tracing::info!(%peer, "disconnected");
                 sh.audit.record("disconnect", &[("peer", &p)]);
             }
             sh.clients.fetch_sub(1, Ordering::SeqCst);
@@ -665,9 +662,9 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     }
 }
 
-/// Thread de captura com FPS adaptativo: no maximo `max_fps`; a cada
-/// quadro identico ao anterior o intervalo dobra (ate 250 ms), e volta ao
-/// minimo na primeira mudanca.
+/// Capture thread with adaptive FPS: at most `max_fps`; on each frame
+/// identical to the previous one the interval doubles (up to 250 ms), and it
+/// goes back to the minimum on the first change.
 fn spawn_capture(
     mut cap: Box<dyn ScreenCapture>,
     max_fps: u32,
@@ -688,7 +685,7 @@ fn spawn_capture(
     let min = Duration::from_secs(1) / max_fps;
     let idle_max = Duration::from_millis(250).max(min);
     std::thread::Builder::new()
-        .name("captura".into())
+        .name("capture".into())
         .spawn(move || {
             let mut gen = 0u64;
             let mut interval = min;
@@ -697,8 +694,8 @@ fn spawn_capture(
                 let want = req.swap(NO_REQUEST, Ordering::Relaxed);
                 if want != NO_REQUEST {
                     match cap.select_screen(want) {
-                        Ok(()) => tracing::info!(monitor = want, "monitor trocado"),
-                        Err(e) => tracing::warn!("troca de monitor falhou: {e}"),
+                        Ok(()) => tracing::info!(monitor = want, "monitor switched"),
+                        Err(e) => tracing::warn!("monitor switch failed: {e}"),
                     }
                     let _ = info_tx.send(cap.screens());
                 }
@@ -709,15 +706,15 @@ fn spawn_capture(
                         match Framebuffer::new(w, h, DEFAULT_MAX_BYTES) {
                             Ok(n) => fb = n,
                             Err(e) => {
-                                tracing::error!("tela grande demais: {e}");
+                                tracing::error!("screen too large: {e}");
                                 return;
                             }
                         }
-                        tracing::info!(w, h, "tela redimensionada");
+                        tracing::info!(w, h, "screen resized");
                         continue;
                     }
                     Err(e) => {
-                        tracing::error!("captura falhou: {e}");
+                        tracing::error!("capture failed: {e}");
                         return;
                     }
                 }
@@ -757,19 +754,19 @@ fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
             let r = match ev {
                 Input::Key(k) => inj.key(k),
                 Input::Pointer(p) => {
-                    tracing::trace!(x = p.x, y = p.y, buttons = p.buttons, "ponteiro");
+                    tracing::trace!(x = p.x, y = p.y, buttons = p.buttons, "pointer");
                     inj.pointer(p)
                 }
             };
             match r {
                 Ok(()) => {}
-                // Ctrl+Alt+Del recusado: avisa o operador e a bandeja
+                // Ctrl+Alt+Del refused: notify the operator and the tray
                 Err(openvnc_core::Error::Unsupported(m))
                     if m.starts_with(openvnc_platform::SAS_FAILED) =>
                 {
                     notice::publish(&m);
                 }
-                Err(e) => tracing::warn!("injecao falhou: {e}"),
+                Err(e) => tracing::warn!("injection failed: {e}"),
             }
         }
     });
@@ -797,14 +794,14 @@ fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     })
 }
 
-/// Estado do que o cliente ja tem.
+/// State of what the client already has.
 struct ClientView {
     sent: Option<Frame>,
-    /// Pedido pendente: (incremental, area).
+    /// Pending request: (incremental, area).
     pending: Option<(bool, Rect)>,
 }
 
-/// Planeja a atualizacao: CopyRects e retangulos a codificar.
+/// Plans the update: CopyRects and rectangles to encode.
 fn plan(old: &Framebuffer, new: &Framebuffer, area: Rect) -> (Vec<(Rect, u16, u16)>, Vec<Rect>) {
     let dirty = diff::dirty_tiles(old, new);
     let Some(b) = diff::bounds(&dirty) else {
@@ -833,9 +830,9 @@ fn verifier(
     who: Arc<std::sync::Mutex<String>>,
 ) -> PlainVerifier {
     PlainVerifier(Arc::new(move |user: &str, token: &[u8]| {
-        // conta da empresa (LDAP/AD/SSO): nome que nao e dispositivo pareado
+        // company account (LDAP/AD/SSO): a name that is not a paired device
         if let Some((cmd, t)) = &ext {
-            // arquivo ilegivel conta como dispositivo: falha fechada
+            // an unreadable file counts as a device: fail closed
             let is_device = st.as_ref().is_some_and(|s| {
                 s.list()
                     .map(|d| d.iter().any(|x| x.id == user))
@@ -879,7 +876,7 @@ fn verifier(
         let v = st.verify(user, token);
         if v == Verdict::Ok {
             audit.record("device_auth", &[("peer", &peer), ("device", user)]);
-            // identidade da sessao (casa a aprovacao com o canal nativo)
+            // session identity (matches the approval with the native channel)
             if let Ok(mut w) = who.lock() {
                 *w = user.to_string();
             }
@@ -896,12 +893,12 @@ fn verifier(
 async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     sock.set_nodelay(true)?;
     let mut sock: BoxStream = Box::new(sock);
-    // prazo unico para TLS + autenticacao; desliga ao inicializar
+    // single deadline for TLS + authentication; disarmed once initialized
     let auth_deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
     let mut authed = false;
     let mut frames = sh.frames.clone();
     let first = frames.borrow_and_update().clone();
-    // usuario da empresa autenticado (mostrado no pedido de aprovacao)
+    // authenticated company user (shown in the approval request)
     let who = Arc::new(std::sync::Mutex::new(String::new()));
     let mut srv = Server::new(
         ServerConfig {
@@ -936,7 +933,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
         pending: None,
     };
     let mut buf = vec![0u8; 64 * 1024];
-    // aprovacao do usuario local, valida enquanto a sessao durar
+    // local user approval, valid for as long as the session lasts
     let mut _approval: Option<tray::Approval> = None;
     let mut idle = idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
     let mut size = (first.fb.width(), first.fb.height());
@@ -953,47 +950,47 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
             tracing::info!(
                 fps = format!("{:.1}", f64::from(updates) / secs),
                 kbps = format!("{:.0}", bytes as f64 * 8.0 / 1000.0 / secs),
-                "estatisticas"
+                "stats"
             );
             (updates, bytes, since) = (0, 0, Instant::now());
         }
         while let Some(ev) = srv.poll_event() {
             match ev {
                 ServerEvent::AuthFailed => {
-                    // conta antes de responder: o cliente nao pode reconectar
-                    // antes de a falha valer
+                    // count before replying: the client must not be able to
+                    // reconnect before the failure takes effect
                     sh.audit.record("auth_failed", &[("peer", peer)]);
                     lock_fail(sh, peer);
                     let out = srv.take_output();
                     sock.write_all(&out).await?;
-                    // entrega o motivo e fecha o TLS limpo (close_notify)
+                    // deliver the reason and close TLS cleanly (close_notify)
                     let _ = sock.shutdown().await;
-                    anyhow::bail!("autenticacao falhou");
+                    anyhow::bail!("authentication failed");
                 }
                 ServerEvent::StartTls => {
                     let out = srv.take_output();
                     sock.write_all(&out).await?;
                     sock.flush().await?;
-                    let acc = sh.tls.as_ref().expect("vencrypt so com TLS");
+                    let acc = sh.tls.as_ref().expect("vencrypt only with TLS");
                     let hs = tokio::time::timeout_at(auth_deadline, acc.accept(sock));
                     sock = Box::new(
                         hs.await
-                            .map_err(|_| anyhow::anyhow!("timeout no handshake TLS"))?
-                            .context("handshake TLS")?,
+                            .map_err(|_| anyhow::anyhow!("TLS handshake timeout"))?
+                            .context("TLS handshake")?,
                     );
                     let sub = srv.tls_subtype().unwrap_or(0).to_string();
                     sh.audit.record("tls", &[("peer", peer), ("subtype", &sub)]);
                     srv.tls_established()?;
-                    // ex.: desafio do X509Vnc; enviar ja, antes do proximo read
+                    // e.g. the X509Vnc challenge; send it now, before the next read
                     let out = srv.take_output();
                     sock.write_all(&out).await?;
                     sock.flush().await?;
                 }
-                // o verificador ja registrou o tipo certo de login
-                // (password_auth, device_auth ou user_auth)
+                // the verifier already recorded the right kind of login
+                // (password_auth, device_auth or user_auth)
                 ServerEvent::PlainLogin { .. } => {}
                 ServerEvent::UpdateRequest { incremental, rect } => {
-                    // pedido nao incremental sobrepoe o incremental pendente
+                    // a non-incremental request overrides the pending incremental one
                     let inc = incremental && view.pending.is_none_or(|(i, _)| i);
                     let r = match view.pending {
                         Some((_, p)) => p.union(&rect),
@@ -1014,9 +1011,9 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     }
                 }
                 ServerEvent::Initialized { shared, version } => {
-                    tracing::debug!(shared, ?version, "cliente pronto");
+                    tracing::debug!(shared, ?version, "client ready");
                     authed = true;
-                    // sem credencial, so com autorizacao local (allow_attended)
+                    // without credentials, only with local authorization (allow_attended)
                     let ask = sh.cfg.ask_before_accept
                         || (srv.unauthenticated() && !sh.cfg.allow_no_auth);
                     let label = who.lock().map(|w| w.clone()).unwrap_or_default();
@@ -1025,7 +1022,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                         if _approval.is_none() {
                             sh.audit
                                 .record("rejected", &[("peer", peer), ("reason", "local_user")]);
-                            anyhow::bail!("recusado pelo usuario local");
+                            anyhow::bail!("refused by the local user");
                         }
                     }
                     let enc = if srv.tls_subtype().is_some() {
@@ -1040,17 +1037,17 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     }
                 }
                 ServerEvent::Encodings(e) => tracing::debug!(?e, "encodings"),
-                ServerEvent::PixelFormatChanged(pf) => tracing::debug!(?pf, "formato"),
+                ServerEvent::PixelFormatChanged(pf) => tracing::debug!(?pf, "format"),
                 ServerEvent::CutText(_) => {}
             }
         }
-        // responde ao pedido pendente se ha algo novo
+        // answer the pending request if there is something new
         if let Some((inc, area)) = view.pending {
             let cur = frames.borrow().clone();
             let cur_size = (cur.fb.width(), cur.fb.height());
             if cur_size != size {
                 if !srv.send_desktop_size(cur_size.0, cur_size.1) {
-                    anyhow::bail!("tela mudou de tamanho e o cliente nao aceita DesktopSize");
+                    anyhow::bail!("screen changed size and the client does not accept DesktopSize");
                 }
                 size = cur_size;
                 view.sent = None;
@@ -1070,7 +1067,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     view.pending = None;
                     continue;
                 }
-                // mudou fora da area pedida: segue esperando
+                // changed outside the requested area: keep waiting
             }
         }
         tokio::select! {
@@ -1080,10 +1077,10 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     return Ok(());
                 }
                 if let Err(e) = srv.feed(&buf[..n]) {
-                    // entrega o motivo (ex.: SecurityResult de falha) e
-                    // fecha limpo (close_notify no TLS). Falha de senha
-                    // conta antes de responder: o cliente nao pode
-                    // reconectar antes de o bloqueio valer
+                    // deliver the reason (e.g. a failed SecurityResult) and
+                    // close cleanly (close_notify on TLS). A password failure
+                    // counts before replying: the client must not be able to
+                    // reconnect before the lockout takes effect
                     while let Some(ev) = srv.poll_event() {
                         if matches!(ev, ServerEvent::AuthFailed) {
                             sh.audit.record("auth_failed", &[("peer", peer)]);
@@ -1100,13 +1097,13 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
             }
             r = frames.changed(), if view.pending.is_some() => {
                 if r.is_err() {
-                    anyhow::bail!("captura encerrada");
+                    anyhow::bail!("capture ended");
                 }
             }
             _ = tokio::time::sleep_until(auth_deadline), if !authed => {
                 sh.audit.record("auth_timeout", &[("peer", peer)]);
                 let _ = sock.shutdown().await;
-                anyhow::bail!("timeout na autenticacao");
+                anyhow::bail!("authentication timeout");
             }
             _ = tokio::time::sleep_until(idle.deadline().into()) => {
                 if !idle.expired() {
@@ -1120,31 +1117,32 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Conta uma falha de autenticacao de `peer` e audita se virou bloqueio.
+/// Counts an authentication failure from `peer` and audits it if it turned
+/// into a lockout.
 pub(crate) fn lock_fail(sh: &Shared, peer: &str) {
     let Some(ip) = lockout::peer_ip(peer) else {
         return;
     };
     if let Some(d) = sh.lockout.fail(ip, Instant::now()) {
         let secs = d.as_secs().to_string();
-        tracing::warn!(peer, secs, "IP bloqueado por falhas de autenticacao");
+        tracing::warn!(peer, secs, "IP blocked due to authentication failures");
         sh.audit
             .record("lockout", &[("peer", peer), ("secs", &secs)]);
     }
 }
 
-/// Encaminha a auditoria ao servidor central numa thread propria: fila
-/// limitada, envio em lotes, melhor esforco (falhas so geram aviso e o
-/// segredo nunca vai para o log).
+/// Forwards the audit to the central server on its own thread: bounded
+/// queue, batched sending, best effort (failures only produce a warning and
+/// the secret never goes to the log).
 fn start_audit_forward(cfg: &config::Config, audit: &AuditLog) -> anyhow::Result<()> {
     let (Some(url), Some(id)) = (&cfg.central_url, &cfg.central_machine_id) else {
         return Ok(());
     };
     let secret = cfg
         .central_secret()
-        .ok_or_else(|| anyhow::anyhow!("central_secret ausente"))?;
+        .ok_or_else(|| anyhow::anyhow!("central_secret missing"))?;
     let ca = match &cfg.oidc_ca {
-        Some(p) => Some(std::fs::read(p).with_context(|| format!("lendo {}", p.display()))?),
+        Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
         None => None,
     };
     let c = openvnc_security::central::Central::new(url, ca.as_deref())
@@ -1168,14 +1166,14 @@ fn start_audit_forward(cfg: &config::Config, audit: &AuditLog) -> anyhow::Result
                 match c.send_audit(&id, &secret, &batch) {
                     Ok(()) => warned = false,
                     Err(e) if !warned => {
-                        tracing::warn!("auditoria nao enviada ao central: {e}");
+                        tracing::warn!("audit not sent to the central server: {e}");
                         warned = true;
                     }
                     Err(_) => {}
                 }
             }
         })?;
-    tracing::info!(%url, "auditoria encaminhada ao servidor central");
+    tracing::info!(%url, "audit forwarded to the central server");
     Ok(())
 }
 
@@ -1201,7 +1199,7 @@ mod tests {
             .await
             .expect("timeout")
             .unwrap();
-        assert!(n > 0, "servidor fechou");
+        assert!(n > 0, "server closed");
         c.feed(&buf[..n]).unwrap();
         std::iter::from_fn(|| c.poll_event()).collect()
     }
@@ -1213,12 +1211,12 @@ mod tests {
             max_fps: 60,
             ..Default::default()
         };
-        let addr = start(cfg, Some("teste")).await;
+        let addr = start(cfg, Some("test")).await;
         let mut socks = Vec::new();
         for _ in 0..2 {
             let s = TcpStream::connect(addr).await.unwrap();
             let c = Client::new(CConfig {
-                password: Some(Password::new("teste")),
+                password: Some(Password::new("test")),
                 ..Default::default()
             });
             socks.push((s, c, vec![0u8; 1 << 16]));
@@ -1236,7 +1234,7 @@ mod tests {
                 }
             }
             assert_eq!(c.framebuffer().unwrap().width(), 200);
-            // a animacao chegou: quadros sucessivos diferem
+            // the animation arrived: successive frames differ
             assert!(snaps.windows(2).any(|w| w[0] != w[1]));
         }
     }
@@ -1260,7 +1258,7 @@ mod tests {
                 break;
             }
         }
-        // o quadro recebido e exatamente um dos quadros do padrao
+        // the received frame is exactly one of the pattern's frames
         let got = c.framebuffer().unwrap().data().to_vec();
         let mut tp = TestPattern::new(160, 100);
         let mut want = Framebuffer::new(160, 100, DEFAULT_MAX_BYTES).unwrap();
@@ -1268,7 +1266,7 @@ mod tests {
             tp.capture(&mut want).unwrap();
             want.data() == got.as_slice()
         });
-        assert!(hit, "quadro recebido nao corresponde ao padrao");
+        assert!(hit, "received frame does not match the pattern");
     }
 
     #[test]
@@ -1283,7 +1281,7 @@ mod tests {
         let full = Rect::new(0, 0, 256, 256);
         let (copies, rects) = plan(&a, &b, full);
         assert_eq!(copies, vec![(Rect::new(0, 0, 256, 236), 0, 20)]);
-        // sobra so a faixa de baixo
+        // only the bottom strip is left
         let mut sim = a.clone();
         sim.copy_rect(0, 20, Rect::new(0, 0, 256, 236));
         for r in &rects {
@@ -1303,8 +1301,8 @@ mod tests {
         assert_eq!(intersect(a, Rect::new(10, 0, 5, 5)), None);
     }
 
-    /// Handshake VeNCrypt completo pelo servidor real; devolve o resultado
-    /// (`Ok` = chegou ao primeiro quadro).
+    /// Full VeNCrypt handshake through the real server; returns the result
+    /// (`Ok` = reached the first frame).
     async fn tls_session(
         addr: std::net::SocketAddr,
         fp: String,
@@ -1348,7 +1346,7 @@ mod tests {
                 .expect("timeout")
                 .map_err(|e| e.to_string())?;
             if n == 0 {
-                return Err("servidor fechou".into());
+                return Err("server closed".into());
             }
             c.feed(&buf[..n]).map_err(|e| e.to_string())?;
         }
@@ -1376,14 +1374,14 @@ mod tests {
         let mut cfg = tls_cfg(dir.path());
         cfg.native_listen = Some(([127, 0, 0, 1], port).into());
         let fp = identity(&cfg).unwrap().fingerprint();
-        start(cfg, Some("teste")).await;
+        start(cfg, Some("test")).await;
         let mut o = NativeOptions {
             address: format!("127.0.0.1:{port}"),
             tls: ClientTls {
                 trust: Trust::Pinned(fp),
             },
             transport: t,
-            auth: NativeAuth::Password("teste".into()),
+            auth: NativeAuth::Password("test".into()),
             timeout: std::time::Duration::from_secs(5),
         };
         let mut c = None;
@@ -1396,7 +1394,7 @@ mod tests {
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
             }
         }
-        let mut c = c.expect("conexao nativa");
+        let mut c = c.expect("native connection");
         assert_eq!(
             (c.framebuffer().width(), c.framebuffer().height()),
             (64, 48)
@@ -1414,8 +1412,8 @@ mod tests {
         })
         .unwrap();
         c.close().await;
-        // senha errada e recusada
-        o.auth = NativeAuth::Password("errada".into());
+        // a wrong password is refused
+        o.auth = NativeAuth::Password("wrong".into());
         assert!(NativeClient::connect(&o).await.is_err());
     }
 
@@ -1429,7 +1427,7 @@ mod tests {
         native_roundtrip(openvnc_client::native::NativeTransport::Tcp).await;
     }
 
-    /// Envia um arquivo ao servidor e recebe outro dele, em loopback.
+    /// Sends a file to the server and receives another one from it, over loopback.
     #[tokio::test]
     async fn native_file_transfer() {
         use openvnc_client::native::*;
@@ -1448,14 +1446,14 @@ mod tests {
         cfg.files_dir = Some(dir.path().join("srv-in"));
         let fp = identity(&cfg).unwrap().fingerprint();
         files::set_sending(true);
-        start(cfg, Some("teste")).await;
+        start(cfg, Some("test")).await;
         let o = NativeOptions {
             address: format!("127.0.0.1:{port}"),
             tls: ClientTls {
                 trust: Trust::Pinned(fp),
             },
             transport: NativeTransport::Tcp,
-            auth: NativeAuth::Password("teste".into()),
+            auth: NativeAuth::Password("test".into()),
             timeout: Duration::from_secs(5),
         };
         let mut c = None;
@@ -1468,18 +1466,18 @@ mod tests {
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
-        let mut c = c.expect("conexao nativa");
+        let mut c = c.expect("native connection");
         c.set_download_dir(dir.path().join("cli-in"), u64::MAX);
         async fn ev(c: &mut NativeClient) -> NativeEvent {
             tokio::time::timeout(Duration::from_secs(10), c.next_event())
                 .await
-                .expect("tempo esgotado")
-                .expect("evento")
+                .expect("timed out")
+                .expect("event")
         }
 
-        // cliente -> servidor (mais de um bloco)
+        // client -> server (more than one chunk)
         let up: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
-        let src = dir.path().join("subida.bin");
+        let src = dir.path().join("upload.bin");
         std::fs::write(&src, &up).unwrap();
         let id = c.offer_file(src).unwrap();
         let mut answered = false;
@@ -1498,7 +1496,7 @@ mod tests {
             }
         }
         assert!(answered);
-        let dest = dir.path().join("srv-in").join("subida.bin");
+        let dest = dir.path().join("srv-in").join("upload.bin");
         let mut ok = false;
         for _ in 0..100 {
             if std::fs::read(&dest).ok().as_deref() == Some(&up[..]) {
@@ -1507,16 +1505,16 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(ok, "servidor nao gravou o arquivo");
+        assert!(ok, "server did not write the file");
 
-        // servidor -> cliente (a sessao ja assinou as ofertas)
-        let down = b"ola do servidor".to_vec();
-        let src = dir.path().join("descida.txt");
+        // server -> client (the session already subscribed to offers)
+        let down = b"hello from the server".to_vec();
+        let src = dir.path().join("download.txt");
         std::fs::write(&src, &down).unwrap();
         assert!(files::offer_file(src) >= 1);
         let got = loop {
             match ev(&mut c).await {
-                NativeEvent::FileOffer { id, name, size } if name == "descida.txt" => {
+                NativeEvent::FileOffer { id, name, size } if name == "download.txt" => {
                     assert_eq!(size, down.len() as u64);
                     c.accept_file(id).unwrap();
                 }
@@ -1535,18 +1533,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = tls_cfg(dir.path());
         let fp = identity(&cfg).unwrap().fingerprint();
-        let addr = start(cfg, Some("teste")).await;
+        let addr = start(cfg, Some("test")).await;
         let cc = || CConfig {
-            password: Some(Password::new("teste")),
+            password: Some(Password::new("test")),
             ..Default::default()
         };
         tls_session(addr, fp, cc()).await.unwrap();
-        // impressao digital errada: falha no handshake
+        // wrong fingerprint: the handshake fails
         let other = ServerIdentity::self_signed(&["localhost".into()])
             .unwrap()
             .fingerprint();
         assert!(tls_session(addr, other, cc()).await.is_err());
-        // cliente sem TLS nao consegue nada (sem downgrade)
+        // a client without TLS gets nothing (no downgrade)
         let mut s = TcpStream::connect(addr).await.unwrap();
         let mut c = Client::new(cc());
         let mut buf = vec![0u8; 4096];
@@ -1582,7 +1580,7 @@ mod tests {
         tls_session(addr, fp.clone(), cc(tok.as_str()))
             .await
             .unwrap();
-        assert!(tls_session(addr, fp.clone(), cc("errado")).await.is_err());
+        assert!(tls_session(addr, fp.clone(), cc("wrong")).await.is_err());
         st.revoke(&d.id).unwrap();
         assert!(tls_session(addr, fp, cc(tok.as_str())).await.is_err());
         let log = std::fs::read_to_string(dir.path().join("audit.log")).unwrap();
@@ -1591,53 +1589,53 @@ mod tests {
         assert!(log.contains("bad_token"), "{log}");
     }
 
-    /// require_central: a senha certa e recusada no RFB e a recusa vai
-    /// para a auditoria (sem a senha).
+    /// require_central: the right password is refused on RFB and the refusal
+    /// goes to the audit (without the password).
     #[tokio::test]
-    async fn require_central_recusa_senha() {
+    async fn require_central_refuses_password() {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = tls_cfg(dir.path());
         cfg.native_listen = Some("127.0.0.1:0".parse().unwrap());
-        cfg.oidc_issuer = Some("https://central.exemplo".into());
+        cfg.oidc_issuer = Some("https://central.example".into());
         cfg.oidc_client_id = Some("openvnc".into());
         cfg.central_machine_id = Some("m-1".into());
         cfg.require_central = true;
         let fp = identity(&cfg).unwrap().fingerprint();
-        let addr = start(cfg, Some("certa")).await;
+        let addr = start(cfg, Some("right-pw")).await;
         let cc = CConfig {
-            password: Some(Password::new("certa")),
+            password: Some(Password::new("right-pw")),
             ..Default::default()
         };
         assert!(tls_session(addr, fp, cc).await.is_err());
         let log = std::fs::read_to_string(dir.path().join("audit.log")).unwrap();
         assert!(log.contains("\"reason\":\"require_central\""), "{log}");
-        assert!(!log.contains("certa"), "senha vazou na auditoria");
+        assert!(!log.contains("right-pw"), "password leaked into the audit");
     }
 
-    /// Ponta a ponta: 5 senhas erradas bloqueiam o IP, inclusive a senha
-    /// certa, e o bloqueio vai para a auditoria.
+    /// End to end: 5 wrong passwords block the IP, even the right password,
+    /// and the lockout goes to the audit.
     #[tokio::test]
-    async fn forca_bruta_bloqueia_o_ip() {
+    async fn brute_force_blocks_the_ip() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = tls_cfg(dir.path());
         let fp = identity(&cfg).unwrap().fingerprint();
-        let addr = start(cfg, Some("certa")).await;
+        let addr = start(cfg, Some("right-pw")).await;
         let cc = |p: &str| CConfig {
             password: Some(Password::new(p)),
             ..Default::default()
         };
-        tls_session(addr, fp.clone(), cc("certa")).await.unwrap();
+        tls_session(addr, fp.clone(), cc("right-pw")).await.unwrap();
         for _ in 0..lockout::FREE_FAILS {
-            assert!(tls_session(addr, fp.clone(), cc("errada")).await.is_err());
+            assert!(tls_session(addr, fp.clone(), cc("wrong-pw")).await.is_err());
         }
-        // bloqueado: nem a senha certa entra
-        assert!(tls_session(addr, fp, cc("certa")).await.is_err());
+        // blocked: not even the right password gets in
+        assert!(tls_session(addr, fp, cc("right-pw")).await.is_err());
         let log = std::fs::read_to_string(dir.path().join("audit.log")).unwrap();
         assert!(log.contains("\"lockout\""), "{log}");
         assert!(log.contains("\"reason\":\"lockout\""), "{log}");
         assert!(
-            !log.contains("errada") && !log.contains("certa"),
-            "senha no log: {log}"
+            !log.contains("wrong-pw") && !log.contains("right-pw"),
+            "password in the log: {log}"
         );
     }
 }
