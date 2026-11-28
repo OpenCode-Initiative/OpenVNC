@@ -22,7 +22,9 @@ echo segredo1 | "$CLI" info 127.0.0.1:7 --pin "$FP" --password-stdin | tee "$S/o
 grep -q "TLS 1.3" "$S/o" || fail "Xvnc X509Vnc"
 echo segredo1 | "$CLI" info 127.0.0.1:7 --password-stdin && fail "aceitou sem TLS"
 echo outra | "$CLI" info 127.0.0.1:7 --pin "$FP" --password-stdin && fail "senha errada aceita"
-echo segredo1 | "$CLI" info 127.0.0.1:7 --pin "00${FP:2}" --password-stdin && fail "pin errado aceito"
+# troca o primeiro byte (se ja for 00, usa ff)
+BAD="00${FP:2}"; [ "$BAD" = "$FP" ] && BAD="ff${FP:2}"
+echo segredo1 | "$CLI" info 127.0.0.1:7 --pin "$BAD" --password-stdin && fail "pin errado aceito"
 
 # 2. servidor de referencia com pareamento
 OUT=$("$BIN" --state-dir "$S" pair add ci)

@@ -360,7 +360,6 @@ async fn drive(
                 Some(Command::Key(k)) => client.send_key(k),
                 Some(Command::Pointer(p)) => client.send_pointer(p),
                 Some(Command::CutText(t)) => client.send_cut_text(&t),
-                Some(Command::SetFast(_)) => {} // tratado acima
             },
             _ = tokio::time::sleep_until(deadline), if !*connected => {
                 return Err(Error::Protocol("timeout no handshake".into()));

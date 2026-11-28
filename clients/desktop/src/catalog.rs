@@ -211,6 +211,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
 pub fn merge(list: &mut Vec<Entry>, incoming: Vec<Entry>) -> usize {
     let mut n = 0;
     for mut e in incoming {
+        let full = list.len() >= MAX;
         match list.iter_mut().find(|x| x.key() == e.key()) {
             Some(x) => {
                 e.password = x.password.clone();
@@ -219,7 +220,7 @@ pub fn merge(list: &mut Vec<Entry>, incoming: Vec<Entry>) -> usize {
                     *x = e;
                 }
             }
-            None if list.len() < MAX => {
+            None if !full => {
                 list.push(e);
                 n += 1;
             }

@@ -1201,6 +1201,25 @@ fn pick_folder(start: &str) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
+/// Separa a lista digitada (virgula, ponto e virgula ou espaco).
+fn net_list(s: &str) -> Vec<String> {
+    s.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// `10.2.0.0/24`, `fd00::/8` ou um IP sozinho.
+fn valid_cidr(s: &str) -> bool {
+    let (a, n) = s.split_once('/').unwrap_or((s, ""));
+    let Ok(ip) = a.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    n.is_empty() || n.parse::<u8>().is_ok_and(|n| n <= max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,23 +1287,4 @@ mod tests {
         let b = app("password_hash = \"x\"");
         assert!(b.check(Page::Password).is_ok());
     }
-}
-
-/// Separa a lista digitada (virgula, ponto e virgula ou espaco).
-fn net_list(s: &str) -> Vec<String> {
-    s.split([',', ';', ' '])
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-/// `10.2.0.0/24`, `fd00::/8` ou um IP sozinho.
-fn valid_cidr(s: &str) -> bool {
-    let (a, n) = s.split_once('/').unwrap_or((s, ""));
-    let Ok(ip) = a.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    let max = if ip.is_ipv4() { 32 } else { 128 };
-    n.is_empty() || n.parse::<u8>().is_ok_and(|n| n <= max)
 }
