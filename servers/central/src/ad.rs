@@ -107,17 +107,135 @@ pub fn normalize(input: &str, domain: &str, netbios: &str) -> Option<(String, St
     valid_name(&id).then_some((sam, id))
 }
 
-/// Principal Kerberos (`maria@EMPRESA.LOCAL`) para a identidade canonica.
-/// Realm diferente ou principal com instancia (`a/b@R`): `None`.
-pub fn from_principal(p: &str, realm: &str, domain: &str) -> Option<(String, String)> {
-    let (u, r) = p.rsplit_once('@')?;
-    // so o nome simples: `\` ou `@` no nome (principal empresarial ou
-    // DOMINIO\usuario) nao passam pelo `normalize`, que aceitaria `\x`
-    // com netbios vazio
-    if !r.eq_ignore_ascii_case(realm) || u.contains(['/', '\\', '@']) {
+/// Nome de login ja validado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginName {
+    /// `sAMAccountName` conhecido (`maria`, `EMPRESA\maria`).
+    Sam {
+        /// `sAMAccountName` em minusculas.
+        sam: String,
+        /// Identidade canonica (`maria@empresa.local`).
+        id: String,
+    },
+    /// UPN (`ana.silva@empresa.com`): o `sAMAccountName` real vem do AD.
+    Upn {
+        /// UPN em minusculas.
+        upn: String,
+        /// Sem conta de servico: (sam, id) pela parte antes do `@`, so
+        /// quando o sufixo e o proprio `domain`.
+        fallback: Option<(String, String)>,
+    },
+}
+
+impl LoginName {
+    /// Chave do bloqueio progressivo antes de resolver o `sAMAccountName`.
+    pub fn key(&self) -> &str {
+        match self {
+            LoginName::Sam { id, .. } => id,
+            LoginName::Upn { upn, .. } => upn,
+        }
+    }
+}
+
+/// Parte local de um UPN aceita (sem caracteres especiais de LDAP).
+fn valid_upn_local(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+}
+
+/// UPN `local@sufixo` com sufixo igual ao `domain` ou em `suffixes`.
+fn parse_upn(
+    local: &str,
+    suffix: &str,
+    domain: &str,
+    suffixes: &[String],
+    fallback: bool,
+) -> Option<LoginName> {
+    if !valid_upn_local(local) {
         return None;
     }
-    normalize(u, domain, "")
+    let suffix = suffix.to_ascii_lowercase();
+    let own = suffix.eq_ignore_ascii_case(domain);
+    if !own && !suffixes.iter().any(|x| x.eq_ignore_ascii_case(&suffix)) {
+        return None;
+    }
+    let upn = format!("{}@{suffix}", local.to_ascii_lowercase());
+    let fallback = if own && fallback {
+        normalize(local, domain, "")
+    } else {
+        None
+    };
+    Some(LoginName::Upn { upn, fallback })
+}
+
+/// Interpreta o que o usuario digitou: `maria` e `EMPRESA\maria` viram
+/// `Sam`; `algo@sufixo` (sufixo = `domain` ou um de `upn_suffixes`) vira
+/// `Upn`. Outro dominio ou caractere invalido: `None`.
+pub fn parse_login(
+    input: &str,
+    domain: &str,
+    netbios: &str,
+    suffixes: &[String],
+) -> Option<LoginName> {
+    let input = input.trim();
+    if input.contains('\\') || !input.contains('@') {
+        let (sam, id) = normalize(input, domain, netbios)?;
+        return Some(LoginName::Sam { sam, id });
+    }
+    let (local, suffix) = input.split_once('@')?;
+    if suffix.contains('@') {
+        return None;
+    }
+    parse_upn(local, suffix, domain, suffixes, true)
+}
+
+/// Principal Kerberos para o nome de login. `maria@EMPRESA.LOCAL` vira
+/// `Sam`; principal empresarial (`ana.silva\@empresa.com@EMPRESA.LOCAL`)
+/// vira `Upn` sem fallback. Realm diferente ou principal com instancia
+/// (`a/b@R`): `None`.
+pub fn from_principal(
+    p: &str,
+    realm: &str,
+    domain: &str,
+    suffixes: &[String],
+) -> Option<LoginName> {
+    let (u, r) = p.rsplit_once('@')?;
+    if !r.eq_ignore_ascii_case(realm) || u.contains('/') {
+        return None;
+    }
+    if let Some((local, suffix)) = u.split_once("\\@") {
+        if local.contains(['\\', '@']) || suffix.contains(['\\', '@']) {
+            return None;
+        }
+        return parse_upn(local, suffix, domain, suffixes, false);
+    }
+    // so o nome simples: `\` ou `@` no nome nao passam pelo `normalize`,
+    // que aceitaria `\x` com netbios vazio
+    if u.contains(['\\', '@']) {
+        return None;
+    }
+    let (sam, id) = normalize(u, domain, "")?;
+    Some(LoginName::Sam { sam, id })
+}
+
+/// Filtro de busca por UPN (valor escapado, RFC 4515).
+pub fn upn_filter(upn: &str) -> String {
+    format!(
+        "(&(objectCategory=person)(objectClass=user)(userPrincipalName={}))",
+        escape_filter(upn)
+    )
+}
+
+/// Filtro de busca por `sAMAccountName` (valor escapado, RFC 4515).
+pub fn sam_filter(sam: &str) -> String {
+    format!(
+        "(&(objectCategory=person)(objectClass=user)(sAMAccountName={}))",
+        escape_filter(sam)
+    )
 }
 
 /// `DOMINIO\usuario` para exibir.
@@ -367,30 +485,61 @@ impl Ad {
         Ok(l)
     }
 
+    /// Busca de usuarios na base (so entradas com DN; sem referrals).
+    async fn find(
+        &self,
+        l: &mut Ldap,
+        filter: &str,
+        attrs: Vec<&str>,
+    ) -> Result<Vec<SearchEntry>, AdError> {
+        let (rs, _) = l
+            .with_timeout(self.timeout())
+            .search(&self.cfg.base_dn, Scope::Subtree, filter, attrs)
+            .await
+            .and_then(|r| r.success())
+            .map_err(unavailable)?;
+        Ok(rs
+            .into_iter()
+            .map(SearchEntry::construct)
+            .filter(|e| !e.dn.is_empty())
+            .collect())
+    }
+
+    /// `sAMAccountName` da conta com esse UPN: `Ok(None)` se nao existe.
+    async fn sam_of_upn(&self, upn: &str) -> Result<Option<String>, AdError> {
+        let mut l = self.service().await?;
+        let found = self
+            .find(&mut l, &upn_filter(upn), vec!["sAMAccountName"])
+            .await;
+        let _ = l.unbind().await;
+        let found = found?;
+        match found.len() {
+            0 => Ok(None),
+            1 => {
+                let sam = attr(&found[0], "sAMAccountName").unwrap_or("");
+                if !valid_sam(sam) {
+                    return Err(AdError::Denied("sam_invalido"));
+                }
+                Ok(Some(sam.to_ascii_lowercase()))
+            }
+            _ => Err(AdError::Denied("upn_ambiguo")),
+        }
+    }
+
     /// Le status e grupos com a conta de servico.
     async fn lookup_async(&self, sam: &str, id: &str) -> Result<AdUser, AdError> {
         let mut l = self.service().await?;
         let t = self.timeout();
-        let filter = format!(
-            "(&(objectCategory=person)(objectClass=user)(sAMAccountName={}))",
-            escape_filter(sam)
-        );
-        let (rs, _) = l
-            .with_timeout(t)
-            .search(
-                &self.cfg.base_dn,
-                Scope::Subtree,
-                &filter,
-                vec!["distinguishedName"],
-            )
+        let found = match self
+            .find(&mut l, &sam_filter(sam), vec!["distinguishedName"])
             .await
-            .and_then(|r| r.success())
-            .map_err(unavailable)?;
-        let found: Vec<SearchEntry> = rs
-            .into_iter()
-            .map(SearchEntry::construct)
-            .filter(|e| !e.dn.is_empty())
-            .collect();
+        {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = l.unbind().await;
+                return Err(e);
+            }
+        };
         if found.len() != 1 {
             let _ = l.unbind().await;
             return Err(AdError::Denied("nao_encontrada"));
@@ -486,17 +635,62 @@ impl Ad {
         self.cache.lock().unwrap().remove(id);
     }
 
+    /// Nome de login a partir do que o usuario digitou.
+    pub fn parse(&self, input: &str) -> Option<LoginName> {
+        parse_login(
+            input,
+            &self.cfg.domain,
+            &self.cfg.netbios,
+            &self.cfg.upn_suffixes,
+        )
+    }
+
+    /// (`sAMAccountName`, identidade canonica). UPN e resolvido pela conta
+    /// de servico (`userPrincipalName`); sem a senha da conta de servico,
+    /// usa a parte antes do `@` quando o sufixo e o `domain`.
+    pub fn resolve(&self, name: &LoginName) -> Result<(String, String), AdError> {
+        let (upn, fallback) = match name {
+            LoginName::Sam { sam, id } => return Ok((sam.clone(), id.clone())),
+            LoginName::Upn { upn, fallback } => (upn, fallback),
+        };
+        if self.cfg.bind_password().is_none() {
+            return fallback.clone().ok_or_else(|| {
+                AdError::Unavailable("UPN sem conta de servico para resolver".into())
+            });
+        }
+        match self.run(self.sam_of_upn(upn))? {
+            Some(sam) => {
+                let id = format!("{sam}@{}", self.cfg.domain);
+                if !valid_name(&id) {
+                    return Err(AdError::Denied("sam_invalido"));
+                }
+                Ok((sam, id))
+            }
+            None => Err(AdError::Denied("nao_encontrada")),
+        }
+    }
+
+    /// A conta existe no AD? (para `user_precedence`; conta de servico).
+    pub fn exists(&self, name: &LoginName) -> Result<bool, AdError> {
+        match name {
+            LoginName::Sam { sam, .. } => self.run(async {
+                let mut l = self.service().await?;
+                let f = self.find(&mut l, &sam_filter(sam), vec!["1.1"]).await;
+                let _ = l.unbind().await;
+                Ok(!f?.is_empty())
+            }),
+            LoginName::Upn { upn, .. } => Ok(self.run(self.sam_of_upn(upn))?.is_some()),
+        }
+    }
+
     /// Login com usuario e senha: bind da propria conta e depois status e
     /// grupos pela conta de servico (sempre consulta o AD, sem cache).
-    pub fn login(&self, input: &str, password: &str) -> Result<AdUser, AdError> {
-        let Some((sam, id)) = normalize(input, &self.cfg.domain, &self.cfg.netbios) else {
-            return Err(AdError::BadCredentials);
-        };
+    pub fn login_as(&self, sam: &str, id: &str, password: &str) -> Result<AdUser, AdError> {
         // senha vazia vira bind anonimo no AD: recusa antes de conectar
         if password.is_empty() {
             return Err(AdError::BadCredentials);
         }
-        let who = display(&sam, &self.cfg.netbios);
+        let who = display(sam, &self.cfg.netbios);
         let r = self.run(async {
             let mut l = self.connect().await?;
             let r = l
@@ -515,10 +709,10 @@ impl Ad {
             }
         });
         if let Err(e) = r {
-            self.drop_cache(&id);
+            self.drop_cache(id);
             return Err(e);
         }
-        self.fresh(&sam, &id)
+        self.fresh(sam, id)
     }
 
     fn fresh(&self, sam: &str, id: &str) -> Result<AdUser, AdError> {
@@ -611,25 +805,101 @@ mod tests {
         }
         assert_eq!(n(&"a".repeat(21)), None);
         assert_eq!(display("maria", "EMPRESA"), "EMPRESA\\maria");
+        let sufs = vec!["empresa.com".to_string()];
+        let fp = |p| from_principal(p, "EMPRESA.LOCAL", "empresa.local", &sufs);
+        let sam = Some(LoginName::Sam {
+            sam: "maria".into(),
+            id: "maria@empresa.local".into(),
+        });
+        assert_eq!(fp("Maria@EMPRESA.LOCAL"), sam);
+        assert_eq!(fp("maria@OUTRO"), None);
+        // principal empresarial: UPN resolvido no AD, sem fallback
         assert_eq!(
-            from_principal("Maria@EMPRESA.LOCAL", "EMPRESA.LOCAL", "empresa.local"),
-            ok
+            fp("Ana.Silva\\@Empresa.com@EMPRESA.LOCAL"),
+            Some(LoginName::Upn {
+                upn: "ana.silva@empresa.com".into(),
+                fallback: None,
+            })
         );
         assert_eq!(
-            from_principal("maria@OUTRO", "EMPRESA.LOCAL", "empresa.local"),
-            None
+            fp("ana\\@empresa.local@EMPRESA.LOCAL"),
+            Some(LoginName::Upn {
+                upn: "ana@empresa.local".into(),
+                fallback: None,
+            })
         );
         for p in [
             "HTTP/x@EMPRESA.LOCAL",
             "\\maria@EMPRESA.LOCAL",
             "maria@empresa.local@EMPRESA.LOCAL",
+            "ana\\@outro.com@EMPRESA.LOCAL",
+            "a\\@b\\@empresa.com@EMPRESA.LOCAL",
+            "\\@empresa.com@EMPRESA.LOCAL",
         ] {
-            assert_eq!(
-                from_principal(p, "EMPRESA.LOCAL", "empresa.local"),
-                None,
-                "{p}"
-            );
+            assert_eq!(fp(p), None, "{p}");
         }
+    }
+
+    #[test]
+    fn login_por_upn() {
+        let sufs = vec!["empresa.com".to_string()];
+        let pl = |s| parse_login(s, "empresa.local", "EMPRESA", &sufs);
+        let sam = Some(LoginName::Sam {
+            sam: "maria".into(),
+            id: "maria@empresa.local".into(),
+        });
+        assert_eq!(pl("Maria"), sam);
+        assert_eq!(pl("EMPRESA\\maria"), sam);
+        // sufixo do dominio: busca pelo UPN, fallback pela parte local
+        let n = pl("Maria@Empresa.Local").unwrap();
+        assert_eq!(
+            n,
+            LoginName::Upn {
+                upn: "maria@empresa.local".into(),
+                fallback: Some(("maria".into(), "maria@empresa.local".into())),
+            }
+        );
+        assert_eq!(n.key(), "maria@empresa.local");
+        // parte local maior que um sAMAccountName: UPN sem fallback
+        let longo = format!("{}@empresa.local", "a".repeat(30));
+        assert_eq!(
+            pl(&longo),
+            Some(LoginName::Upn {
+                upn: longo.clone(),
+                fallback: None,
+            })
+        );
+        // sufixo alternativo: so pela busca no AD
+        assert_eq!(
+            pl(" Ana.Silva@EMPRESA.COM "),
+            Some(LoginName::Upn {
+                upn: "ana.silva@empresa.com".into(),
+                fallback: None,
+            })
+        );
+        for bad in [
+            "ana@outro.com",
+            "a@b@empresa.com",
+            "a*@empresa.com",
+            "a)(x@empresa.com",
+            "@empresa.com",
+            ".a@empresa.com",
+            "OUTRO\\maria",
+        ] {
+            assert_eq!(pl(bad), None, "{bad}");
+        }
+        assert_eq!(
+            upn_filter("ana.silva@empresa.com"),
+            "(&(objectCategory=person)(objectClass=user)(userPrincipalName=ana.silva@empresa.com))"
+        );
+        assert_eq!(
+            upn_filter("a*)(x@y"),
+            "(&(objectCategory=person)(objectClass=user)(userPrincipalName=a\\2a\\29\\28x@y))"
+        );
+        assert_eq!(
+            sam_filter("maria"),
+            "(&(objectCategory=person)(objectClass=user)(sAMAccountName=maria))"
+        );
     }
 
     #[test]
@@ -679,6 +949,7 @@ mod tests {
             bind_password_env: "X".into(),
             group_cache_ttl: 300,
             timeout: 5,
+            upn_suffixes: vec![],
             group_map: vec![
                 GroupMap {
                     ad_group: "CN=Suporte,OU=G,DC=empresa,DC=local".into(),
@@ -712,13 +983,15 @@ mod tests {
         });
         if let Ok(ad) = ad {
             assert!(matches!(
-                ad.login("maria", ""),
+                ad.login_as("maria", "maria@empresa.local", ""),
                 Err(AdError::BadCredentials)
             ));
-            assert!(matches!(
-                ad.login("OUTRO\\maria", "x"),
-                Err(AdError::BadCredentials)
-            ));
+            assert_eq!(ad.parse("OUTRO\\maria"), None);
+            let n = ad.parse("maria").unwrap();
+            assert_eq!(
+                ad.resolve(&n).unwrap(),
+                ("maria".into(), "maria@empresa.local".into())
+            );
         }
     }
 }

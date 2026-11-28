@@ -277,6 +277,9 @@ pub enum NativeEvent {
         /// Total de monitores.
         count: u8,
     },
+    /// Aviso do servidor ao operador (ex.: Ctrl+Alt+Del recusado pelo
+    /// Windows). Texto vindo da rede: mostre sem interpretar.
+    Notice(String),
 }
 
 fn perr(s: impl Into<String>) -> Error {
@@ -492,6 +495,7 @@ impl NativeClient {
                     capability::FS_EXPLORER,
                     capability::INPUT_LOCK,
                     capability::SCREEN_SELECT,
+                    capability::NOTICE,
                 ]
             } else {
                 vec![
@@ -501,6 +505,7 @@ impl NativeClient {
                     capability::FS_EXPLORER,
                     capability::INPUT_LOCK,
                     capability::SCREEN_SELECT,
+                    capability::NOTICE,
                 ]
             },
             name: format!("openvnc-client {}", crate::VERSION),
@@ -674,6 +679,7 @@ impl NativeClient {
                 Message::ScreenInfo { index, count } => {
                     return Ok(NativeEvent::ScreenInfo { index, count })
                 }
+                Message::Notice { text } => return Ok(NativeEvent::Notice(text)),
                 Message::Ping { nonce } => self.send(Chan::Control, Message::Pong { nonce })?,
                 Message::Close { code, reason } => {
                     return Err(perr(format!("servidor fechou ({code}): {reason}")))

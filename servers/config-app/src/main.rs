@@ -100,18 +100,60 @@ fn ensure_elevated() -> bool {
     false
 }
 
+/// Marca da copia reaberta pelo UAC (evita reabrir sem fim).
+const ELEVATED_ARG: &str = "--elevado";
+
+/// Este processo roda com token de administrador elevado?
+fn is_elevated() -> bool {
+    powershell(
+        "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
+         .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+    )
+    .is_ok_and(|o| o.eq_ignore_ascii_case("true"))
+}
+
+/// `--stop` sem elevacao: reabre elevado (UAC); a copia elevada confere a
+/// senha e para o servico. Erro se o UAC for recusado ou falhar, para a
+/// tela avisar em vez de nao fazer nada.
+fn relaunch_elevated(args: &[&str]) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let list = args
+        .iter()
+        .chain([&ELEVATED_ARG])
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; Start-Process -FilePath '{}' -Verb RunAs -ArgumentList {list}",
+        exe.display().to_string().replace('\'', "''")
+    );
+    powershell(&script).map(|_| ())
+}
+
 /// O servico OpenVNCServer existe (instalacao nova)?
 fn has_service() -> bool {
     run(cmd("sc.exe").args(["query", SERVICE]), None).is_ok()
 }
 
+/// Para o servidor; erro claro (por exemplo sem administrador) em vez de
+/// fingir que parou.
 fn stop_server() -> anyhow::Result<()> {
     if has_service() {
-        let _ = run(cmd("sc.exe").args(["stop", SERVICE]), None);
+        if let Err(e) = run(cmd("sc.exe").args(["stop", SERVICE]), None) {
+            // 1062: o servico ja estava parado
+            let m = e.to_string();
+            let out = run(cmd("sc.exe").args(["query", SERVICE]), None).unwrap_or_default();
+            if !out.contains("STOPPED") && !m.contains("1062") {
+                anyhow::bail!(
+                    "nao foi possivel parar o servico {SERVICE} (precisa de administrador): {m}"
+                );
+            }
+        }
         std::thread::sleep(std::time::Duration::from_secs(2));
     } else {
         let _ = run(cmd("schtasks.exe").args(["/End", "/TN", TASK]), None);
     }
+    // sobra de instalacao antiga ou processo travado; sem processo nao e erro
     let _ = run(
         cmd("taskkill.exe").args(["/F", "/IM", "openvnc-server.exe"]),
         None,
@@ -1100,8 +1142,10 @@ impl eframe::App for Stop {
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button("Encerrar").clicked() || enter {
                 if passhash::verify(self.pw.as_bytes(), &self.hash) {
-                    let _ = stop_server();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    match stop_server() {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.msg = Some((false, format!("{e:#}"))),
+                    }
                 } else {
                     self.msg = Some((false, "senha incorreta".into()));
                 }
@@ -1142,18 +1186,37 @@ fn fail(msg: String) -> eframe::Result {
 }
 
 fn main() -> eframe::Result {
-    if !ensure_elevated() {
+    let stop = std::env::args().any(|a| a == "--stop");
+    if !stop && !ensure_elevated() {
         return Ok(());
     }
-    let stop = std::env::args().any(|a| a == "--stop");
+    if stop && !is_elevated() {
+        // parar o servico exige administrador: pede o UAC antes da senha
+        if std::env::args().any(|a| a == ELEVATED_ARG) {
+            return fail(
+                "Encerrar o OpenVNC Server precisa de administrador, e esta copia \
+                 nao ficou elevada. Abra pelo menu como administrador."
+                    .into(),
+            );
+        }
+        return match relaunch_elevated(&["--stop"]) {
+            Ok(()) => Ok(()),
+            Err(e) => fail(format!(
+                "Encerrar o OpenVNC Server precisa de administrador e a elevacao (UAC) \
+                 foi recusada ou falhou: {e:#}"
+            )),
+        };
+    }
     let app = match App::load() {
         Ok(a) => a,
         Err(e) => return fail(format!("{}: {e:#}", Path::new(&config_path()).display())),
     };
     if stop {
         let Some(hash) = get_str(&app.table, "admin_password_hash") else {
-            let _ = stop_server();
-            return Ok(());
+            return match stop_server() {
+                Ok(()) => Ok(()),
+                Err(e) => fail(format!("{e:#}")),
+            };
         };
         return eframe::run_native(
             "OpenVNC",

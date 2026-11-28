@@ -15,8 +15,10 @@ mod idle;
 mod inputlock;
 mod lockout;
 mod native;
+mod notice;
 mod tray;
 mod trayipc;
+mod userctx;
 #[cfg(windows)]
 mod winsvc;
 
@@ -400,6 +402,8 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         }
         if helper {
             tray::set_helper_mode();
+            // arquivos sempre como o usuario logado, nunca como SYSTEM
+            userctx::set_session_helper();
             #[cfg(windows)]
             trayipc::serve_helper(trayipc::HelperInfo {
                 name: cfg.name.clone(),
@@ -569,6 +573,9 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
                 },
                 ca.as_deref(),
             )
+            .map_err(|e| anyhow::anyhow!("oidc: {e}"))?
+            // reuso de ticket/ID token recusado tambem depois de reiniciar
+            .with_replay_store(cfg.state_dir().join("oidc-replay"))
             .map_err(|e| anyhow::anyhow!("oidc: {e}"))?;
             tracing::info!(%issuer, "SSO OIDC ligado");
             Some(v)
@@ -754,8 +761,15 @@ fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
                     inj.pointer(p)
                 }
             };
-            if let Err(e) = r {
-                tracing::warn!("injecao falhou: {e}");
+            match r {
+                Ok(()) => {}
+                // Ctrl+Alt+Del recusado: avisa o operador e a bandeja
+                Err(openvnc_core::Error::Unsupported(m))
+                    if m.starts_with(openvnc_platform::SAS_FAILED) =>
+                {
+                    notice::publish(&m);
+                }
+                Err(e) => tracing::warn!("injecao falhou: {e}"),
             }
         }
     });

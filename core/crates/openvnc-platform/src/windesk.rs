@@ -18,9 +18,10 @@ use windows_sys::Win32::Foundation::GENERIC_ALL;
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
-    HDESK, UOI_NAME,
+    DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
@@ -105,9 +106,55 @@ pub fn sync_thread_desktop() -> bool {
     true
 }
 
+/// Valor da politica `SoftwareSASGeneration` (None = ausente). 1 = servicos,
+/// 2 = aplicativos de acessibilidade, 3 = ambos.
+fn software_sas_policy() -> Option<u32> {
+    let key: Vec<u16> = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\0"
+        .encode_utf16()
+        .collect();
+    let name: Vec<u16> = "SoftwareSASGeneration\0".encode_utf16().collect();
+    let mut v = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: nomes terminados em zero; `v` tem `len` bytes; RRF_RT_REG_DWORD
+    // garante que so um DWORD e escrito.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut v as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    (r == 0).then_some(v)
+}
+
+/// Nome da area de trabalho que recebe a entrada; None se nao pode ser
+/// aberta (sem permissao: usuario comum com a tela segura ativa).
+fn input_desktop_name() -> Option<String> {
+    // SAFETY: sem pre-condicoes; handle fechado logo abaixo.
+    let h = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if h.is_null() {
+        return None;
+    }
+    let n = desktop_name(h);
+    // SAFETY: `h` aberto acima e nao associado a nenhuma thread.
+    unsafe { CloseDesktop(h) };
+    n
+}
+
+/// Tempo maximo esperando a tela segura aparecer depois do `SendSAS`.
+const SAS_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// Pede ao Windows a sequencia de atencao segura (Ctrl+Alt+Del). Exige
-/// LocalSystem ou a politica `SoftwareSASGeneration`.
-pub fn send_sas() -> bool {
+/// LocalSystem ou a politica `SoftwareSASGeneration`. `SendSAS` nao devolve
+/// erro: o resultado e conferido vendo a area de trabalho de entrada ir
+/// para `Winlogon`. Erro = Ctrl+Alt+Del nao aconteceu (o chamador avisa o
+/// operador); `Ok` tambem quando nao da para conferir (ja estava na tela
+/// segura).
+pub fn send_sas() -> std::result::Result<(), String> {
     let lib: Vec<u16> = "sas.dll\0".encode_utf16().collect();
     // SAFETY: nome terminado em zero; so procura em System32 (nunca no
     // diretorio atual nem no PATH, contra DLL plantada); a DLL fica
@@ -120,20 +167,48 @@ pub fn send_sas() -> bool {
         )
     };
     if h.is_null() {
-        tracing::warn!("sas.dll indisponivel; Ctrl+Alt+Del nao enviado");
-        return false;
+        return Err("sas.dll indisponivel neste Windows".into());
     }
     // SAFETY: nome ASCII terminado em zero; `h` valido.
     let Some(f) = (unsafe { GetProcAddress(h, c"SendSAS".as_ptr().cast()) }) else {
-        tracing::warn!("SendSAS ausente em sas.dll");
-        return false;
+        return Err("SendSAS ausente em sas.dll".into());
     };
     // SAFETY: a assinatura documentada e `void SendSAS(BOOL AsUser)`.
     let send: unsafe extern "system" fn(i32) = unsafe { std::mem::transmute(f) };
+    let before = input_desktop_name();
+    let already_secure = before
+        .as_deref()
+        .is_none_or(|n| n.eq_ignore_ascii_case("Winlogon"));
     // SAFETY: FALSE = como servico (o auxiliar roda como LocalSystem).
     unsafe { send(0) };
-    tracing::info!("Ctrl+Alt+Del enviado (SendSAS)");
-    true
+    if already_secure {
+        // tela de login ou bloqueio: nao ha troca para conferir
+        tracing::info!("Ctrl+Alt+Del enviado (SendSAS) na tela segura");
+        return Ok(());
+    }
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < SAS_WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match input_desktop_name() {
+            // sem acesso tambem indica a tela segura (Winlogon e protegida)
+            None => return Ok(()),
+            Some(n) if n.eq_ignore_ascii_case("Winlogon") => {
+                tracing::info!("Ctrl+Alt+Del enviado (SendSAS)");
+                return Ok(());
+            }
+            Some(_) => {}
+        }
+    }
+    let why = match (follow_input_desktop(), software_sas_policy()) {
+        (true, _) | (false, Some(1 | 3)) => "o Windows ignorou o pedido".to_string(),
+        (false, p) => format!(
+            "o servidor nao roda como servico e a politica SoftwareSASGeneration \
+             (HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System) \
+             esta {}",
+            p.map_or("ausente".to_string(), |v| format!("em {v}"))
+        ),
+    };
+    Err(format!("a tela segura nao apareceu: {why}"))
 }
 
 /// Detecta Ctrl+Alt+Del nos keysyms que chegam.

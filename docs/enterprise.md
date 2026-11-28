@@ -435,15 +435,35 @@ Bandeja e auxiliar conversam só por um pipe nomeado local
   manda o conteúdo (até 64 MiB). O auxiliar sanitiza o nome e grava uma cópia
   em `<state_dir>\outbox`; ele nunca abre um caminho escolhido pelo usuário.
 - "Abrir cliente" e "Configurações" abrem como o usuário. "Parar o servidor"
-  abre `openvnc-config.exe --stop`, como o usuário: ele confere a senha de
-  administração (se houver) e para o serviço com `sc.exe stop`, o que só
-  funciona para quem tem permissão de parar o serviço (administrador, em
-  janela elevada).
+  abre `openvnc-config.exe --stop`, como o usuário: sem elevação ele pede o
+  UAC e reabre elevado; a cópia elevada confere a senha de administração (se
+  houver) e para o serviço com `sc.exe stop`. UAC recusado, ou falha ao
+  parar, mostra um erro claro (nada de fingir que parou).
 
-Limitações: outro programa do mesmo usuário pode se passar pela bandeja
-(responder perguntas ou enviar arquivos), o que não dá a ele mais
-privilégio do que o usuário já tem. O modo `--tray` fora do serviço continua
-como antes (um processo só, com o token de quem o abriu).
+Quem pode falar com o pipe (proteção contra imitação da bandeja):
+
+- O auxiliar confere, para cada cliente: mesma sessão, mesmo SID do usuário,
+  **mesmo executável** do auxiliar (`QueryFullProcessImageNameW`, caminho
+  canônico) e **mesmo processo pai** (o serviço). O auxiliar mantém aberto um
+  handle do serviço, para o PID não ser reaproveitado. Um programa do usuário
+  (mesmo uma cópia do `openvnc-server.exe` aberta à mão) tem outro pai e é
+  recusado com `cliente do pipe recusado` no `helper.log`. Se o auxiliar não
+  conseguir identificar o próprio pai, o pipe nem é criado (falha fechada).
+- A bandeja é criada com DACL própria: SYSTEM tudo; o usuário só sincroniza,
+  consulta o básico e encerra (sem `READ_CONTROL`/`WRITE_DAC` implícitos de
+  dono). Outro processo do mesmo usuário não lê a memória, não injeta código
+  nem duplica handles da bandeja.
+- **Logoff e logon** (mesmo com o mesmo número de sessão): o serviço encerra
+  a bandeja do usuário antigo e lança outra com o token novo. O auxiliar
+  vigia o usuário da sessão a cada 2 s; se o SID mudar, derruba o cliente e
+  recria o pipe com a DACL do usuário novo.
+
+Limitações que continuam: o usuário ainda pode encerrar a bandeja (ela é
+relançada); threads criadas depois pela própria bandeja usam a DACL padrão
+do token; um administrador com `SeDebugPrivilege` passa por cima das DACLs;
+na troca de usuário pode haver uma recriação a mais do pipe (inofensiva). O
+modo `--tray` fora do serviço continua como antes (um processo só, com o
+token de quem o abriu).
 
 - **Tela de login e UAC:** o auxiliar acompanha a área de trabalho de entrada
   (`Default`, `Winlogon`, prompt do UAC) e recria a captura na troca.
@@ -451,7 +471,9 @@ como antes (um processo só, com o token de quem o abriu).
   instalador grava a política
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
   `SoftwareSASGeneration = 1` (serviços podem gerar a sequência). Sem ela o
-  Windows ignora o pedido.
+  Windows ignora o pedido. Se o `SendSAS` for recusado, o auxiliar registra
+  no `helper.log`, manda um aviso ao cliente (janela "Aviso do servidor" no
+  cliente desktop) e a bandeja mostra o mesmo aviso uma vez.
 - **Troca de sessão** (troca rápida de usuário, logoff, RDP assumindo o
   console): o auxiliar é encerrado e outro sobe na sessão nova. **As conexões
   abertas caem** e o cliente precisa reconectar.
@@ -485,8 +507,49 @@ Cuidados: o auxiliar roda como SYSTEM (a bandeja não). Por isso a pasta
 de estado é `C:\ProgramData\OpenVNC\state` (defina `state_dir`), só
 gravável por Administradores e SYSTEM, e o acesso ao menu de administração
 da bandeja deve ficar protegido por `admin_password_hash`. O explorador e a
-transferência de arquivos, servidos pelo auxiliar, alcançam todo o disco:
-use `files_root` ou desligue `files_send` e `files_receive`.
+transferência de arquivos, servidos pelo auxiliar, rodam personificando o
+usuário logado no console (permissões NTFS dele, raiz no perfil dele) e são
+recusados sem usuário logado; `files_root` continua restringindo mais.
+O cache de `jti` fica em `<state_dir>\oidc-replay`.
+
+### Testes manuais do serviço
+
+Precisam de um Windows real com o serviço instalado (não rodam na CI).
+Acompanhe `C:\ProgramData\OpenVNC\logs\helper.log` e `service.log`.
+
+1. **Arquivos como o usuário.** Logado como um usuário comum, conecte com o
+   cliente desktop e abra o Explorador: a raiz deve ser `C:\Users\<usuario>`.
+   Tente abrir `C:\Windows\System32\config` e `C:\Users\<outro>` (com
+   `files_root = "C:\"`): acesso negado. Envie um arquivo: ele chega em
+   `<perfil>\Downloads\OpenVNC` com o usuário como dono
+   (`icacls`/propriedades). Crie no perfil uma junção para `C:\Windows`
+   (`mklink /J`) e tente segui-la: recusado.
+2. **Sem usuário.** Faça logoff e conecte na tela de login: o explorador
+   não é oferecido e o envio de arquivo é recusado; o log mostra
+   `arquivos desligados nesta conexao`.
+3. **Troca de usuário durante a conexão.** Com o explorador aberto, faça
+   logoff e logon com outro usuário: as operações seguintes são recusadas
+   ("o usuario da sessao mudou").
+4. **Ctrl+Alt+Del recusado.** Apague `SoftwareSASGeneration` (ou ponha 0),
+   reinicie o serviço e mande Ctrl+Alt+Del pelo cliente: o cliente mostra a
+   janela "Aviso do servidor", a bandeja mostra o aviso uma vez e o log
+   registra `Ctrl+Alt+Del nao enviado`. Restaure a política depois.
+5. **Parar pelo menu.** Como usuário administrador sem elevação, use
+   "Parar o servidor" na bandeja: aparece o UAC. Recuse: aparece o erro de
+   elevação e o serviço continua rodando. Aceite: o serviço para.
+6. **Bandeja falsa.** Com a bandeja rodando, abra à mão outra cópia
+   (`openvnc-server.exe --tray-agent`) e também uma cópia do executável em
+   outra pasta: as duas são recusadas (`cliente do pipe recusado` no log) e
+   a bandeja verdadeira continua funcionando. Com o Process Explorer, como o
+   mesmo usuário, tente abrir a memória da bandeja: acesso negado.
+7. **Logoff e logon com o mesmo número de sessão.** Usuário A logado, faça
+   logoff e logon com o usuário B no console (a sessão costuma voltar com o
+   mesmo número): o `service.log` mostra a bandeja relançada, a bandeja de B
+   conecta e o pipe tem a DACL de B (`accesschk \pipe\OpenVNC.Tray.<n>` ou
+   PowerShell `Get-Acl`). A bandeja de A não sobrevive.
+8. **Reuso de ticket após reiniciar.** Pegue um ticket do central, conecte,
+   reinicie o serviço e reapresente o mesmo ticket dentro da validade:
+   recusado como reuso.
 
 ## 8. Lista de verificação para produção
 

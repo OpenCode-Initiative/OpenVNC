@@ -30,13 +30,16 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT,
-    ERROR_NO_TOKEN, HANDLE, NO_ERROR, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, LocalFree, ERROR_CALL_NOT_IMPLEMENTED,
+    ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_NO_TOKEN, HANDLE, NO_ERROR, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TokenPrimary, TokenSessionId,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_QUERY,
+    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -98,6 +101,9 @@ pub fn error_box(msg: &str) {
 struct Signal {
     stop: bool,
     session_changed: bool,
+    /// Logon ou logoff (mesmo que o numero da sessao se repita): a bandeja
+    /// e relancada com o token do usuario novo.
+    relogon: bool,
 }
 
 struct Ctl {
@@ -109,6 +115,7 @@ static CTL: Ctl = Ctl {
     sig: Mutex::new(Signal {
         stop: false,
         session_changed: false,
+        relogon: false,
     }),
     cv: Condvar::new(),
 };
@@ -146,9 +153,19 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, exit: u32, wait_ms: u32) {
     unsafe { SetServiceStatus(h as SERVICE_STATUS_HANDLE, &st) };
 }
 
+/// `WTS_SESSION_LOGON` e `WTS_SESSION_LOGOFF` (eventos de
+/// `SERVICE_CONTROL_SESSIONCHANGE`).
+const WTS_SESSION_LOGON: u32 = 5;
+const WTS_SESSION_LOGOFF: u32 = 6;
+
+/// O evento de sessao troca o usuario (e a bandeja tem de ser refeita)?
+pub(crate) fn is_relogon(event: u32) -> bool {
+    matches!(event, WTS_SESSION_LOGON | WTS_SESSION_LOGOFF)
+}
+
 unsafe extern "system" fn handler(
     control: u32,
-    _event: u32,
+    event: u32,
     _data: *mut core::ffi::c_void,
     _ctx: *mut core::ffi::c_void,
 ) -> u32 {
@@ -159,7 +176,11 @@ unsafe extern "system" fn handler(
             NO_ERROR
         }
         SERVICE_CONTROL_SESSIONCHANGE => {
-            notify(|s| s.session_changed = true);
+            let relogon = is_relogon(event);
+            notify(|s| {
+                s.session_changed = true;
+                s.relogon |= relogon;
+            });
             NO_ERROR
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR,
@@ -350,6 +371,15 @@ fn supervise(config: Option<&Path>) {
                 break;
             }
             g.session_changed = false;
+            if std::mem::take(&mut g.relogon) {
+                // o numero da sessao pode se repetir apos logoff e logon: a
+                // bandeja velha (token do usuario antigo) nao pode ficar
+                if agent.proc.take().is_some() {
+                    tracing::info!("logon ou logoff na sessao; relancando a bandeja");
+                }
+                agent.failures = 0;
+                agent.not_before = Instant::now();
+            }
         }
         // SAFETY: sem pre-condicoes.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
@@ -475,6 +505,49 @@ impl Drop for Env {
 
 /// Lanca a bandeja na sessao `session` com o token do usuario logado.
 /// `Ok(None)` = ninguem logado (tela de login).
+/// DACL dos objetos da bandeja: SYSTEM tudo; o dono (o usuario) so
+/// sincroniza, consulta o basico e encerra. Sem `OW` o dono teria
+/// READ_CONTROL e WRITE_DAC implicitos e poderia reabrir a DACL. Assim
+/// outro processo do mesmo usuario nao abre a bandeja para ler a memoria,
+/// injetar codigo ou duplicar handles.
+const AGENT_PROCESS_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x101001;;;OW)";
+const AGENT_THREAD_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x100801;;;OW)";
+
+/// Descritor de seguranca vindo de SDDL (liberado no drop).
+struct Sd(PSECURITY_DESCRIPTOR);
+
+impl Sd {
+    fn from_sddl(sddl: &str) -> Option<Sd> {
+        let w = wide(sddl);
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: texto terminado em zero; saida liberada no drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0 && !sd.is_null()).then_some(Sd(sd))
+    }
+
+    fn attrs(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+impl Drop for Sd {
+    fn drop(&mut self) {
+        // SAFETY: alocado por ConvertStringSecurityDescriptor...; uma vez.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
 fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
     let mut tok: HANDLE = std::ptr::null_mut();
     // SAFETY: ponteiro de saida valido; exige SeTcbPrivilege (LocalSystem).
@@ -504,15 +577,23 @@ fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // diretorio de trabalho: o do executavel (nao o do servico)
     let dir = exe.parent().map(wide);
-    // SAFETY: token primario do usuario; `cmd`, `desktop`, `env` e `dir`
-    // vivem ate o retorno; sem heranca de handles (bInheritHandles = 0).
+    let psd = Sd::from_sddl(AGENT_PROCESS_SDDL);
+    let tsd = Sd::from_sddl(AGENT_THREAD_SDDL);
+    if psd.is_none() || tsd.is_none() {
+        tracing::warn!("DACL da bandeja nao montada; usando a padrao do usuario");
+    }
+    let pa = psd.as_ref().map(Sd::attrs);
+    let ta = tsd.as_ref().map(Sd::attrs);
+    // SAFETY: token primario do usuario; `cmd`, `desktop`, `env`, `dir`,
+    // `pa` e `ta` (e os descritores) vivem ate o retorno; sem heranca de
+    // handles (bInheritHandles = 0).
     if unsafe {
         CreateProcessAsUserW(
             tok.0,
             std::ptr::null(),
             cmd.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
+            pa.as_ref().map_or(std::ptr::null(), |a| a as *const _),
+            ta.as_ref().map_or(std::ptr::null(), |a| a as *const _),
             0,
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             env.0,
@@ -535,6 +616,16 @@ fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logon_e_logoff_relancam_a_bandeja() {
+        assert!(is_relogon(5));
+        assert!(is_relogon(6));
+        // conexao, desconexao, bloqueio: mesma pessoa, bandeja fica
+        for e in [1, 2, 3, 4, 7, 8] {
+            assert!(!is_relogon(e), "{e}");
+        }
+    }
 
     #[test]
     fn espera_cresce_e_satura() {

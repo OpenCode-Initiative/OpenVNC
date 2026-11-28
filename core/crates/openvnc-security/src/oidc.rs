@@ -5,11 +5,14 @@
 //!   ID token, que vai como segredo do `AuthRequest`.
 //! - Servidor: [`Verifier`] confere assinatura (RS256/ES256 pelas chaves
 //!   JWKS do provedor), `iss`, `aud`, `exp`/`nbf`, grupos exigidos e recusa
-//!   reuso do mesmo token.
+//!   reuso do mesmo token. Com [`Verifier::with_replay_store`] o cache de
+//!   reuso vai para o disco e continua valendo depois de reiniciar.
 //!
 //! As chamadas HTTP sao bloqueantes; use em `spawn_blocking`.
 
 use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -403,6 +406,160 @@ struct VerifierState {
     fetched: Option<Instant>,
     /// chave de reuso (ver [`replay_key`]) -> exp (recusa reuso).
     seen: HashMap<[u8; 32], u64>,
+    /// Copia em disco do cache de reuso (None = so memoria).
+    disk: Option<ReplayFile>,
+    /// O arquivo existia e se perdeu: recusa tudo (falha fechada).
+    disk_broken: bool,
+}
+
+/// Maximo de tokens lembrados ao mesmo tempo; acima disso novos tokens sao
+/// recusados ate os antigos expirarem (falha fechada, sem crescer sem fim).
+const MAX_REPLAY: usize = 100_000;
+/// Primeira linha do arquivo do cache de reuso.
+const REPLAY_HEADER: &str = "openvnc-oidc-replay 1";
+
+/// Cache de reuso em disco: uma linha `<chave hex> <exp>` por token,
+/// acrescentada (e gravada com `sync_data`) antes de aceitar o token. O
+/// arquivo e compactado (so entradas vivas, gravacao em `.tmp` e troca
+/// atomica) ao abrir e quando as linhas passam do dobro das entradas vivas.
+struct ReplayFile {
+    path: PathBuf,
+    file: std::fs::File,
+    /// Linhas de dados no arquivo (vivas ou nao).
+    lines: usize,
+}
+
+fn hex32(k: &[u8; 32]) -> String {
+    k.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut k = [0u8; 32];
+    for (i, b) in k.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(k)
+}
+
+/// Le o cache de reuso; linhas invalidas (gravacao cortada) sao ignoradas
+/// e entradas expiradas descartadas. Arquivo ausente = cache vazio; outro
+/// erro de leitura falha (sem o cache, um token antigo poderia voltar).
+fn load_replay(path: &Path, t: u64) -> Result<HashMap<[u8; 32], u64>, Error> {
+    let text = match std::fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return err(format!("lendo o cache de reuso {}: {e}", path.display())),
+    };
+    let mut seen = HashMap::new();
+    for line in text.lines().filter(|l| *l != REPLAY_HEADER) {
+        let mut it = line.split(' ');
+        let (Some(k), Some(exp), None) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let (Some(k), Ok(exp)) = (unhex32(k), exp.parse::<u64>()) else {
+            continue;
+        };
+        if exp.saturating_add(LEEWAY) >= t {
+            seen.insert(k, exp);
+        }
+    }
+    Ok(seen)
+}
+
+impl ReplayFile {
+    /// Reescreve o arquivo so com `seen` e reabre para acrescentar.
+    fn compact(path: &Path, seen: &HashMap<[u8; 32], u64>) -> Result<Self, Error> {
+        let io = |e: std::io::Error| Error(format!("gravando o cache de reuso: {e}"));
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        let mut body = String::with_capacity(seen.len() * 80 + 32);
+        body.push_str(REPLAY_HEADER);
+        body.push('\n');
+        for (k, exp) in seen {
+            body.push_str(&format!("{} {exp}\n", hex32(k)));
+        }
+        let tmp = path.with_extension("tmp");
+        {
+            let mut f = std::fs::File::create(&tmp).map_err(io)?;
+            f.write_all(body.as_bytes()).map_err(io)?;
+            f.sync_all().map_err(io)?;
+        }
+        std::fs::rename(&tmp, path).map_err(io)?;
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(io)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            lines: seen.len(),
+        })
+    }
+
+    /// Acrescenta uma entrada e espera chegar ao disco.
+    fn append(&mut self, k: &[u8; 32], exp: u64) -> std::io::Result<()> {
+        self.file
+            .write_all(format!("{} {exp}\n", hex32(k)).as_bytes())?;
+        self.file.sync_data()?;
+        self.lines += 1;
+        Ok(())
+    }
+}
+
+impl VerifierState {
+    /// Registra o token; recusa reuso, cache cheio e falha de gravacao.
+    fn remember(&mut self, key: [u8; 32], exp: u64, t: u64) -> Result<(), Error> {
+        self.seen.retain(|_, e| e.saturating_add(LEEWAY) >= t);
+        if self.seen.contains_key(&key) {
+            return err("token ja usado (reuso recusado)");
+        }
+        if self.seen.len() >= MAX_REPLAY {
+            return err("cache de reuso cheio; tente de novo em alguns minutos");
+        }
+        if self.disk_broken {
+            return err("token recusado: cache de reuso em disco indisponivel");
+        }
+        self.seen.insert(key, exp);
+        let Some(d) = self.disk.as_mut() else {
+            return Ok(());
+        };
+        // o token ja fica marcado na memoria; sem copia em disco ele seria
+        // aceito de novo depois de reiniciar, entao e recusado agora
+        if let Err(e) = d.append(&key, exp) {
+            return err(format!(
+                "token recusado: cache de reuso nao gravado em {}: {e}",
+                d.path.display()
+            ));
+        }
+        if d.lines > 2 * self.seen.len() + 1024 {
+            // fecha o arquivo antes de troca-lo (Windows)
+            let old = self.disk.take().expect("disk presente");
+            let ReplayFile { path, file, lines } = old;
+            drop(file);
+            match ReplayFile::compact(&path, &self.seen) {
+                Ok(n) => self.disk = Some(n),
+                Err(e) => {
+                    // o token ja esta no arquivo antigo: segue com ele
+                    eprintln!("aviso: {}", e.0);
+                    let file = std::fs::OpenOptions::new().append(true).open(&path);
+                    match file {
+                        Ok(file) => self.disk = Some(ReplayFile { path, file, lines }),
+                        Err(e) => {
+                            // sem arquivo nao ha como lembrar depois de
+                            // reiniciar: os proximos tokens serao recusados
+                            eprintln!("aviso: cache de reuso indisponivel: {e}");
+                            self.disk_broken = true;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Verificador do servidor (compartilhavel entre conexoes).
@@ -439,8 +596,27 @@ impl Verifier {
                 jwks: Jwks::default(),
                 fetched: None,
                 seen: HashMap::new(),
+                disk: None,
+                disk_broken: false,
             }),
         })
+    }
+
+    /// Guarda o cache de reuso em `path` (por exemplo
+    /// `<state_dir>/oidc-replay`): tokens ja aceitos continuam recusados
+    /// depois de reiniciar o servidor, ate expirarem. Se a gravacao falhar
+    /// numa verificacao, o token e recusado (falha fechada). O arquivo deve
+    /// ficar numa pasta so do servico; um processo por arquivo.
+    pub fn with_replay_store(self, path: impl Into<PathBuf>) -> Result<Self, Error> {
+        let path = path.into();
+        let seen = load_replay(&path, now())?;
+        let disk = ReplayFile::compact(&path, &seen)?;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.seen.extend(seen);
+            st.disk = Some(disk);
+        }
+        Ok(self)
     }
 
     /// Politica configurada.
@@ -500,10 +676,7 @@ impl Verifier {
             }
         }
         let mut st = self.state.lock().unwrap();
-        st.seen.retain(|_, exp| *exp + LEEWAY >= t);
-        if st.seen.insert(id.replay_key, id.exp).is_some() {
-            return err("token ja usado (reuso recusado)");
-        }
+        st.remember(id.replay_key, id.exp, t)?;
         Ok(id)
     }
 }
@@ -814,6 +987,90 @@ mod tests {
             st.fetched = Some(Instant::now());
         }
         v
+    }
+
+    #[test]
+    fn reuso_recusado_depois_de_reiniciar() {
+        let (kp, jwks) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("estado").join("oidc-replay");
+        let h = serde_json::json!({"alg": "ES256", "kid": "k1"});
+        let tok = sign(&kp, h.clone(), claims(now()));
+        let outro = sign(&kp, h, claims(now() + 1));
+        {
+            let v = verifier(policy(), jwks.clone())
+                .with_replay_store(&path)
+                .unwrap();
+            assert_eq!(v.verify(tok.as_bytes()).unwrap().user, "alice");
+        }
+        // "reinicio": verificador novo, mesmo arquivo
+        let v = verifier(policy(), jwks.clone())
+            .with_replay_store(&path)
+            .unwrap();
+        let e = v.verify(tok.as_bytes()).unwrap_err();
+        assert!(e.0.contains("reuso"), "{e}");
+        assert!(v.verify(outro.as_bytes()).is_ok());
+        // sem o arquivo (so memoria) o token voltaria a valer
+        let mem = verifier(policy(), jwks);
+        assert!(mem.verify(tok.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn cache_em_disco_descarta_expirados_e_linhas_ruins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oidc-replay");
+        let t = now();
+        let vivo = [7u8; 32];
+        let velho = [9u8; 32];
+        let texto = format!(
+            "{REPLAY_HEADER}\n{} {}\n{} {}\nlixo\n{} abc\n{}",
+            hex32(&vivo),
+            t + 300,
+            hex32(&velho),
+            t - LEEWAY - 10,
+            hex32(&[1u8; 32]),
+            &hex32(&[2u8; 32])[..40], // linha cortada no meio
+        );
+        std::fs::write(&path, texto).unwrap();
+        let seen = load_replay(&path, t).unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen.get(&vivo), Some(&(t + 300)));
+        // ao abrir, o arquivo e compactado so com o vivo
+        let v = Verifier::new(policy(), None)
+            .unwrap()
+            .with_replay_store(&path)
+            .unwrap();
+        let escrito = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            escrito,
+            format!("{REPLAY_HEADER}\n{} {}\n", hex32(&vivo), t + 300)
+        );
+        assert!(!path.with_extension("tmp").exists());
+        // a chave carregada e recusada
+        let mut st = v.state.lock().unwrap();
+        assert!(st.remember(vivo, t + 300, t).is_err());
+        assert!(st.remember([3u8; 32], t + 300, t).is_ok());
+        drop(st);
+        let escrito = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(escrito.lines().count(), 3);
+    }
+
+    #[test]
+    fn cache_de_reuso_tem_limite() {
+        let v = Verifier::new(policy(), None).unwrap();
+        let mut st = v.state.lock().unwrap();
+        let t = now();
+        for i in 0..MAX_REPLAY as u32 {
+            let mut k = [0u8; 32];
+            k[..4].copy_from_slice(&i.to_le_bytes());
+            st.seen.insert(k, t + 300);
+        }
+        let e = st.remember([0xffu8; 32], t + 300, t).unwrap_err();
+        assert!(e.0.contains("cheio"), "{e}");
+        // expirados liberam espaco
+        assert!(st
+            .remember([0xffu8; 32], t + 300, t + 300 + LEEWAY + 1)
+            .is_ok());
     }
 
     /// Troca `s` por `n - s` (assinatura ES256 maleavel, ainda valida).

@@ -584,6 +584,8 @@ async fn handshake(
     if sh.input.is_some() {
         ours.push(capability::INPUT_LOCK);
         ours.push(capability::SCREEN_SELECT);
+        // avisos sobre a entrada (ex.: Ctrl+Alt+Del recusado)
+        ours.push(capability::NOTICE);
     }
     let caps: Vec<u32> = capabilities
         .iter()
@@ -704,10 +706,17 @@ async fn session(
         close(ctrl, close_code::AUTH_FAILED, "recusado pelo usuario local").await;
         bail!("recusado pelo usuario local");
     }
+    // no auxiliar SYSTEM, arquivos so como o usuario logado (sem usuario:
+    // recusados); fora dele, o token do processo
+    let file_user = crate::userctx::FileUser::for_connection();
     let files_ok = caps.contains(&capability::FILE_TRANSFER) && perms.has("files");
     let mut inbound = (files_ok && sh.cfg.files_receive).then(|| {
         openvnc_client::files::Inbound::new(
-            sh.cfg.files_dir(),
+            crate::userctx::inbound_dir(
+                sh.cfg.files_dir.as_deref(),
+                file_user.profile(),
+                sh.cfg.files_dir(),
+            ),
             sh.cfg.files_max_mb.saturating_mul(1024 * 1024),
         )
     });
@@ -715,9 +724,13 @@ async fn session(
     let mut offers = (files_ok && sh.cfg.files_send).then(crate::files::subscribe);
     let fsx = crate::fsexplorer::Explorer::new(
         &sh.cfg,
-        caps.contains(&capability::FS_EXPLORER) && perms.has("files"),
+        caps.contains(&capability::FS_EXPLORER) && perms.has("files") && file_user.available(),
+        file_user.profile(),
     );
     let lock_ok = control && sh.input.is_some() && caps.contains(&capability::INPUT_LOCK);
+    // so quem controla recebe avisos (eles falam da entrada que mandou)
+    let mut notices =
+        (control && caps.contains(&capability::NOTICE)).then(crate::notice::subscribe);
     let mut lock: Option<Locked> = None;
     let mut last_seen = std::time::Instant::now();
     let mut idle = crate::idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
@@ -804,7 +817,7 @@ async fn session(
                 Some(Message::Close { .. }) => return Ok(()),
                 Some(Message::FileOffer { id, name, size }) => {
                     let r = match &mut inbound {
-                        Some(i) => i.offer(id, &name, size),
+                        Some(i) => file_user.run(|| i.offer(id, &name, size)).and_then(|r| r),
                         None => Err("recebimento de arquivos desabilitado".into()),
                     };
                     match &r {
@@ -815,13 +828,13 @@ async fn session(
                 }
                 Some(Message::FileChunk { id, offset, data }) => {
                     let Some(i) = &mut inbound else { bail!("FILE_CHUNK sem transferencia") };
-                    if let Err(e) = i.chunk(id, offset, &data) {
+                    if let Err(e) = file_user.run(|| i.chunk(id, offset, &data)).and_then(|r| r) {
                         tracing::warn!(%peer, "arquivo {id} descartado: {e}");
                     }
                 }
                 Some(Message::FileEnd { id, sha256 }) => {
                     let Some(i) = &mut inbound else { bail!("FILE_END sem transferencia") };
-                    match i.end(id, &sha256) {
+                    match file_user.run(|| i.end(id, &sha256)).and_then(|r| r) {
                         Ok(f) => {
                             let path = f.path.display().to_string();
                             tracing::info!(%peer, "arquivo recebido: {path}");
@@ -832,7 +845,10 @@ async fn session(
                 }
                 Some(Message::FileAccept { id, accept }) => outbound.answer(id, accept, ctrl.clone()),
                 Some(Message::FsRequest { id, op }) => {
-                    let reply = tokio::task::block_in_place(|| fsx.handle(&op));
+                    // sincrono e na mesma thread: a personificacao nao
+                    // atravessa nenhum await
+                    let reply = tokio::task::block_in_place(|| file_user.run(|| fsx.handle(&op)))
+                        .unwrap_or_else(|message| openvnc_protocol::FsReply::Error { message });
                     crate::fsexplorer::audit(&sh.audit, peer, &user, &op, &reply);
                     ctrl.send(Message::FsResponse { id, reply }).await?;
                 }
@@ -884,6 +900,13 @@ async fn session(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => offers = None,
+                }
+            }
+            n = async { notices.as_mut().expect("guardado").recv().await }, if notices.is_some() => {
+                match n {
+                    Ok(text) => ctrl.send(Message::Notice { text }).await?,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => notices = None,
                 }
             }
             _ = tokio::time::sleep(REFINE_AFTER), if video.lossy && seq - acked < WINDOW => {

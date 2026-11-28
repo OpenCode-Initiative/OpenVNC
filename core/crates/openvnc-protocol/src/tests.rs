@@ -278,6 +278,9 @@ fn fs_samples() -> Vec<Message> {
         on: false,
         reason: "nao suportado".into(),
     });
+    v.push(Message::Notice {
+        text: "Ctrl+Alt+Del nao enviado".into(),
+    });
     v
 }
 

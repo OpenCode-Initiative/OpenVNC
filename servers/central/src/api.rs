@@ -14,12 +14,72 @@ use openvnc_security::audit::AuditLog;
 use openvnc_security::oidc::SCOPE_MACHINE;
 use openvnc_security::passhash;
 
-use crate::ad::{self, Ad, AdError};
-use crate::config::Config;
+use crate::ad::{self, Ad, AdError, LoginName};
+use crate::config::{Config, UserPrecedence};
 use crate::http::{html_escape, Request, Response};
 use crate::negotiate::{self, NegError};
 use crate::store::{valid_name, Store};
 use crate::token::{random_token, Signer, TicketReq};
+
+/// Resultado da consulta ao AD quando o nome existe nos dois lados.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    NotAsked,
+    Exists,
+    Missing,
+    Unavailable,
+}
+
+/// Para onde vai um login por senha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Local,
+    Ad,
+    Deny,
+    Unavailable,
+    /// precisa consultar o AD antes de decidir
+    NeedProbe,
+}
+
+impl Route {
+    fn as_str(self) -> &'static str {
+        match self {
+            Route::Local => "local",
+            Route::Ad => "ad",
+            Route::Deny => "negado",
+            Route::Unavailable => "ad_indisponivel",
+            Route::NeedProbe => "consultar_ad",
+        }
+    }
+}
+
+/// Decide entre usuario local e AD (`user_precedence`), sem efeitos.
+/// `ad_name`: o nome tem forma de conta do AD. Na duvida (AD fora do ar),
+/// fecha: nunca cai para o local quando a conta pode existir no AD.
+fn route(
+    prec: UserPrecedence,
+    ad_on: bool,
+    local_exists: bool,
+    ad_name: bool,
+    probe: Probe,
+) -> Route {
+    if !ad_on {
+        return Route::Local;
+    }
+    if !local_exists {
+        return Route::Ad;
+    }
+    if !ad_name || prec == UserPrecedence::Local {
+        return Route::Local;
+    }
+    match probe {
+        Probe::NotAsked => Route::NeedProbe,
+        Probe::Exists if prec == UserPrecedence::Deny => Route::Deny,
+        Probe::Exists => Route::Ad,
+        Probe::Missing => Route::Local,
+        Probe::Unavailable => Route::Unavailable,
+    }
+}
 
 /// Validade do codigo de dispositivo.
 const DEVICE_TTL: Duration = Duration::from_secs(600);
@@ -362,16 +422,93 @@ impl App {
         }
     }
 
-    /// Login por senha: usuario local (se habilitado e existente) ou AD.
+    /// Decisao de `user_precedence` (auditoria e log; nunca a senha).
+    fn precedence_event(
+        &self,
+        user: &str,
+        ip: IpAddr,
+        flow: &str,
+        prec: UserPrecedence,
+        r: Route,
+        why: &str,
+    ) {
+        let decision = r.as_str();
+        tracing::info!(
+            "precedencia {} para {user}: {decision} ({why})",
+            prec.as_str()
+        );
+        self.rec(
+            "central_user_precedence",
+            &[
+                ("user", user),
+                ("ip", &ip.to_string()),
+                ("flow", flow),
+                ("precedence", prec.as_str()),
+                ("decision", decision),
+                ("reason", why),
+            ],
+        );
+    }
+
+    /// Login por senha: usuario local ou AD conforme `user_precedence`.
     fn authenticate(&self, input: &str, pw: &str, ip: IpAddr, flow: &str) -> Result<Who, Response> {
         let local =
             self.cfg.local_enabled() && valid_name(input) && self.store().users.contains_key(input);
-        let Some(ad) = self.ad.as_ref().filter(|_| !local) else {
-            self.check_password(input, pw, ip, flow)?;
-            return self.resolve(input, "local");
+        let ad = self.ad.as_ref();
+        let name = ad.and_then(|a| a.parse(input));
+        let prec = self.cfg.user_precedence;
+        let mut r = route(prec, ad.is_some(), local, name.is_some(), Probe::NotAsked);
+        if r == Route::NeedProbe {
+            // nome nos dois lados: consulta o AD antes de escolher
+            if let Some(s) = self.blocked(input, ip) {
+                self.audit_login(input, input, ip, "local", flow, "bloqueado", "bloqueada");
+                return Err(Self::too_many(s));
+            }
+            let probe = match (ad, &name) {
+                (Some(a), Some(n)) => match a.exists(n) {
+                    Ok(true) | Err(AdError::Denied(_)) => Probe::Exists,
+                    Ok(false) => Probe::Missing,
+                    Err(AdError::Unavailable(e)) => {
+                        tracing::warn!("AD indisponivel ao conferir {input}: {e}");
+                        Probe::Unavailable
+                    }
+                    Err(AdError::BadCredentials) => Probe::Unavailable,
+                },
+                _ => Probe::Unavailable,
+            };
+            r = route(prec, true, true, true, probe);
+            let why = match r {
+                Route::Local => "ausente_no_ad",
+                Route::Ad => "existe_no_ad",
+                Route::Deny => "colisao",
+                Route::Unavailable | Route::NeedProbe => "ad_indisponivel",
+            };
+            self.precedence_event(input, ip, flow, prec, r, why);
+        } else if local && name.is_some() {
+            self.precedence_event(input, ip, flow, prec, r, "local_explicito");
+        }
+        let ad = match (r, ad) {
+            (Route::Local, _) | (Route::Ad, None) => {
+                self.check_password(input, pw, ip, flow)?;
+                return self.resolve(input, "local");
+            }
+            (Route::Deny, _) => {
+                // conta para o bloqueio (cada tentativa consulta o AD)
+                self.mark(input, ip, false);
+                self.audit_login(input, input, ip, "local", flow, "falha", "colisao");
+                return Err(Response::error(401, "usuario ou senha invalidos"));
+            }
+            (Route::Unavailable | Route::NeedProbe, _) => {
+                self.audit_login(input, input, ip, "local", flow, "falha", "ad_indisponivel");
+                return Err(Response::error(
+                    503,
+                    "diretorio indisponivel, tente de novo",
+                ));
+            }
+            (Route::Ad, Some(ad)) => ad,
         };
         let c = ad.cfg();
-        let Some((sam, id)) = ad::normalize(input, &c.domain, &c.netbios) else {
+        let Some(name) = name else {
             self.mark(input, ip, false);
             self.audit_login(
                 input,
@@ -384,12 +521,36 @@ impl App {
             );
             return Err(Response::error(401, "usuario ou senha invalidos"));
         };
-        let disp = ad::display(&sam, &c.netbios);
-        if let Some(s) = self.blocked(&id, ip) {
-            self.audit_login(&id, &disp, ip, "ldap", flow, "bloqueado", "bloqueada");
+        let key = name.key().to_owned();
+        if let Some(s) = self.blocked(&key, ip) {
+            self.audit_login(&key, &key, ip, "ldap", flow, "bloqueado", "bloqueada");
             return Err(Self::too_many(s));
         }
-        match ad.login(input, pw) {
+        // UPN: sAMAccountName real pela conta de servico
+        let (sam, id) = match ad.resolve(&name) {
+            Ok(v) => v,
+            Err(AdError::Unavailable(e)) => {
+                tracing::warn!("AD indisponivel ao resolver {key}: {e}");
+                self.audit_login(&key, &key, ip, "ldap", flow, "falha", "ad_indisponivel");
+                return Err(Response::error(
+                    503,
+                    "diretorio indisponivel, tente de novo",
+                ));
+            }
+            Err(e) => {
+                self.mark(&key, ip, false);
+                self.audit_login(&key, &key, ip, "ldap", flow, "falha", e.reason());
+                return Err(Response::error(401, "usuario ou senha invalidos"));
+            }
+        };
+        let disp = ad::display(&sam, &c.netbios);
+        if id != key {
+            if let Some(s) = self.blocked(&id, ip) {
+                self.audit_login(&id, &disp, ip, "ldap", flow, "bloqueado", "bloqueada");
+                return Err(Self::too_many(s));
+            }
+        }
+        match ad.login_as(&sam, &id, pw) {
             Ok(u) => {
                 self.mark(&id, ip, true);
                 self.audit_login(&u.id, &u.display, ip, "ldap", flow, "ok", "");
@@ -695,10 +856,11 @@ impl App {
         // SSPI devolve DOMINIO\usuario; GSSAPI devolve usuario@REALM
         let parsed = if acc.name.contains('\\') {
             ad::normalize(&acc.name, &c.domain, &c.netbios)
+                .map(|(sam, id)| LoginName::Sam { sam, id })
         } else {
-            ad::from_principal(&acc.name, &k.realm, &c.domain)
+            ad::from_principal(&acc.name, &k.realm, &c.domain, &c.upn_suffixes)
         };
-        let Some((sam, id)) = parsed else {
+        let Some(name) = parsed else {
             self.audit_login(
                 &acc.name,
                 &acc.name,
@@ -709,6 +871,29 @@ impl App {
                 "realm_invalido",
             );
             return challenge(401, "principal fora do dominio configurado");
+        };
+        // principal com UPN: sAMAccountName real pela conta de servico
+        let (sam, id) = match ad.resolve(&name) {
+            Ok(v) => v,
+            Err(AdError::Unavailable(d)) => {
+                let key = name.key();
+                tracing::warn!("AD indisponivel ao resolver o principal {key}: {d}");
+                self.audit_login(
+                    key,
+                    key,
+                    r.peer,
+                    "kerberos",
+                    flow,
+                    "falha",
+                    "ad_indisponivel",
+                );
+                return Response::error(503, "diretorio indisponivel, tente de novo");
+            }
+            Err(e) => {
+                let key = name.key();
+                self.audit_login(key, key, r.peer, "kerberos", flow, "falha", e.reason());
+                return challenge(401, "conta sem acesso ao central");
+            }
         };
         let disp = ad::display(&sam, &c.netbios);
         match ad.after_kerberos(&sam, &id) {
@@ -1257,6 +1442,32 @@ fn page(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn precedencia_local_ad() {
+        use Probe::*;
+        use UserPrecedence::{Ad as PA, Deny as PD, Local as PL};
+        for p in [PA, PL, PD] {
+            // sem AD: sempre local
+            assert_eq!(route(p, false, true, true, NotAsked), Route::Local);
+            // sem usuario local: sempre AD
+            assert_eq!(route(p, true, false, true, NotAsked), Route::Ad);
+            // nome que nao e de conta do AD: local
+            assert_eq!(route(p, true, true, false, NotAsked), Route::Local);
+        }
+        // "local": comportamento antigo, sem consultar o AD
+        for pr in [NotAsked, Exists, Missing, Unavailable] {
+            assert_eq!(route(PL, true, true, true, pr), Route::Local);
+        }
+        for p in [PA, PD] {
+            assert_eq!(route(p, true, true, true, NotAsked), Route::NeedProbe);
+            assert_eq!(route(p, true, true, true, Missing), Route::Local);
+            // AD fora do ar: fecha
+            assert_eq!(route(p, true, true, true, Unavailable), Route::Unavailable);
+        }
+        assert_eq!(route(PA, true, true, true, Exists), Route::Ad);
+        assert_eq!(route(PD, true, true, true, Exists), Route::Deny);
+    }
 
     #[test]
     fn catalogo_descarta_senha_e_campos_estranhos() {

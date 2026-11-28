@@ -44,7 +44,8 @@ Meta: o central deixa de ter usuários próprios e passa a confiar no AD.
 - [x] **P1** Cache curto dos grupos com revalidação no momento do ticket (remoção do grupo vale em minutos, não na próxima sessão).
 - [ ] **P1** Lista de máquinas vinda do AD (OU de computadores) em vez de cadastro manual.
 - [x] **P1** Usuários locais do central só para emergência ("break glass"), desligados por padrão e auditados.
-- [ ] **P2** Vários domínios e florestas (relações de confiança), UPN e `DOMINIO\usuario`.
+- [x] **P1** UPN diferente do `sAMAccountName` resolvido pelo LDAP (senha e Kerberos), `spn` conferido no ticket e precedência local x AD configurável (`user_precedence`). (código pronto, falta teste manual em domínio real)
+- [ ] **P2** Vários domínios e florestas (relações de confiança) e `DOMINIO\usuario`.
 
 Critério de pronto: um usuário do AD no grupo `VNC-Suporte` acessa só as máquinas
 mapeadas; ao sair do grupo ou ter a conta desabilitada, o próximo ticket é negado.
@@ -100,7 +101,12 @@ grupo é recusada.
 - [x] **P0** Servidor do Windows como **serviço do sistema** (hoje é tarefa agendada no logon): funciona antes do login, na tela bloqueada e na troca de usuário. (código pronto, falta teste manual)
 - [x] **P0** Captura e entrada na área de trabalho segura (tela de login, UAC, Ctrl+Alt+Del via `SendSAS`), com um processo auxiliar por sessão (`WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`). (código pronto, falta teste manual na tela de login e no UAC)
 - [ ] **P0** Cadastro automático do host no central usando a conta de computador do AD ou certificado do AD CS (fim do segredo copiado à mão).
-- [ ] **P1** `jti` dos tickets guardado em disco (hoje só em memória: reiniciar o host permite reuso dentro da validade).
+- [x] **P1** `jti` dos tickets guardado em disco (`<state_dir>\oidc-replay`, com validade, limpeza e falha fechada).
+- [x] **P0** Explorador e transferência de arquivos do serviço rodando como o usuário logado (personificação por operação, raiz no perfil, recusa sem usuário). (código pronto, falta teste manual)
+- [x] **P1** Aviso ao cliente e à bandeja quando o `SendSAS` falha. (código pronto, falta teste manual)
+- [x] **P1** `openvnc-config --stop` pede o UAC ou falha com mensagem clara. (código pronto, falta teste manual)
+- [x] **P1** Pipe da bandeja: confere executável e processo pai do cliente, DACL da bandeja, recriação do pipe e da bandeja a cada logon e logoff. (código pronto, falta teste manual)
+- [ ] **P2** Seguir o redirecionamento da pasta Downloads (pasta conhecida) no recebimento de arquivos do serviço.
 - [ ] **P1** Instalador cria regra de firewall liberando a porta só para as redes da VPN.
 - [ ] **P1** Certificado do host emitido pela CA interna e renovado automaticamente.
 - [ ] **P1** Canal de área de transferência (permissão `clipboard` existe no central mas ainda não é aplicada).

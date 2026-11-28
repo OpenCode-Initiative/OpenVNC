@@ -2,9 +2,16 @@
 //! auxiliar (SYSTEM, sem interface) e o agente da bandeja (usuario logado).
 //!
 //! O auxiliar cria `\\.\pipe\OpenVNC.Tray.<sessao>` (so local, uma
-//! instancia, DACL com SYSTEM e o usuario da sessao) e confere o cliente
-//! (mesma sessao, mesmo usuario). O agente faz todos os pedidos; o auxiliar
-//! so responde, um pedido por vez:
+//! instancia, DACL com SYSTEM e o usuario da sessao) e confere o cliente:
+//! mesma sessao, mesmo usuario, mesmo executavel do servico e processo pai
+//! igual ao do auxiliar (o proprio servico). Outro processo do usuario nao
+//! consegue se passar pela bandeja: ele nao tem como ter o servico como pai
+//! (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` exige acesso ao processo do
+//! servico, que so SYSTEM e administradores tem) e o processo da bandeja e
+//! criado com DACL que nega ao usuario abrir, ler ou escrever na memoria
+//! dele. O pipe e recriado (com a DACL nova) sempre que o usuario da sessao
+//! muda, mesmo que o numero da sessao se repita. O agente faz todos os
+//! pedidos; o auxiliar so responde, um pedido por vez:
 //!
 //! - `Poll`: devolve o estado (nome, porta, clientes, envio, senha de
 //!   admin) e as perguntas de aprovacao abertas;
@@ -70,6 +77,10 @@ pub struct Status {
     pub admin: bool,
     /// Perguntas abertas: (id, texto).
     pub asks: Vec<(u64, String)>,
+    /// Numero do ultimo aviso (0 = nenhum); cresce a cada aviso novo.
+    pub notice_id: u64,
+    /// Texto do ultimo aviso (ex.: Ctrl+Alt+Del recusado).
+    pub notice: String,
 }
 
 /// Pedido do agente.
@@ -302,6 +313,8 @@ impl Resp {
                     p.extend_from_slice(&id.to_le_bytes());
                     put_str(&mut p, label, MAX_LABEL);
                 }
+                p.extend_from_slice(&s.notice_id.to_le_bytes());
+                put_str(&mut p, &s.notice, MAX_LABEL);
                 T_STATUS
             }
             Resp::Ok => T_OK,
@@ -331,6 +344,8 @@ impl Resp {
                 for _ in 0..n {
                     asks.push((c.u64()?, c.str(MAX_LABEL)?));
                 }
+                let notice_id = c.u64()?;
+                let notice = c.str(MAX_LABEL)?;
                 Resp::Status(Status {
                     name,
                     port,
@@ -338,6 +353,8 @@ impl Resp {
                     send,
                     admin,
                     asks,
+                    notice_id,
+                    notice,
                 })
             }
             T_OK => Resp::Ok,
@@ -545,6 +562,7 @@ pub struct HelperInfo {
 pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
     match req {
         Req::Poll => {
+            let (notice_id, notice) = crate::notice::last();
             let mut g = lock(&ASKS);
             g.touch();
             Resp::Status(Status {
@@ -554,6 +572,8 @@ pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
                 send: crate::files::sending_enabled(),
                 admin: info.admin,
                 asks: g.pending(),
+                notice_id,
+                notice,
             })
         }
         Req::Answer { id, yes } => {
@@ -580,6 +600,52 @@ pub fn handle(req: Req, info: &HelperInfo, seq: &mut u64) -> Resp {
     }
 }
 
+/// Mesmo arquivo? Compara caminhos ja canonicos sem caixa (NTFS nao
+/// diferencia maiusculas) e sem o prefixo `\\?\`.
+pub fn same_exe(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let s = p.to_string_lossy();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        s.replace('/', "\\").to_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+/// Confere a origem do cliente do pipe: mesmo executavel do auxiliar e
+/// mesmo processo pai (o servico). `client_parent` None = processo nao
+/// encontrado na lista.
+pub fn check_origin(
+    client_exe: &Path,
+    client_parent: Option<u32>,
+    our_exe: &Path,
+    our_parent: u32,
+) -> Result<(), String> {
+    if !same_exe(client_exe, our_exe) {
+        return Err(format!(
+            "executavel do cliente ({}) nao e o do servico",
+            client_exe.display()
+        ));
+    }
+    match client_parent {
+        Some(p) if p == our_parent => Ok(()),
+        Some(p) => Err(format!(
+            "processo pai do cliente ({p}) nao e o servico ({our_parent})"
+        )),
+        None => Err("processo pai do cliente desconhecido".into()),
+    }
+}
+
+/// Decide se o aviso do `Status` e novo para a bandeja. O primeiro estado
+/// (ou o primeiro depois de reconectar a um auxiliar reiniciado, cujo numero
+/// voltou) so marca a base, sem mostrar.
+pub fn new_notice(last: &mut Option<u64>, id: u64, text: &str) -> Option<String> {
+    let prev = last.replace(id);
+    match prev {
+        Some(p) if id > p => Some(sanitize_label(text)).filter(|t| !t.is_empty()),
+        _ => None,
+    }
+}
+
 #[cfg(windows)]
 pub use win::{run_agent, serve_helper};
 
@@ -588,8 +654,12 @@ pub use win::{run_agent, serve_helper};
 #[allow(unsafe_code)]
 mod win {
     use super::{handle, sanitize_label, HelperInfo, Req, Resp, Status, ASKS};
+    use std::ffi::OsString;
     use std::io;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -611,6 +681,10 @@ mod win {
         FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
     };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         GetNamedPipeClientSessionId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
@@ -618,7 +692,8 @@ mod win {
     };
     use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -679,7 +754,7 @@ mod win {
         }
     }
 
-    fn current_session() -> u32 {
+    pub(crate) fn current_session() -> u32 {
         let mut s = u32::MAX;
         // SAFETY: ponteiro de saida valido.
         unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut s) };
@@ -687,7 +762,7 @@ mod win {
     }
 
     /// SID (texto `S-1-5-...`) do usuario do token.
-    fn token_sid(tok: HANDLE) -> Option<String> {
+    pub(crate) fn token_sid(tok: HANDLE) -> Option<String> {
         let mut need = 0u32;
         // SAFETY: consulta de tamanho com buffer nulo.
         unsafe { GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut need) };
@@ -726,7 +801,7 @@ mod win {
     }
 
     /// SID do usuario logado na sessao (None = tela de login).
-    fn session_user_sid(session: u32) -> Option<String> {
+    pub(crate) fn session_user_sid(session: u32) -> Option<String> {
         let mut tok: HANDLE = null_mut();
         // SAFETY: saida valida; exige SeTcbPrivilege (o auxiliar e SYSTEM).
         if unsafe { WTSQueryUserToken(session, &mut tok) } == 0 {
@@ -790,8 +865,94 @@ mod win {
         Ok(Owned(h))
     }
 
-    /// Confere o cliente: mesma sessao e mesmo usuario da sessao.
-    fn verify_client(pipe: &Owned, session: u32, user: &str) -> Result<(), String> {
+    /// Processo pai de `pid` (lista do Toolhelp).
+    fn parent_pid(pid: u32) -> Option<u32> {
+        // SAFETY: sem pre-condicoes; handle fechado pelo Owned.
+        let snap = Owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
+        if snap.0.is_null() || snap.0 == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: estrutura POD; dwSize preenchido abaixo.
+        let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: snapshot valido; `e` com dwSize correto.
+        let mut ok = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+        while ok {
+            if e.th32ProcessID == pid {
+                return Some(e.th32ParentProcessID);
+            }
+            // SAFETY: idem.
+            ok = unsafe { Process32NextW(snap.0, &mut e) } != 0;
+        }
+        None
+    }
+
+    /// Caminho do executavel do processo (aberto com QUERY_LIMITED).
+    fn image_path(proc: HANDLE) -> Option<PathBuf> {
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut n = buf.len() as u32;
+        // SAFETY: handle valido; buffer com `n` posicoes.
+        if unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) }
+            == 0
+        {
+            return None;
+        }
+        let p = PathBuf::from(OsString::from_wide(&buf[..n as usize]));
+        Some(std::fs::canonicalize(&p).unwrap_or(p))
+    }
+
+    /// Quem pode ser a bandeja: o mesmo executavel deste auxiliar, filho do
+    /// mesmo pai (o servico). Guarda um handle do pai: enquanto ele esta
+    /// aberto o PID do servico nao pode ser reutilizado por outro processo.
+    struct Origin {
+        exe: PathBuf,
+        parent: u32,
+        _parent_handle: Owned,
+    }
+
+    impl Origin {
+        fn load() -> Result<Origin, String> {
+            let exe = std::env::current_exe().map_err(|e| format!("executavel: {e}"))?;
+            let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+            // SAFETY: sem pre-condicoes.
+            let me = unsafe { GetCurrentProcessId() };
+            let parent = parent_pid(me).ok_or("processo pai do auxiliar nao encontrado")?;
+            // SAFETY: so consulta e espera; handle fechado pelo Owned.
+            let h = Owned(unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    parent,
+                )
+            });
+            if h.0.is_null() {
+                return Err(format!("OpenProcess do pai ({parent}) falhou"));
+            }
+            // o pai tem de ser o servico (mesmo executavel), senao o PID
+            // anotado pode ser de qualquer um
+            let pexe = image_path(h.0).ok_or("caminho do processo pai")?;
+            if !super::same_exe(&pexe, &exe) {
+                return Err(format!(
+                    "o auxiliar nao foi iniciado pelo servico (pai: {})",
+                    pexe.display()
+                ));
+            }
+            Ok(Origin {
+                exe,
+                parent,
+                _parent_handle: h,
+            })
+        }
+    }
+
+    /// Confere o cliente: mesma sessao, mesmo usuario da sessao, mesmo
+    /// executavel e mesmo pai (o servico).
+    fn verify_client(
+        pipe: &Owned,
+        session: u32,
+        user: &str,
+        origin: &Origin,
+    ) -> Result<(), String> {
         let mut s = u32::MAX;
         // SAFETY: handle de pipe conectado; saida valida.
         if unsafe { GetNamedPipeClientSessionId(pipe.0, &mut s) } == 0 || s != session {
@@ -814,8 +975,49 @@ mod win {
         }
         let tok = Owned(tok);
         match token_sid(tok.0) {
-            Some(sid) if sid == user => Ok(()),
-            _ => Err(format!("cliente (pid {pid}) nao e o usuario da sessao")),
+            Some(sid) if sid == user => {}
+            _ => return Err(format!("cliente (pid {pid}) nao e o usuario da sessao")),
+        }
+        // `proc` continua aberto: o PID do cliente nao muda de dono durante
+        // as conferencias abaixo
+        let exe = image_path(proc.0).ok_or_else(|| format!("caminho do cliente (pid {pid})"))?;
+        super::check_origin(&exe, parent_pid(pid), &origin.exe, origin.parent)
+            .map_err(|e| format!("cliente (pid {pid}): {e}"))
+    }
+
+    /// SID para o qual o pipe atual foi criado (None = sem pipe).
+    static PIPE_SID: Mutex<Option<String>> = Mutex::new(None);
+    /// O usuario da sessao mudou desde a criacao do pipe.
+    static STALE: AtomicBool = AtomicBool::new(false);
+
+    /// Vigia: a cada 2 s confere se o usuario da sessao ainda e o do pipe.
+    /// Se mudou (logoff e logon, mesmo com o numero da sessao repetido),
+    /// marca o pipe como velho e o "cutuca" abrindo-o como cliente (SYSTEM
+    /// tem acesso), para soltar o `ConnectNamedPipe` bloqueado.
+    fn watch_user(session: u32, name: Vec<u16>) {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let pipe_sid = PIPE_SID.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(pipe_sid) = pipe_sid else { continue };
+            if session_user_sid(session).as_deref() == Some(pipe_sid.as_str()) {
+                continue;
+            }
+            if !STALE.swap(true, Ordering::SeqCst) {
+                tracing::info!("usuario da sessao mudou; recriando o pipe da bandeja");
+            }
+            // SAFETY: nome terminado em zero; handle fechado logo em seguida.
+            let h = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    FILE_GENERIC_READ | FILE_WRITE_DATA,
+                    0,
+                    null(),
+                    OPEN_EXISTING,
+                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    null_mut(),
+                )
+            };
+            drop(Owned(h));
         }
     }
 
@@ -831,6 +1033,21 @@ mod win {
         let session = current_session();
         let name = wide(&super::pipe_name(session));
         let _ = std::fs::remove_dir_all(&info.outbox);
+        // falha fechada: sem saber quem e o servico, nenhuma bandeja entra
+        let origin = match Origin::load() {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::error!("pipe da bandeja desligado: {e}");
+                return;
+            }
+        };
+        {
+            let name = name.clone();
+            std::thread::Builder::new()
+                .name("tray-pipe-vigia".into())
+                .spawn(move || watch_user(session, name))
+                .ok();
+        }
         let mut seq = 0u64;
         let mut warned = false;
         loop {
@@ -838,6 +1055,8 @@ mod win {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
+            *PIPE_SID.lock().unwrap_or_else(|e| e.into_inner()) = Some(user.clone());
+            STALE.store(false, Ordering::SeqCst);
             let pipe = match create_pipe(&name, &user) {
                 Ok(p) => p,
                 Err(e) => {
@@ -854,8 +1073,15 @@ mod win {
             let ok = unsafe { ConnectNamedPipe(pipe.0, null_mut()) } != 0
                 // SAFETY: sem pre-condicoes.
                 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            if ok {
-                match verify_client(&pipe, session, &user) {
+            // usuario trocou enquanto esperava: o pipe (e a DACL) e do
+            // usuario antigo; recria sem atender ninguem
+            let stale = STALE.load(Ordering::SeqCst)
+                || session_user_sid(session).as_deref() != Some(user.as_str());
+            if ok && stale {
+                // SAFETY: pipe valido.
+                unsafe { DisconnectNamedPipe(pipe.0) };
+            } else if ok {
+                match verify_client(&pipe, session, &user, &origin) {
                     Ok(()) => {
                         tracing::info!("bandeja conectada ao pipe");
                         let mut io = PipeIo(&pipe);
@@ -867,6 +1093,10 @@ mod win {
                                     break;
                                 }
                             };
+                            if STALE.load(Ordering::SeqCst) {
+                                tracing::info!("usuario da sessao mudou; bandeja antiga desligada");
+                                break;
+                            }
                             let resp = handle(req, &info, &mut seq);
                             if resp.write_to(&mut io).is_err() {
                                 break;
@@ -881,6 +1111,7 @@ mod win {
                 std::thread::sleep(Duration::from_secs(1));
             }
             ASKS.lock().unwrap_or_else(|e| e.into_inner()).gone();
+            *PIPE_SID.lock().unwrap_or_else(|e| e.into_inner()) = None;
             drop(pipe);
         }
     }
@@ -1014,6 +1245,9 @@ mod win {
     fn ipc_loop() {
         let name = wide(&super::pipe_name(current_session()));
         let mut shown: Vec<u64> = Vec::new();
+        // ultimo aviso ja visto; o primeiro estado so marca a base (avisos
+        // antigos, de antes desta bandeja, nao aparecem)
+        let mut last_notice: Option<u64> = None;
         loop {
             let connected = CONN.lock().map(|g| g.is_some()).unwrap_or(false);
             if !connected {
@@ -1042,6 +1276,9 @@ mod win {
                         let _ = request(&Req::Answer { id, yes });
                     });
                 }
+                if let Some(text) = super::new_notice(&mut last_notice, s.notice_id, &s.notice) {
+                    std::thread::spawn(move || crate::tray::notice_dialog(&text));
+                }
                 // esquece ids que o auxiliar ja fechou (ids nunca se repetem)
                 shown.retain(|id| s.asks.iter().any(|(a, _)| a == id));
                 if let Ok(mut r) = REMOTE.lock() {
@@ -1053,6 +1290,8 @@ mod win {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use win::{current_session, session_user_sid, token_sid};
 #[cfg(windows)]
 pub use win::{remote_status, send_file};
 
@@ -1089,6 +1328,8 @@ mod tests {
             send: true,
             admin: false,
             asks: vec![(1, "ana de 1.2.3.4:5".into())],
+            notice_id: 4,
+            notice: "Ctrl+Alt+Del nao enviado: teste".into(),
         });
         let mut buf = Vec::new();
         s.write_to(&mut buf).unwrap();
@@ -1257,6 +1498,39 @@ mod tests {
         assert!(!ask_with(&a, "x", Duration::ZERO).await);
         assert!(t0.elapsed() >= Duration::from_secs(5));
         keep.abort();
+    }
+
+    #[test]
+    fn origem_do_cliente_conferida() {
+        let ours = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
+        // mesmo executavel (caixa e prefixo diferentes) e mesmo pai
+        let same = Path::new(r"\\?\c:\program files\openvnc\OPENVNC-SERVER.EXE");
+        assert!(check_origin(same, Some(100), ours, 100).is_ok());
+        // outro executavel do usuario
+        let other = Path::new(r"C:\Users\ana\AppData\Local\Temp\falso.exe");
+        assert!(check_origin(other, Some(100), ours, 100).is_err());
+        // copia do executavel em outra pasta
+        let copy = Path::new(r"C:\Users\ana\openvnc-server.exe");
+        assert!(check_origin(copy, Some(100), ours, 100).is_err());
+        // o executavel certo lancado pelo proprio usuario (pai = explorer)
+        assert!(check_origin(same, Some(4242), ours, 100).is_err());
+        assert!(check_origin(same, None, ours, 100).is_err());
+    }
+
+    #[test]
+    fn aviso_mostrado_uma_vez_e_nao_na_base() {
+        let mut last = None;
+        // primeiro estado: base, mesmo com aviso antigo
+        assert_eq!(new_notice(&mut last, 3, "velho"), None);
+        assert_eq!(new_notice(&mut last, 3, "velho"), None);
+        assert_eq!(
+            new_notice(&mut last, 4, "Ctrl+Alt+Del\u{1b} nao enviado").as_deref(),
+            Some("Ctrl+Alt+Del nao enviado")
+        );
+        assert_eq!(new_notice(&mut last, 4, "x"), None);
+        // auxiliar reiniciado: numero volta, vira a nova base
+        assert_eq!(new_notice(&mut last, 1, "x"), None);
+        assert_eq!(new_notice(&mut last, 2, "y").as_deref(), Some("y"));
     }
 
     #[test]
