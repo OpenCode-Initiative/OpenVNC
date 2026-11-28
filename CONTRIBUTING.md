@@ -32,7 +32,11 @@ de cada release e calculada automaticamente a partir dos commits desde a ultima 
 
 - Formato: `tipo(escopo opcional): descricao`.
 - Em PRs com squash merge, o **titulo do PR** vira o commit e precisa seguir o padrao.
-  O workflow `Conventional Commits` valida titulo e commits.
+  O job `lint` do CI valida titulo e commits.
+- O CI **nao roda sozinho em PRs**. Depois de abrir o PR (e a cada novo push na branch),
+  dispare manualmente: Actions > CI > Run workflow > escolha a branch, ou
+  `gh workflow run CI --ref minha-branch`. O merge so e liberado com o CI verde e a
+  aprovacao do responsavel. PRs vindos de fork sao validados por um mantenedor.
 - Para validar localmente antes de commitar: `git config core.hooksPath .githooks`.
 - Para forcar uma versao especifica, altere o arquivo `VERSION` (vale se for maior que a calculada).
 - Ao chegar na `main` com o CI verde, o workflow `Release` gera os instaladores e publica a release.

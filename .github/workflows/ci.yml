@@ -1,9 +1,17 @@
 name: CI
 
+# Automatico so no push da main (o merge de um PR). Em PRs o CI e manual:
+# Actions > CI > Run workflow, escolhendo a branch do PR (ou
+# `gh workflow run CI --ref minha-branch`). As checagens ficam no commit da
+# branch e liberam o merge.
 on:
   push:
+    branches: [main]
   workflow_dispatch:
-  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,6 +22,31 @@ defaults:
     working-directory: .
 
 jobs:
+  lint:
+    # Conventional Commits: titulo do PR (vira o commit no squash) e commits da branch
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Titulo e commits do PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          BASE="$(git merge-base origin/main HEAD)"
+          PR_TITLE="$(gh pr list --head "$BRANCH" --base main --state open --json title -q '.[0].title' || true)"
+          if [ -n "$PR_TITLE" ]; then
+            PR_TITLE="$PR_TITLE" bash ci/release/lint-commits.sh --title
+          else
+            echo "::notice::nenhum PR aberto para $BRANCH: validando so os commits"
+          fi
+          bash ci/release/lint-commits.sh "$BASE" HEAD
+          read -r VER LEVEL < <(bash ci/release/next-version.sh HEAD)
+          echo "### Ao mergear, a release prevista e v$VER ($LEVEL)" >> "$GITHUB_STEP_SUMMARY"
+
   fmt:
     runs-on: ubuntu-latest
     steps:
