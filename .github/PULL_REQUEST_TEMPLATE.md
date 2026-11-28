@@ -4,7 +4,7 @@
 
 ## Checklist
 - [ ] PR title and description in English; title in Conventional Commits (`feat: ...`, `fix(scope): ...`)
-- [ ] CI triggered manually on the branch (Actions > CI > Run workflow) and green
+- [ ] CI (runs automatically on this PR) is green
 - [ ] `cargo fmt`, `cargo clippy -D warnings` and `cargo test` pass
 - [ ] Commits signed off with DCO (`git commit -s`)
 - [ ] No logging of passwords or screen content

@@ -1,8 +1,9 @@
 name: Release
 
-# Production publishing: when CI finishes successfully on a push to main
-# (for example, the merge of a PR), builds every installer, creates the
-# vX.Y.Z tag and publishes the GitHub release with the files.
+# Production publishing: runs only when a PR is merged into main (the push of
+# the squash commit). The PR already passed the test-only CI before the merge.
+# Builds every installer, creates the vX.Y.Z tag and publishes the GitHub
+# release with the files. It cannot be triggered manually.
 #
 # Version: Conventional Commits since the last tag (ci/release/next-version.sh):
 #   feat -> minor, fix and the rest -> patch, "!" or "BREAKING CHANGE:" -> major
@@ -10,11 +11,8 @@ name: Release
 # To skip publishing a merge, put [skip release] in the commit message.
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [main]
-  workflow_dispatch:
 
 concurrency:
   group: release
@@ -28,11 +26,7 @@ env:
 
 jobs:
   version:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       !contains(github.event.workflow_run.head_commit.message, '[skip release]'))
+    if: "!contains(github.event.head_commit.message, '[skip release]')"
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -40,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - id: v
         run: |
@@ -76,6 +70,7 @@ jobs:
           name: pkg-windows
           path: dist/*.exe
           if-no-files-found: error
+          retention-days: 1
 
   linux:
     needs: version
@@ -103,6 +98,7 @@ jobs:
             dist/*.deb
             dist/*.AppImage
           if-no-files-found: error
+          retention-days: 1
 
   macos:
     needs: version
@@ -129,6 +125,7 @@ jobs:
           name: pkg-macos
           path: dist/*.dmg
           if-no-files-found: error
+          retention-days: 1
 
   android:
     needs: version
@@ -174,6 +171,7 @@ jobs:
           name: pkg-android
           path: dist/*.apk
           if-no-files-found: error
+          retention-days: 1
 
   ios:
     # Only runs once the iOS client and the Apple signing secrets exist.
@@ -226,6 +224,7 @@ jobs:
           name: pkg-ios
           path: dist/*.ipa
           if-no-files-found: error
+          retention-days: 1
 
   publish:
     needs: [version, windows, linux, macos, android, ios]
