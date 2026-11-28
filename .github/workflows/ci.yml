@@ -49,6 +49,38 @@ jobs:
           workspaces: .
       - run: cargo test --workspace --all-targets
 
+  android-apk:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: android
+      - name: SDK e NDK do Android
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Gerar o APK
+        env:
+          # o APK do CI e de teste: sem warnings como erro (deps do NDK)
+          RUSTFLAGS: ""
+        run: bash packaging/android/build.sh "$(cat VERSION)" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenVNC-android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
   deny:
     runs-on: ubuntu-latest
     steps:

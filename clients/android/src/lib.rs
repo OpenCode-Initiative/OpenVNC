@@ -36,17 +36,21 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
                 kb.hide_soft_input(true);
             }
         }
-        // area livre das barras do sistema (pixels) -> faixas em pontos
+        // area livre das barras do sistema (pixels) -> faixas em pontos;
+        // le o tamanho atual da janela a cada quadro (muda ao girar)
         let r = kb.content_rect();
-        let h = kb.native_window().map(|w| w.height()).unwrap_or(0);
+        let (w, h) = kb
+            .native_window()
+            .map(|w| (w.width(), w.height()))
+            .unwrap_or((0, 0));
         let ppp = ctx.pixels_per_point().max(0.1);
-        let top = r.top.max(0) as f32 / ppp;
-        let bottom = if h > 0 && r.bottom > 0 {
-            (h - r.bottom).max(0) as f32 / ppp
-        } else {
-            0.0
-        };
-        (top, bottom)
+        let px = |v: i32| v.max(0) as f32 / ppp;
+        // retangulo vazio ou de outra orientacao (ainda nao atualizado): sem faixas
+        if w <= 0 || h <= 0 || r.right <= r.left || r.bottom <= r.top || r.right > w || r.bottom > h
+        {
+            return [0.0; 4];
+        }
+        [px(r.top), px(h - r.bottom), px(r.left), px(w - r.right)]
     });
     if let Err(e) = desktop::run_mobile(opts, hook) {
         tracing::error!("OpenVNC: {e}");

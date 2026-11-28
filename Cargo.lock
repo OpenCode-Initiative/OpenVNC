@@ -2596,10 +2596,12 @@ dependencies = [
  "openvnc-rfb",
  "openvnc-security",
  "openvnc-transport",
+ "serde_json",
  "softbuffer",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.59.0",
  "winit",
 ]
 
@@ -2707,10 +2709,12 @@ dependencies = [
  "openvnc-rfb",
  "openvnc-security",
  "openvnc-transport",
+ "serde_json",
  "softbuffer",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.59.0",
  "winit",
 ]
 

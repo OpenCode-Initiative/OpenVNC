@@ -29,6 +29,22 @@ const MAX_DEVICES: usize = 1024;
 const MAX_SESSIONS: usize = 10_000;
 /// Tamanho maximo de um evento remoto.
 const MAX_EVENT: usize = 8 * 1024;
+/// Maximo de conexoes salvas por usuario.
+const MAX_CATALOG: usize = 500;
+/// Tamanho maximo de um campo de texto de uma conexao salva.
+const MAX_FIELD: usize = 512;
+/// Campos aceitos numa conexao salva (senha nunca e guardada no central).
+const CATALOG_FIELDS: [&str; 9] = [
+    "name",
+    "host",
+    "port",
+    "user",
+    "security",
+    "tls",
+    "files_port",
+    "fast",
+    "shared",
+];
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -384,6 +400,8 @@ impl App {
                 Response::json(200, &json!({"ok": true}))
             }
             ("GET", "/api/machines") => self.api_machines(r),
+            ("GET", "/api/catalog") => self.api_catalog_get(r),
+            ("PUT", "/api/catalog") => self.api_catalog_put(r),
             ("POST", "/api/ticket") => self.api_ticket(r),
             ("POST", "/api/audit") => self.api_audit_in(r),
             ("GET", "/api/audit") => self.api_audit_out(r),
@@ -452,6 +470,66 @@ impl App {
             })
             .collect();
         Response::json(200, &json!({"user": user, "machines": list}))
+    }
+
+    /// Arquivo das conexoes salvas do usuario (nome em hex: sem `..` nem `/`).
+    fn catalog_path(&self, user: &str) -> PathBuf {
+        let dir = self
+            .store_path
+            .parent()
+            .map(|p| p.join("catalogs"))
+            .unwrap_or_else(|| PathBuf::from("catalogs"));
+        let hex: String = user.bytes().map(|b| format!("{b:02x}")).collect();
+        dir.join(format!("{hex}.json"))
+    }
+
+    fn api_catalog_get(&self, r: &Request) -> Response {
+        let user = match self.session_user(r) {
+            Auth::Ok(u) => u,
+            Auth::Fail(e) => return e,
+        };
+        let entries = std::fs::read(self.catalog_path(&user))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .map(|v| clean_catalog(&v))
+            .unwrap_or_default();
+        Response::json(200, &json!({"user": user, "entries": entries}))
+    }
+
+    fn api_catalog_put(&self, r: &Request) -> Response {
+        let user = match self.session_user(r) {
+            Auth::Ok(u) => u,
+            Auth::Fail(e) => return e,
+        };
+        let v = match Self::json_body(r) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(list) = v.get("entries").and_then(Value::as_array) else {
+            return Response::error(400, "faltou entries");
+        };
+        if list.len() > MAX_CATALOG {
+            return Response::error(400, "conexoes demais");
+        }
+        let entries = clean_catalog(&v);
+        let path = self.catalog_path(&user);
+        let res = (|| -> std::io::Result<()> {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&json!({"entries": entries}))?)?;
+            std::fs::rename(&tmp, &path)
+        })();
+        if let Err(e) = res {
+            tracing::warn!("catalogo de {user}: {e}");
+            return Response::error(500, "falha ao gravar o catalogo");
+        }
+        self.rec(
+            "catalog_save",
+            &[("user", &user), ("count", &entries.len().to_string())],
+        );
+        Response::json(200, &json!({"ok": true, "count": entries.len()}))
     }
 
     fn api_ticket(&self, r: &Request) -> Response {
@@ -820,6 +898,34 @@ impl App {
     }
 }
 
+/// Filtra as conexoes salvas: so campos conhecidos, texto curto ou booleano,
+/// nunca senha.
+fn clean_catalog(v: &Value) -> Vec<Value> {
+    let Some(list) = v.get("entries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .take(MAX_CATALOG)
+        .filter_map(|e| {
+            let o = e.as_object()?;
+            let mut out = serde_json::Map::new();
+            for k in CATALOG_FIELDS {
+                match o.get(k) {
+                    Some(Value::String(s)) if s.len() <= MAX_FIELD => {
+                        out.insert(k.into(), Value::String(s.clone()));
+                    }
+                    Some(Value::Bool(b)) => {
+                        out.insert(k.into(), Value::Bool(*b));
+                    }
+                    _ => {}
+                }
+            }
+            let host = out.get("host").and_then(Value::as_str).unwrap_or("");
+            (!host.is_empty()).then_some(Value::Object(out))
+        })
+        .collect()
+}
+
 fn known(p: &str) -> bool {
     matches!(
         p,
@@ -830,6 +936,7 @@ fn known(p: &str) -> bool {
             | "/api/login"
             | "/api/logout"
             | "/api/machines"
+            | "/api/catalog"
             | "/api/ticket"
             | "/api/audit"
             | "/oauth/device"
@@ -854,6 +961,22 @@ fn page(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogo_descarta_senha_e_campos_estranhos() {
+        let v = json!({"entries": [
+            {"name": "PC", "host": "10.0.0.5:5901", "password": "segredo", "fast": true, "x": 1},
+            {"name": "sem host"},
+            {"host": "a", "user": "x".repeat(MAX_FIELD + 1)},
+        ]});
+        let c = clean_catalog(&v);
+        assert_eq!(c.len(), 2);
+        assert_eq!(
+            c[0],
+            json!({"name": "PC", "host": "10.0.0.5:5901", "fast": true})
+        );
+        assert_eq!(c[1], json!({"host": "a"}));
+    }
 
     #[test]
     fn bloqueio_progressivo() {

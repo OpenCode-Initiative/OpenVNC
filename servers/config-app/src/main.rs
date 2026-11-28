@@ -256,6 +256,8 @@ struct App {
     f_dir: String,
     f_max: String,
     idle_min: u32,
+    /// Redes que podem conectar (CIDR, separadas por virgula). Vazio = todas.
+    nets: String,
     // pareamento
     pair_name: String,
     pair_out: Option<String>,
@@ -314,6 +316,16 @@ impl App {
                 .unwrap_or(60)
                 .clamp(60, 3600)
                 / 60) as u32,
+            nets: table
+                .get("allowed_networks")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default(),
             pair_name: String::new(),
             pair_out: None,
             fingerprint: None,
@@ -358,6 +370,9 @@ impl App {
             }
             Page::Access => match self.port.trim().parse::<u16>() {
                 Ok(p) if p > 0 && p < u16::MAX => {
+                    if let Some(bad) = net_list(&self.nets).into_iter().find(|n| !valid_cidr(n)) {
+                        return Err(format!("rede invalida: {bad} (use algo como 10.2.0.0/24)"));
+                    }
                     if !self.tls && !self.legacy {
                         return Err(
                             "sem TLS so funciona com a compatibilidade com VNC antigo".into()
@@ -434,6 +449,15 @@ impl App {
             "idle_timeout_secs".into(),
             (i64::from(self.idle_min.clamp(1, 60)) * 60).into(),
         );
+        let nets = net_list(&self.nets);
+        if nets.is_empty() {
+            t.remove("allowed_networks");
+        } else {
+            t.insert(
+                "allowed_networks".into(),
+                toml::Value::Array(nets.into_iter().map(Into::into).collect()),
+            );
+        }
         t.insert("capture".into(), "native".into());
         t.insert("setup_done".into(), true.into());
         if !t.contains_key("state_dir") {
@@ -729,6 +753,18 @@ impl App {
                     tip(
                         ui,
                         "Se o cliente nao mexer o mouse nem digitar nada por esse tempo, a conexao e encerrada. Padrao 1 minuto, maximo 1 hora.",
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Redes permitidas:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.nets)
+                            .hint_text("todas (ex.: 10.2.0.0/24, 192.168.1.0/24)")
+                            .desired_width(260.0),
+                    );
+                    tip(
+                        ui,
+                        "So aceita conexoes vindas dessas redes (formato CIDR, separe com virgula). Ex.: 10.2.0.0/24 libera de 10.2.0.0 a 10.2.0.255. Um IP sozinho libera so ele. Em branco, aceita de qualquer rede.",
                     );
                 });
                 with_tip(
@@ -1194,6 +1230,7 @@ mod tests {
             f_dir: String::new(),
             f_max: "4096".into(),
             idle_min: 1,
+            nets: String::new(),
             pair_name: String::new(),
             pair_out: None,
             fingerprint: None,
@@ -1231,4 +1268,23 @@ mod tests {
         let b = app("password_hash = \"x\"");
         assert!(b.check(Page::Password).is_ok());
     }
+}
+
+/// Separa a lista digitada (virgula, ponto e virgula ou espaco).
+fn net_list(s: &str) -> Vec<String> {
+    s.split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// `10.2.0.0/24`, `fd00::/8` ou um IP sozinho.
+fn valid_cidr(s: &str) -> bool {
+    let (a, n) = s.split_once('/').unwrap_or((s, ""));
+    let Ok(ip) = a.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    n.is_empty() || n.parse::<u8>().is_ok_and(|n| n <= max)
 }

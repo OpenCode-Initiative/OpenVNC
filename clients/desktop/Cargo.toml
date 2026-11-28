@@ -26,6 +26,11 @@ openvnc-framebuffer.workspace = true
 winit = "0.30"
 softbuffer = "0.4"
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts", "x11", "wayland"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# senhas das conexoes salvas cifradas com DPAPI do usuario
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [lints]
 workspace = true

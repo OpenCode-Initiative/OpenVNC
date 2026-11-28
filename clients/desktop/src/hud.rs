@@ -13,6 +13,10 @@ pub struct Hud<'a> {
     pub fit: &'a mut bool,
     pub touchpad: &'a mut bool,
     pub osk: &'a mut bool,
+    /// Barra de teclas extras (Ctrl, Alt, Win, Tab, setas, F1 a F12).
+    pub keybar: &'a mut bool,
+    /// Modo ultra rapido (256 cores) da conexao atual.
+    pub fast: &'a mut bool,
     pub show_files: &'a mut bool,
     pub show_explorer: &'a mut bool,
     pub files: Option<&'a transfer::FileLink>,
@@ -83,55 +87,67 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(240.0);
-                    ui.label(egui::RichText::new(h.title).strong());
-                    ui.label(egui::RichText::new(h.status).small().weak());
-                    ui.separator();
-                    let mut close = false;
-                    if ui.toggle_value(h.osk, "Teclado").clicked() {
-                        close = true;
-                    }
-                    ui.toggle_value(h.touchpad, "Mouse virtual");
-                    ui.checkbox(h.fit, "Ajustar a tela");
-                    if let Some(ns) = h.next_screen {
-                        if ui.button("Trocar tela").clicked() {
-                            *ns = true;
-                            close = true;
-                        }
-                    }
-                    if h.files.is_some() {
-                        if ui.toggle_value(h.show_explorer, "Arquivos").clicked() {
-                            close = true;
-                        }
-                        ui.checkbox(h.show_files, "Envio rapido de arquivos");
-                    }
-                    if let Some(link) = h.files {
-                        crate::explorer::lock_toggle(ui, link, false);
-                    }
-                    ui.separator();
-                    if h.tabs.len() > 1 {
-                        ui.label(egui::RichText::new("Conexoes").small().weak());
-                        for (i, (label, up)) in h.tabs.iter().enumerate() {
-                            let mark = if *up { "\u{25CF} " } else { "\u{25CB} " };
-                            if ui
-                                .selectable_label(i == h.active, format!("{mark}{label}"))
-                                .clicked()
-                            {
-                                *h.switch_to = Some(i);
+                    // tela deitada do celular e baixa: o menu rola
+                    egui::ScrollArea::vertical()
+                        .max_height((screen.height() - 24.0).max(120.0))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(h.title).strong());
+                            ui.label(egui::RichText::new(h.status).small().weak());
+                            ui.separator();
+                            let mut close = false;
+                            if ui.toggle_value(h.osk, "Teclado").clicked() {
                                 close = true;
                             }
-                        }
-                    }
-                    if ui.button("Nova conexao").clicked() {
-                        *h.new_conn = true;
-                        close = true;
-                    }
-                    if ui.button("Desconectar").clicked() {
-                        *h.disconnect = true;
-                        close = true;
-                    }
-                    if close {
-                        open = false;
-                    }
+                            if ui
+                                .toggle_value(h.keybar, "Teclas (Ctrl, Alt, Win, F1...)")
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            ui.toggle_value(h.touchpad, "Mouse virtual");
+                            ui.checkbox(h.fit, "Ajustar a tela");
+                            ui.checkbox(h.fast, "Modo ultra rapido (256 cores)");
+                            if let Some(ns) = h.next_screen {
+                                if ui.button("Trocar tela").clicked() {
+                                    *ns = true;
+                                    close = true;
+                                }
+                            }
+                            if h.files.is_some() {
+                                if ui.toggle_value(h.show_explorer, "Arquivos").clicked() {
+                                    close = true;
+                                }
+                                ui.checkbox(h.show_files, "Envio rapido de arquivos");
+                            }
+                            if let Some(link) = h.files {
+                                crate::explorer::lock_toggle(ui, link, false);
+                            }
+                            ui.separator();
+                            if h.tabs.len() > 1 {
+                                ui.label(egui::RichText::new("Conexoes").small().weak());
+                                for (i, (label, up)) in h.tabs.iter().enumerate() {
+                                    let mark = if *up { "\u{25CF} " } else { "\u{25CB} " };
+                                    if ui
+                                        .selectable_label(i == h.active, format!("{mark}{label}"))
+                                        .clicked()
+                                    {
+                                        *h.switch_to = Some(i);
+                                        close = true;
+                                    }
+                                }
+                            }
+                            if ui.button("Nova conexao").clicked() {
+                                *h.new_conn = true;
+                                close = true;
+                            }
+                            if ui.button("Desconectar").clicked() {
+                                *h.disconnect = true;
+                                close = true;
+                            }
+                            if close {
+                                open = false;
+                            }
+                        });
                 });
             });
         // toque fora do menu e do botao fecha

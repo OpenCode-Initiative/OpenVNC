@@ -3,9 +3,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
 pub(crate) mod explorer;
 mod hud;
 mod input;
+mod keybar;
 mod native;
 pub(crate) mod transfer;
 
@@ -115,6 +117,27 @@ enum Security {
 }
 
 impl Security {
+    /// Nome estavel (conexoes salvas).
+    fn id(self) -> &'static str {
+        match self {
+            Security::None => "none",
+            Security::WebPki => "webpki",
+            Security::Tofu => "tofu",
+            Security::Pin => "pin",
+            Security::Ca => "ca",
+        }
+    }
+
+    fn from_id(s: &str) -> Security {
+        match s {
+            "none" => Security::None,
+            "webpki" => Security::WebPki,
+            "pin" => Security::Pin,
+            "ca" => Security::Ca,
+            _ => Security::Tofu,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Security::None => "Sem TLS (legado)",
@@ -207,6 +230,44 @@ struct Remote {
     had_password: bool,
     /// A janela ja foi ajustada ao tamanho remoto.
     fitted: bool,
+    /// Gesto em andamento no mouse virtual.
+    touch: Touch,
+    /// Modificadores presos pela barra de teclas (keysyms ja enviados).
+    latch: Vec<u32>,
+    /// Modo ultra rapido (8 bits de cor) nesta conexao.
+    fast: bool,
+}
+
+/// Estado do toque no mouse virtual: decide entre toque (clique), toque
+/// longo (botao direito), arrasto (move o cursor) e toque duplo + arrasto
+/// (segura o botao esquerdo).
+/// Liga ou desliga o modo ultra rapido da aba (troca ao vivo, sem reconectar).
+fn set_fast(remote: &mut Remote, fast: bool) {
+    if remote.fast != fast {
+        remote.fast = fast;
+        remote.session.send(Command::SetFast(fast));
+    }
+}
+
+#[derive(Default)]
+struct Touch {
+    /// Inicio do toque atual (tempo do egui).
+    start: Option<f64>,
+    /// Distancia percorrida no toque atual (pontos).
+    moved: f32,
+    /// Deslocamento ainda nao aplicado (dentro da folga).
+    pending: egui::Vec2,
+    dragging: bool,
+    /// Botao direito ja enviado neste toque.
+    long: bool,
+    /// Toque comecou logo apos outro: arrastar segura o botao esquerdo.
+    hold: bool,
+    /// Botao esquerdo esta preso (arrasto com `hold`).
+    pressed: bool,
+    /// Dois dedos em algum momento deste toque.
+    multi: bool,
+    /// Fim do ultimo toque simples.
+    last_tap: f64,
 }
 
 const REMOTE_FOCUS_ID: &str = "openvnc_remote_focus";
@@ -235,7 +296,9 @@ pub fn wants_soft_keyboard(ctx: &egui::Context) -> bool {
 
 /// Chamado a cada quadro no celular; devolve as faixas (topo, base) cobertas
 /// pelas barras do sistema.
-pub type MobileHook = Box<dyn FnMut(&egui::Context) -> (f32, f32)>;
+/// Devolve as faixas (pontos) cobertas pelas barras do sistema:
+/// topo, base, esquerda e direita (deitado, a de navegacao fica do lado).
+pub type MobileHook = Box<dyn FnMut(&egui::Context) -> [f32; 4]>;
 
 /// Ponto de entrada da GUI compartilhado com o app Android
 /// (`clients/android`): abre a tela de conexao com o mouse virtual ligado e
@@ -250,19 +313,41 @@ pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Resu
         fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
             // o hook devolve as faixas (em pontos) cobertas pela barra de status
             // e pela de navegacao; reservadas antes da UI para nada ficar por baixo
-            let (top, bottom) = (self.hook)(ctx);
-            for (id, h, is_top) in [("safe_top", top, true), ("safe_bottom", bottom, false)] {
-                if h > 0.0 {
-                    let p = if is_top {
-                        egui::TopBottomPanel::top(id)
-                    } else {
-                        egui::TopBottomPanel::bottom(id)
-                    };
-                    p.exact_height(h)
-                        .show_separator_line(false)
-                        .frame(egui::Frame::default().fill(ctx.style().visuals.panel_fill))
-                        .show(ctx, |_| {});
-                }
+            let [top, bottom, left, right] = (self.hook)(ctx);
+            // alguns aparelhos informam uma faixa enorme no topo (deitado);
+            // a barra de status nunca passa de ~28 pontos, a de navegacao de ~56
+            let top = top.min(28.0);
+            let (bottom, left, right) = (bottom.min(56.0), left.min(56.0), right.min(56.0));
+            let fill = egui::Frame::default().fill(ctx.style().visuals.panel_fill);
+            if top > 0.0 {
+                egui::TopBottomPanel::top("safe_top")
+                    .exact_height(top)
+                    .show_separator_line(false)
+                    .frame(fill)
+                    .show(ctx, |_| {});
+            }
+            if bottom > 0.0 {
+                egui::TopBottomPanel::bottom("safe_bottom")
+                    .exact_height(bottom)
+                    .show_separator_line(false)
+                    .frame(fill)
+                    .show(ctx, |_| {});
+            }
+            if left > 0.0 {
+                egui::SidePanel::left("safe_left")
+                    .exact_width(left)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(fill)
+                    .show(ctx, |_| {});
+            }
+            if right > 0.0 {
+                egui::SidePanel::right("safe_right")
+                    .exact_width(right)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(fill)
+                    .show(ctx, |_| {});
             }
             self.app.update(ctx, frame);
         }
@@ -296,6 +381,10 @@ struct App {
     touch_seen: bool,
     /// Teclado virtual do celular para digitar na maquina remota.
     osk: bool,
+    /// Barra de teclas extras (Ctrl, Alt, Win, Tab, setas, F1 a F12).
+    keybar: bool,
+    /// Modo ultra rapido nas novas conexoes (formulario).
+    fast: bool,
     fullscreen: bool,
     /// Aceita a area de transferencia enviada pelo servidor (so com a janela em foco).
     recv_clipboard: bool,
@@ -325,6 +414,28 @@ struct App {
     sso_wait: Option<SsoWait>,
     /// Modo servidor central da empresa.
     central: CentralUi,
+    /// Conexoes salvas.
+    cat: CatalogUi,
+}
+
+/// Estado das conexoes salvas.
+#[derive(Default)]
+struct CatalogUi {
+    list: Vec<catalog::Entry>,
+    /// Nome para salvar a conexao do formulario.
+    name: String,
+    /// Guardar a senha junto (so neste aparelho).
+    with_pw: bool,
+    /// Arquivo para exportar ou importar.
+    path: String,
+    /// JSON colado para importar.
+    paste: String,
+    /// Aviso da ultima acao.
+    msg: Option<String>,
+    /// Item aguardando confirmacao para excluir.
+    del: Option<usize>,
+    /// Envio da lista ao servidor central em andamento.
+    sync: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
 type CentralConn = Arc<(
@@ -348,9 +459,17 @@ struct CentralUi {
     busy: Option<std::sync::mpsc::Receiver<CentralMsg>>,
 }
 
+/// Sessao, maquinas liberadas e conexoes salvas no central (None se o
+/// central nao tiver a rota).
+type CentralLogin = (
+    CentralConn,
+    Vec<openvnc_security::central::Machine>,
+    Option<Vec<serde_json::Value>>,
+);
+
 /// Respostas das tarefas do modo central.
 enum CentralMsg {
-    Login(Result<(CentralConn, Vec<openvnc_security::central::Machine>), String>),
+    Login(Result<CentralLogin, String>),
     Ticket(Result<(openvnc_client::native::NativeOptions, String), String>),
 }
 
@@ -421,6 +540,8 @@ impl App {
             touchpad: false,
             touch_seen: false,
             osk: false,
+            keybar: false,
+            fast: false,
             fullscreen: false,
             recv_clipboard: true,
             plain_ok: false,
@@ -439,6 +560,12 @@ impl App {
             sso_ca: String::new(),
             sso_wait: None,
             central: CentralUi::default(),
+            cat: CatalogUi {
+                list: catalog::load(),
+                with_pw: true,
+                path: catalog::export_path(),
+                ..Default::default()
+            },
         }
     }
 
@@ -482,6 +609,7 @@ impl App {
         };
         let mut o = ConnectOptions::new(addr.clone());
         o.config.shared = self.shared;
+        o.config.fast = self.fast;
         o.tls = match build_tls(self.security, self.tls_arg.trim(), accept_new) {
             Ok(t) => t,
             Err(e) => {
@@ -704,6 +832,9 @@ impl App {
             tls_arg,
             had_password,
             fitted: false,
+            touch: Touch::default(),
+            latch: Vec::new(),
+            fast: self.fast,
             title: addr,
             status: "conectando...".into(),
             legacy_auth: false,
@@ -995,7 +1126,12 @@ impl App {
                 440.0
             } else {
                 400.0
-            };
+            } + 70.0
+                + if self.cat.list.is_empty() {
+                    0.0
+                } else {
+                    30.0 + 36.0 * self.cat.list.len().min(6) as f32
+                };
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
@@ -1039,7 +1175,8 @@ impl App {
                     .map_err(|e| e.to_string())?;
                 let s = cen.login(&user, &pw).map_err(|e| e.to_string())?;
                 let m = cen.machines(&s).map_err(|e| e.to_string())?;
-                Ok((Arc::new((cen, s)), m))
+                let cat = cen.catalog_get(&s).ok();
+                Ok((Arc::new((cen, s)), m, cat))
             })();
             drop(pw);
             let _ = tx.send(CentralMsg::Login(r));
@@ -1108,9 +1245,27 @@ impl App {
         };
         self.central.busy = None;
         match msg {
-            CentralMsg::Login(Ok((conn, m))) => {
+            CentralMsg::Login(Ok((conn, m, remote))) => {
                 self.central.conn = Some(conn);
                 self.central.machines = m;
+                if let Some(r) = remote {
+                    let r: Vec<_> = r.iter().filter_map(catalog::Entry::from_json).collect();
+                    if r.is_empty() {
+                        // primeira vez: leva a lista local para o central
+                        if !self.cat.list.is_empty() {
+                            self.catalog_push(ctx);
+                        }
+                    } else {
+                        catalog::replace_from_remote(&mut self.cat.list, r);
+                        self.cat.del = None;
+                        if let Err(e) = catalog::save(&self.cat.list) {
+                            self.cat.msg = Some(format!("conexoes salvas: {e:#}"));
+                        } else {
+                            self.cat.msg =
+                                Some("Conexoes salvas sincronizadas com o servidor central".into());
+                        }
+                    }
+                }
             }
             CentralMsg::Ticket(Ok((no, label))) => {
                 let c = ctx.clone();
@@ -1222,6 +1377,275 @@ impl App {
         }
     }
 
+    /// Conexao do formulario como item do catalogo.
+    fn form_entry(&self) -> catalog::Entry {
+        catalog::Entry {
+            name: self.cat.name.trim().to_string(),
+            host: self.host.trim().to_string(),
+            port: self.port.trim().to_string(),
+            user: self.user.trim().to_string(),
+            security: self.security.id().to_string(),
+            tls: self.tls_arg.trim().to_string(),
+            files_port: self.files_port.trim().to_string(),
+            fast: self.fast,
+            shared: self.shared,
+            password: if self.cat.with_pw {
+                self.password.clone()
+            } else {
+                String::new()
+            },
+        }
+    }
+
+    /// Preenche o formulario com uma conexao salva.
+    fn apply_entry(&mut self, e: &catalog::Entry) {
+        self.cat.name = e.name.clone();
+        self.host = e.host.clone();
+        self.port = if e.port.is_empty() {
+            "5900".into()
+        } else {
+            e.port.clone()
+        };
+        self.user = e.user.clone();
+        self.security = Security::from_id(&e.security);
+        self.tls_arg = e.tls.clone();
+        self.files_port = e.files_port.clone();
+        self.fast = e.fast;
+        self.shared = e.shared;
+        self.password = e.password.clone();
+        self.cat.with_pw = !e.password.is_empty();
+        self.plain_ok = false;
+        self.error = None;
+    }
+
+    /// Grava a lista local e, com sessao no central, envia para la.
+    fn catalog_changed(&mut self, ctx: &egui::Context) {
+        if let Err(e) = catalog::save(&self.cat.list) {
+            self.cat.msg = Some(format!("nao foi possivel gravar as conexoes: {e:#}"));
+        }
+        self.catalog_push(ctx);
+    }
+
+    /// Envia a lista (sem senhas) ao servidor central, se houver sessao.
+    fn catalog_push(&mut self, ctx: &egui::Context) {
+        let Some(conn) = self.central.conn.clone() else {
+            return;
+        };
+        let list: Vec<serde_json::Value> = self
+            .cat
+            .list
+            .iter()
+            .map(catalog::Entry::to_public)
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let r = conn
+                .0
+                .catalog_put(&conn.1, &list)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(r);
+            c.request_repaint();
+        });
+        self.cat.sync = Some(rx);
+    }
+
+    fn catalog_poll(&mut self) {
+        let Some(rx) = &self.cat.sync else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Ok(Err(e)) => {
+                self.cat.sync = None;
+                self.cat.msg = Some(format!("sincronizar com o servidor central: {e}"));
+            }
+            _ => self.cat.sync = None,
+        }
+    }
+
+    /// Lista das conexoes salvas (topo do formulario).
+    fn saved_list(&mut self, ui: &mut egui::Ui) {
+        self.catalog_poll();
+        if self.cat.list.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let (mut open, mut edit, mut del) = (None, None, None);
+        let title = format!("Conexoes salvas ({})", self.cat.list.len());
+        let max_h = if self.mobile { 180.0 } else { 240.0 };
+        let mut ask = self.cat.del;
+        egui::CollapsingHeader::new(title)
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("saved")
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        for (i, e) in self.cat.list.iter().enumerate() {
+                            let layout = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(layout, |ui| {
+                                if ask == Some(i) {
+                                    if ui.button("Excluir?").clicked() {
+                                        del = Some(i);
+                                    }
+                                } else if ui.button("X").on_hover_text("Excluir").clicked() {
+                                    ask = Some(i);
+                                }
+                                if ui.button("Editar").clicked() {
+                                    edit = Some(i);
+                                }
+                                let lock = if e.password.is_empty() { "" } else { "  *" };
+                                let t = format!("{}  ({}){lock}", e.label(), e.host);
+                                let b = egui::Button::new(t)
+                                    .truncate()
+                                    .min_size(egui::vec2(ui.available_width(), 32.0));
+                                if ui.add(b).on_hover_text("Conectar").clicked() {
+                                    open = Some(i);
+                                }
+                            });
+                        }
+                    });
+            });
+        self.cat.del = ask;
+        if let Some(i) = del {
+            self.cat.list.remove(i);
+            self.cat.del = None;
+            self.cat.msg = Some("Conexao excluida".into());
+            self.catalog_changed(&ctx);
+            return;
+        }
+        if let Some(i) = edit.or(open) {
+            self.cat.del = None;
+            let e = self.cat.list[i].clone();
+            self.apply_entry(&e);
+            let ready = !e.password.is_empty() || !e.user.is_empty();
+            let plain = self.security == Security::None && !e.password.is_empty();
+            if open.is_some() && ready && !plain {
+                self.cat.msg = None;
+                self.connect(&ctx);
+            } else if open.is_some() {
+                self.cat.msg = Some("Digite a senha e toque em Conectar".into());
+            }
+        }
+        ui.add_space(4.0);
+    }
+
+    /// Salvar a conexao do formulario e exportar ou importar a lista.
+    fn saved_tools(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let bw = 80.0;
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cat.name)
+                    .hint_text("nome para salvar (opcional)")
+                    .desired_width((ui.available_width() - bw - 10.0).max(60.0)),
+            );
+            let ok = !self.host.trim().is_empty();
+            let b = egui::Button::new("Salvar").min_size(egui::vec2(bw, 0.0));
+            if ui
+                .add_enabled(ok, b)
+                .on_hover_text("Guarda esta conexao na lista")
+                .clicked()
+            {
+                let e = self.form_entry();
+                let what = e.label();
+                let key = e.key();
+                let full = self.cat.list.len() >= catalog::MAX;
+                match self.cat.list.iter_mut().find(|x| x.key() == key) {
+                    Some(x) => *x = e,
+                    None if !full => self.cat.list.push(e),
+                    None => {}
+                }
+                self.cat.del = None;
+                self.cat.msg = Some(if full && !self.cat.list.iter().any(|x| x.key() == key) {
+                    format!("limite de {} conexoes salvas", catalog::MAX)
+                } else {
+                    format!("Conexao \"{what}\" salva")
+                });
+                self.catalog_changed(&ctx);
+            }
+        });
+        ui.checkbox(&mut self.cat.with_pw, "Guardar a senha neste aparelho")
+            .on_hover_text(
+                "A senha fica so neste aparelho (cifrada no Windows). O arquivo \
+                 exportado e o servidor central nunca levam a senha.",
+            );
+        egui::CollapsingHeader::new("Exportar ou importar conexoes (JSON)").show(ui, |ui| {
+            ui.label(egui::RichText::new("O arquivo nunca leva as senhas.").weak());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.cat.path)
+                    .hint_text("caminho do arquivo .json")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let has_path = !self.cat.path.trim().is_empty();
+                let some = !self.cat.list.is_empty();
+                if ui
+                    .add_enabled(has_path && some, egui::Button::new("Exportar"))
+                    .clicked()
+                {
+                    let p = self.cat.path.trim().to_string();
+                    let r = std::fs::write(&p, catalog::export(&self.cat.list));
+                    self.cat.msg = Some(match r {
+                        Ok(()) => format!("{} conexoes exportadas para {p}", self.cat.list.len()),
+                        Err(e) => format!("exportar ({p}): {e}"),
+                    });
+                }
+                if ui
+                    .add_enabled(has_path, egui::Button::new("Importar"))
+                    .clicked()
+                {
+                    let p = self.cat.path.trim().to_string();
+                    match std::fs::read_to_string(&p) {
+                        Ok(t) => self.import_text(&ctx, &t),
+                        Err(e) => self.cat.msg = Some(format!("importar ({p}): {e}")),
+                    }
+                }
+                if ui
+                    .add_enabled(some, egui::Button::new("Copiar JSON"))
+                    .clicked()
+                {
+                    ctx.copy_text(catalog::export(&self.cat.list));
+                    self.cat.msg = Some("JSON copiado (sem senhas)".into());
+                }
+            });
+            ui.add(
+                egui::TextEdit::multiline(&mut self.cat.paste)
+                    .hint_text("ou cole o JSON aqui")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            let pasted = !self.cat.paste.trim().is_empty();
+            if ui
+                .add_enabled(pasted, egui::Button::new("Importar o texto colado"))
+                .clicked()
+            {
+                let t = std::mem::take(&mut self.cat.paste);
+                self.import_text(&ctx, &t);
+            }
+        });
+        if let Some(m) = &self.cat.msg {
+            ui.label(egui::RichText::new(m).weak());
+        }
+    }
+
+    fn import_text(&mut self, ctx: &egui::Context, text: &str) {
+        match catalog::parse(text) {
+            Ok(v) => {
+                let total = v.len();
+                let n = catalog::merge(&mut self.cat.list, v);
+                self.cat.del = None;
+                self.cat.msg = Some(format!("{n} de {total} conexoes importadas"));
+                if n > 0 {
+                    self.catalog_changed(ctx);
+                }
+            }
+            Err(e) => self.cat.msg = Some(e),
+        }
+    }
+
     fn connect_form(&mut self, ui: &mut egui::Ui) {
         let field = |ui: &mut egui::Ui, label: &str| {
             ui.add_space(5.0);
@@ -1243,6 +1667,7 @@ impl App {
             return;
         }
         ui.add_space(4.0);
+        self.saved_list(ui);
         field(ui, "Endereco do computador");
         let r = ui
             .horizontal(|ui| {
@@ -1330,6 +1755,8 @@ impl App {
             ui.add_space(6.0);
             ui.checkbox(&mut self.shared, "Sessao compartilhada")
                 .on_hover_text("Permite que outras pessoas fiquem conectadas ao mesmo tempo.");
+            ui.checkbox(&mut self.fast, "Modo ultra rapido")
+                .on_hover_text("256 cores: imagem mais feia, mas bem mais leve e rapida (bom para jogos e redes lentas).");
         });
         let enter =
             (r.lost_focus() || p.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1356,6 +1783,7 @@ impl App {
         if (ui.add_enabled(ok, btn).clicked() || enter) && ok {
             self.connect(ui.ctx());
         }
+        self.saved_tools(ui);
         if self.security == Security::None {
             ui.add_space(10.0);
             ui.colored_label(
@@ -1447,6 +1875,7 @@ impl eframe::App for App {
             let mut fit = self.scale == Scale::Fit;
             let mut want_screen = false;
             let many = remote.files.as_ref().is_some_and(|f| f.screen_count() > 1);
+            let mut fast = remote.fast;
             hud::show(
                 ctx,
                 hud::Hud {
@@ -1454,6 +1883,8 @@ impl eframe::App for App {
                     fit: &mut fit,
                     touchpad: &mut self.touchpad,
                     osk: &mut self.osk,
+                    keybar: &mut self.keybar,
+                    fast: &mut fast,
                     show_files: &mut remote.show_files,
                     show_explorer: &mut remote.show_explorer,
                     files: remote.files.as_ref(),
@@ -1467,6 +1898,7 @@ impl eframe::App for App {
                     next_screen: many.then_some(&mut want_screen),
                 },
             );
+            set_fast(remote, fast);
             if want_screen {
                 if let Some(f) = &remote.files {
                     f.next_screen();
@@ -1475,6 +1907,12 @@ impl eframe::App for App {
             self.scale = if fit { Scale::Fit } else { Scale::Native };
             let osk = self.osk;
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
+        }
+        // barra de teclas extras: ligada no menu ou junto com o teclado
+        if self.keybar || (self.osk && self.touch_seen) {
+            for k in keybar::show(ctx, &mut remote.latch) {
+                remote.session.send(Command::Key(k));
+            }
         }
         egui::TopBottomPanel::top("bar").show_animated(ctx, !mobile, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1508,6 +1946,12 @@ impl eframe::App for App {
                     ui.toggle_value(&mut self.osk, "Teclado")
                         .on_hover_text("Abre o teclado do celular para digitar no computador remoto");
                 }
+                ui.toggle_value(&mut self.keybar, "Teclas")
+                    .on_hover_text("Barra com Ctrl, Alt, Win, Tab, Esc, setas e F1 a F12");
+                let mut fast = remote.fast;
+                ui.toggle_value(&mut fast, "Ultra rapido")
+                    .on_hover_text("256 cores: imagem mais feia, mas bem mais leve e rapida (jogos, redes lentas)");
+                set_fast(remote, fast);
                 let osk = self.osk;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
                 ui.toggle_value(&mut self.recv_clipboard, "Receber area de transferencia")
@@ -1815,41 +2259,113 @@ fn touchpad_input(
             .session
             .send(Command::Pointer(PointerEvent { buttons, x, y }));
     };
+    // folga de movimento (pontos) que ainda conta como toque parado, tempo
+    // do toque longo e intervalo maximo entre toques do toque duplo
+    const SLOP: f32 = 14.0;
+    const LONG: f64 = 0.55;
+    const DOUBLE: f64 = 0.4;
     let multi = ui.input(|i| i.multi_touch());
     if let Some(m) = multi.filter(|m| m.num_touches >= 2) {
+        remote.touch.multi = true;
         if let Some(bit) = scroll_bit(m.translation_delta.y) {
             send(remote, bit);
             send(remote, 0);
         }
         return;
     }
-    // Nao usa resp.dragged(): o egui decide o alvo do arrasto no toque com o
-    // layout do quadro anterior, e o primeiro toque depois de o teclado do
-    // celular fechar (layout deslocado) caia fora da imagem e era perdido.
-    // A origem do toque e o deslocamento do ponteiro nao dependem disso.
-    let (down, delta, origin) = ui.input(|i| {
+    // Nao usa resp.clicked()/dragged()/long_touched(): o egui decide o alvo
+    // com o layout do quadro anterior (o primeiro toque depois de o teclado
+    // fechar era perdido) e qualquer tremida do dedo acima de 6 px virava
+    // arrasto, movendo o cursor e estragando o clique duplo. Aqui o toque e
+    // decidido pela origem, pelo tempo e pela distancia percorrida.
+    let (down, delta, origin, now) = ui.input(|i| {
         (
             i.pointer.primary_down(),
             i.pointer.delta(),
             i.pointer.press_origin(),
+            i.time,
         )
     });
-    if down && delta != egui::Vec2::ZERO && origin.is_some_and(|o| rect.contains(o)) {
-        // ganho 1.5: atravessa a tela sem tirar o dedo varias vezes
-        remote.last_pos = touch_move(remote.last_pos, delta, size, rect.width());
-        send(remote, 0);
-    }
-    let bit = if resp.secondary_clicked() || resp.long_touched() {
-        4
-    } else if resp.clicked() {
-        1
-    } else {
-        0
+    // o toque comeca na imagem e fora de menus/janelas por cima dela
+    let on_image = |o: egui::Pos2| {
+        rect.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
     };
-    if bit != 0 {
-        send(remote, bit);
+    if down {
+        let t = &mut remote.touch;
+        if t.start.is_none() {
+            if !origin.is_some_and(on_image) {
+                return;
+            }
+            *t = Touch {
+                start: Some(now),
+                hold: now - t.last_tap < DOUBLE,
+                last_tap: t.last_tap,
+                ..Touch::default()
+            };
+        }
+        if t.multi {
+            return;
+        }
+        let start = t.start.unwrap_or(now);
+        t.moved += delta.length();
+        let mut step = egui::Vec2::ZERO;
+        if t.dragging {
+            step = delta;
+        } else if !t.long {
+            t.pending += delta;
+            if t.moved > SLOP {
+                t.dragging = true;
+                step = std::mem::take(&mut t.pending);
+            }
+        }
+        let (hold, long_due) = (
+            t.hold,
+            !t.dragging && !t.long && !t.hold && now - start >= LONG,
+        );
+        if long_due {
+            t.long = true;
+        }
+        let press = t.dragging && hold && !t.pressed;
+        if press {
+            t.pressed = true;
+        }
+        let pressed = t.pressed;
+        if press {
+            send(remote, 1);
+        }
+        if step != egui::Vec2::ZERO {
+            // ganho 1.5: atravessa a tela sem tirar o dedo varias vezes
+            remote.last_pos = touch_move(remote.last_pos, step, size, rect.width());
+            send(remote, if pressed { 1 } else { 0 });
+        }
+        if long_due {
+            send(remote, 4);
+            send(remote, 0);
+        }
+        // o toque longo dispara sem evento novo: pede outro quadro
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    } else if remote.touch.start.take().is_some() {
+        let t = &mut remote.touch;
+        let (pressed, tap) = (t.pressed, !t.dragging && !t.long && !t.multi);
+        t.last_tap = if tap { now } else { 0.0 };
+        if pressed {
+            send(remote, 0);
+        } else if tap {
+            send(remote, 1);
+            send(remote, 0);
+        }
+    }
+    // mouse de verdade com o mouse virtual ligado: botao direito
+    if resp.secondary_clicked() {
+        send(remote, 4);
         send(remote, 0);
     }
+}
+
+/// Shift, Ctrl, Alt, Win e AltGr (nao soltam os presos da barra).
+fn is_modifier(ks: u32) -> bool {
+    matches!(ks, 0xffe1..=0xffee | 0xfe03)
 }
 
 /// Escala que faz a tela remota `size` caber inteira em `avail`, sem distorcer.
@@ -1978,8 +2494,15 @@ fn handle_input(
         if !keys.is_empty() {
             tracing::debug!(n = keys.len(), "teclas enviadas");
         }
+        let typed = keys.iter().any(|k| k.down && !is_modifier(k.keysym));
         for k in keys {
             remote.session.send(Command::Key(k));
+        }
+        // Ctrl/Alt/Win presos na barra valem so para a proxima tecla
+        if typed {
+            for k in keybar::release(&mut remote.latch) {
+                remote.session.send(Command::Key(k));
+            }
         }
     } else {
         for k in remote.keys.release_all() {

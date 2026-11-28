@@ -116,6 +116,8 @@ pub struct Config {
     pub max_fb_bytes: u64,
     /// Limite de motivo de falha (bytes).
     pub max_reason_len: u32,
+    /// Modo ultra rapido: pede 8 bits de cor ([`PixelFormat::BGR233`]).
+    pub fast: bool,
 }
 
 impl Default for Config {
@@ -130,6 +132,7 @@ impl Default for Config {
             max_dimension: 16384,
             max_fb_bytes: openvnc_framebuffer::DEFAULT_MAX_BYTES,
             max_reason_len: 4096,
+            fast: false,
         }
     }
 }
@@ -247,6 +250,16 @@ pub struct Client {
     pf: PixelFormat,
     fb: Option<Framebuffer>,
     codecs: CodecState,
+    /// Formato a aplicar no proximo pedido de update (ver [`Client::set_fast`]).
+    pending_pf: Option<PixelFormat>,
+}
+
+fn pixel_format(fast: bool) -> PixelFormat {
+    if fast {
+        PixelFormat::BGR233
+    } else {
+        PixelFormat::RGBX8888
+    }
 }
 
 fn be16(b: &[u8]) -> u16 {
@@ -262,6 +275,7 @@ fn latin1(b: &[u8]) -> String {
 impl Client {
     /// Cria um cliente aguardando o banner do servidor.
     pub fn new(cfg: Config) -> Self {
+        let pf = pixel_format(cfg.fast);
         Client {
             cfg,
             state: State::Version,
@@ -271,9 +285,10 @@ impl Client {
             version: ProtocolVersion::V3_8,
             security: 0,
             subtype: None,
-            pf: PixelFormat::RGBX8888,
+            pf,
             fb: None,
             codecs: CodecState::default(),
+            pending_pf: None,
         }
     }
 
@@ -848,12 +863,29 @@ impl Client {
         }
     }
 
-    /// Pedido incremental do framebuffer inteiro.
+    /// Pedido incremental do framebuffer inteiro. Se ha troca de formato
+    /// pendente, ela vai antes: chamado ao fim de um update, nao ha outro
+    /// em voo, entao o proximo ja chega no formato novo.
     pub fn request_incremental(&mut self) {
-        if let Some(fb) = &self.fb {
-            let r = Rect::new(0, 0, fb.width(), fb.height());
+        let Some((w, h)) = self.fb.as_ref().map(|f| (f.width(), f.height())) else {
+            return;
+        };
+        let r = Rect::new(0, 0, w, h);
+        if let Some(pf) = self.pending_pf.take() {
+            self.pf = pf;
+            self.send_set_pixel_format();
+            self.request_update(false, r);
+        } else {
             self.request_update(true, r);
         }
+    }
+
+    /// Liga ou desliga o modo ultra rapido (8 bits de cor). A troca e
+    /// enviada no proximo [`Client::request_incremental`].
+    pub fn set_fast(&mut self, fast: bool) {
+        self.cfg.fast = fast;
+        let pf = pixel_format(fast);
+        self.pending_pf = (pf != self.pf).then_some(pf);
     }
 
     /// KeyEvent.

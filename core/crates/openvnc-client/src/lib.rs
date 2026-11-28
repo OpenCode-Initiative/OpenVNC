@@ -67,6 +67,9 @@ pub enum Command {
     Pointer(PointerEvent),
     /// Clipboard local -> servidor.
     CutText(String),
+    /// Liga ou desliga o modo ultra rapido (8 bits de cor), sem reconectar.
+    /// Ignorado no protocolo nativo.
+    SetFast(bool),
     /// Encerrar.
     Close,
 }
@@ -255,7 +258,7 @@ async fn run(mut opts: ConnectOptions, mut cmds: tmpsc::UnboundedReceiver<Comman
     // falhas na primeira conexao (senha errada, host inexistente) sao finais.
     let mut in_retry = false;
     loop {
-        match session_once(&opts, &mut cmds, &ctx).await {
+        match session_once(&mut opts, &mut cmds, &ctx).await {
             Outcome::Closed => {
                 ctx.emit(SessionEvent::Disconnected {
                     reason: "encerrada".into(),
@@ -286,6 +289,7 @@ async fn run(mut opts: ConnectOptions, mut cmds: tmpsc::UnboundedReceiver<Comman
                         _ = &mut sleep => break,
                         c = cmds.recv() => match c {
                             None | Some(Command::Close) => return,
+                            Some(Command::SetFast(f)) => opts.config.fast = f,
                             Some(_) => {}
                         }
                     }
@@ -296,7 +300,7 @@ async fn run(mut opts: ConnectOptions, mut cmds: tmpsc::UnboundedReceiver<Comman
 }
 
 async fn session_once(
-    opts: &ConnectOptions,
+    opts: &mut ConnectOptions,
     cmds: &mut tmpsc::UnboundedReceiver<Command>,
     ctx: &Ctx,
 ) -> Outcome {
@@ -312,7 +316,7 @@ async fn session_once(
 }
 
 async fn drive(
-    opts: &ConnectOptions,
+    opts: &mut ConnectOptions,
     cmds: &mut tmpsc::UnboundedReceiver<Command>,
     ctx: &Ctx,
     connected: &mut bool,
@@ -347,10 +351,16 @@ async fn drive(
             }
             c = cmds.recv() => match c {
                 None | Some(Command::Close) => return Ok(()),
+                Some(Command::SetFast(f)) => {
+                    // vale tambem para as reconexoes
+                    opts.config.fast = f;
+                    client.set_fast(f);
+                }
                 Some(_) if !*connected => {}
                 Some(Command::Key(k)) => client.send_key(k),
                 Some(Command::Pointer(p)) => client.send_pointer(p),
                 Some(Command::CutText(t)) => client.send_cut_text(&t),
+                Some(Command::SetFast(_)) => {} // tratado acima
             },
             _ = tokio::time::sleep_until(deadline), if !*connected => {
                 return Err(Error::Protocol("timeout no handshake".into()));
@@ -453,6 +463,7 @@ async fn run_native(
                     tx.input(Input::Pointer { x: p.x, y: p.y, buttons: p.buttons })?
                 }
                 Some(Command::CutText(t)) => tx.clipboard(t)?,
+                Some(Command::SetFast(_)) => {}
             },
         }
     }

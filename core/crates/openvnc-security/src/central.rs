@@ -143,6 +143,32 @@ impl Central {
             .ok_or_else(|| Error("ticket: resposta sem ticket".into()))
     }
 
+    /// Conexoes salvas do usuario (lista JSON, sem senhas).
+    pub fn catalog_get(&self, s: &Session) -> Result<Vec<Value>, Error> {
+        let v: Value = self
+            .agent
+            .get(&format!("{}/api/catalog", self.base))
+            .set("Authorization", &Self::bearer(s))
+            .call()
+            .map_err(|e| api_err("conexoes salvas", e))?
+            .into_json()
+            .map_err(|e| Error(format!("conexoes salvas: {e}")))?;
+        Ok(v.get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Grava as conexoes salvas do usuario (o central descarta senhas).
+    pub fn catalog_put(&self, s: &Session, entries: &[Value]) -> Result<(), Error> {
+        self.agent
+            .put(&format!("{}/api/catalog", self.base))
+            .set("Authorization", &Self::bearer(s))
+            .send_json(serde_json::json!({"entries": entries}))
+            .map_err(|e| api_err("conexoes salvas", e))?;
+        Ok(())
+    }
+
     /// Envia linhas de auditoria (JSON por linha) autenticado pelo segredo
     /// da maquina.
     pub fn send_audit(&self, machine: &str, secret: &str, lines: &str) -> Result<(), Error> {

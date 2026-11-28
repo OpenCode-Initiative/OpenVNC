@@ -46,6 +46,21 @@ impl PixelFormat {
         blue_shift: 16,
     };
 
+    /// 8 bpp, 256 cores (3 bits de vermelho e verde, 2 de azul). Usado no
+    /// modo ultra rapido: imagem mais feia, um terco dos dados do RGBX8888.
+    pub const BGR233: PixelFormat = PixelFormat {
+        bits_per_pixel: 8,
+        depth: 8,
+        big_endian: false,
+        true_colour: true,
+        red_max: 7,
+        green_max: 7,
+        blue_max: 3,
+        red_shift: 0,
+        green_shift: 3,
+        blue_shift: 6,
+    };
+
     /// Bytes por pixel.
     pub fn bytes_per_pixel(&self) -> usize {
         usize::from(self.bits_per_pixel / 8)
