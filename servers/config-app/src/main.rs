@@ -14,6 +14,8 @@ use eframe::egui;
 use openvnc_security::passhash;
 
 const TASK: &str = "OpenVNC Server";
+/// Servico criado pelo setup.ps1 (versoes novas); a tarefa fica de reserva.
+const SERVICE: &str = "OpenVNCServer";
 const RULE: &str = "OpenVNC Server";
 
 fn data_dir() -> PathBuf {
@@ -98,8 +100,18 @@ fn ensure_elevated() -> bool {
     false
 }
 
+/// O servico OpenVNCServer existe (instalacao nova)?
+fn has_service() -> bool {
+    run(cmd("sc.exe").args(["query", SERVICE]), None).is_ok()
+}
+
 fn stop_server() -> anyhow::Result<()> {
-    let _ = run(cmd("schtasks.exe").args(["/End", "/TN", TASK]), None);
+    if has_service() {
+        let _ = run(cmd("sc.exe").args(["stop", SERVICE]), None);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    } else {
+        let _ = run(cmd("schtasks.exe").args(["/End", "/TN", TASK]), None);
+    }
     let _ = run(
         cmd("taskkill.exe").args(["/F", "/IM", "openvnc-server.exe"]),
         None,
@@ -109,6 +121,13 @@ fn stop_server() -> anyhow::Result<()> {
 
 fn restart_server() -> anyhow::Result<()> {
     stop_server()?;
+    if has_service() {
+        // desligado no assistente: o servico fica parado ate o proximo ajuste
+        if task_enabled() != Some(false) {
+            run(cmd("sc.exe").args(["start", SERVICE]), None)?;
+        }
+        return Ok(());
+    }
     run(cmd("schtasks.exe").args(["/Run", "/TN", TASK]), None)?;
     Ok(())
 }
@@ -476,15 +495,23 @@ impl App {
         );
         std::fs::write(config_path(), text)?;
         firewall(port, self.lan_only)?;
-        let flag = if self.autostart {
-            "/ENABLE"
+        if has_service() {
+            let start = if self.autostart { "auto" } else { "demand" };
+            run(
+                cmd("sc.exe").args(["config", SERVICE, "start=", start]),
+                None,
+            )?;
         } else {
-            "/DISABLE"
-        };
-        run(
-            cmd("schtasks.exe").args(["/Change", "/TN", TASK, flag]),
-            None,
-        )?;
+            let flag = if self.autostart {
+                "/ENABLE"
+            } else {
+                "/DISABLE"
+            };
+            run(
+                cmd("schtasks.exe").args(["/Change", "/TN", TASK, flag]),
+                None,
+            )?;
+        }
         restart_server()?;
         self.pw.clear();
         self.pw2.clear();
@@ -496,6 +523,10 @@ impl App {
 }
 
 fn task_enabled() -> Option<bool> {
+    if has_service() {
+        let out = run(cmd("sc.exe").args(["qc", SERVICE]), None).ok()?;
+        return Some(out.contains("AUTO_START"));
+    }
     let out = run(
         cmd("schtasks.exe").args(["/Query", "/TN", TASK, "/FO", "LIST"]),
         None,

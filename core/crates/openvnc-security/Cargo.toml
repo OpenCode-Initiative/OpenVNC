@@ -22,6 +22,19 @@ base64 = "0.22"
 serde_json = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 
+# login Kerberos com a conta da sessao (modulo negotiate)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Credentials",
+    "Win32_NetworkManagement_NetManagement",
+] }
+
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
+libloading = "0.8"
+
 [dev-dependencies]
 tempfile = "3"
 

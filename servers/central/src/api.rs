@@ -14,8 +14,10 @@ use openvnc_security::audit::AuditLog;
 use openvnc_security::oidc::SCOPE_MACHINE;
 use openvnc_security::passhash;
 
+use crate::ad::{self, Ad, AdError};
 use crate::config::Config;
 use crate::http::{html_escape, Request, Response};
+use crate::negotiate::{self, NegError};
 use crate::store::{valid_name, Store};
 use crate::token::{random_token, Signer, TicketReq};
 
@@ -137,6 +139,8 @@ impl Locks {
 
 struct Sess {
     user: String,
+    /// `local`, `ldap` ou `kerberos`.
+    via: &'static str,
     exp: Instant,
 }
 
@@ -145,7 +149,7 @@ struct Device {
     machine: String,
     client_id: String,
     exp: Instant,
-    approved: Option<String>,
+    approved: Option<(String, &'static str)>,
     denied: bool,
     last_poll: Option<Instant>,
 }
@@ -170,11 +174,43 @@ pub struct App {
     devices: Mutex<HashMap<[u8; 32], Device>>,
     lockout: Mutex<Locks>,
     dummy_hash: String,
+    ad: Option<Ad>,
+    kerberos: Option<negotiate::Acceptor>,
+}
+
+/// Identidade autenticada e revalidada.
+struct Who {
+    /// `alice` (local) ou `maria@empresa.local` (AD).
+    user: String,
+    /// `alice` ou `EMPRESA\maria`.
+    display: String,
+    /// Grupos do central.
+    groups: Vec<String>,
+    admin: bool,
+    /// `local`, `ldap` ou `kerberos`.
+    via: &'static str,
+}
+
+impl Who {
+    fn from_ad(u: ad::AdUser, via: &'static str) -> Self {
+        Self {
+            user: u.id,
+            display: u.display,
+            groups: u.groups,
+            admin: u.admin,
+            via,
+        }
+    }
 }
 
 enum Auth {
-    Ok(String),
+    Ok(Who),
     Fail(Response),
+}
+
+/// Nome digitado no login: `alice`, `maria@empresa.local` ou `EMPRESA\maria`.
+fn login_name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 impl App {
@@ -190,7 +226,17 @@ impl App {
         let mtime = std::fs::metadata(&store_path)
             .and_then(|m| m.modified())
             .ok();
+        let ad = match &cfg.ldap {
+            Some(l) => Some(Ad::new(l.clone())?),
+            None => None,
+        };
+        let kerberos = match (&cfg.kerberos, cfg.kerberos_on()) {
+            (Some(k), true) => Some(negotiate::Acceptor::new(k)?),
+            _ => None,
+        };
         Ok(Self {
+            ad,
+            kerberos,
             lockout: Mutex::new(Locks::new(cfg.lockout_free)),
             cfg,
             store_path,
@@ -227,76 +273,193 @@ impl App {
         self.audit.record(event, fields);
     }
 
-    /// Confere usuario e senha com bloqueio progressivo (bloqueante: Argon2).
+    /// Evento de login. Nunca recebe a senha.
+    #[allow(clippy::too_many_arguments)]
+    fn audit_login(
+        &self,
+        user: &str,
+        display: &str,
+        ip: IpAddr,
+        via: &str,
+        flow: &str,
+        result: &str,
+        reason: &str,
+    ) {
+        self.rec(
+            "central_login",
+            &[
+                ("user", user),
+                ("display", display),
+                ("ip", &ip.to_string()),
+                ("via", via),
+                ("flow", flow),
+                ("result", result),
+                ("reason", reason),
+            ],
+        );
+    }
+
+    /// Segundos de bloqueio para usuario+IP, IP ou usuario.
+    fn blocked(&self, user: &str, ip: IpAddr) -> Option<u64> {
+        let ip_s = ip.to_string();
+        let l = self.lockout.lock().unwrap();
+        l.pair
+            .blocked(&format!("{user}|{ip_s}"))
+            .or_else(|| l.ip.blocked(&ip_s))
+            .or_else(|| l.user.blocked(user))
+    }
+
+    /// Conta sucesso ou falha nos bloqueios.
+    fn mark(&self, user: &str, ip: IpAddr, ok: bool) {
+        let ip_s = ip.to_string();
+        let kp = format!("{user}|{ip_s}");
+        let mut l = self.lockout.lock().unwrap();
+        if ok {
+            // o bloqueio so por IP nao zera: senao um login valido do
+            // atacante liberaria a varredura de outros usuarios
+            l.pair.ok(&kp);
+            l.user.ok(user);
+        } else {
+            l.pair.fail(&kp);
+            l.ip.fail(&ip_s);
+            l.user.fail(user);
+        }
+    }
+
+    fn too_many(s: u64) -> Response {
+        Response::error(429, &format!("muitas tentativas, aguarde {s} s"))
+    }
+
+    /// Confere usuario local e senha com bloqueio progressivo (Argon2).
     fn check_password(
         &self,
         user: &str,
         password: &str,
         ip: IpAddr,
-        via: &str,
+        flow: &str,
     ) -> Result<(), Response> {
-        let ip_s = ip.to_string();
-        let kp = format!("{user}|{ip_s}");
-        {
-            let l = self.lockout.lock().unwrap();
-            if let Some(s) = l
-                .pair
-                .blocked(&kp)
-                .or_else(|| l.ip.blocked(&ip_s))
-                .or_else(|| l.user.blocked(user))
-            {
-                self.rec(
-                    "central_login",
-                    &[
-                        ("user", user),
-                        ("ip", &ip_s),
-                        ("via", via),
-                        ("result", "bloqueado"),
-                    ],
-                );
-                return Err(Response::error(
-                    429,
-                    &format!("muitas tentativas, aguarde {s} s"),
-                ));
-            }
+        if let Some(s) = self.blocked(user, ip) {
+            self.audit_login(user, user, ip, "local", flow, "bloqueado", "bloqueada");
+            return Err(Self::too_many(s));
         }
         let st = self.store();
-        let u = st.users.get(user);
+        let u = st.users.get(user).filter(|_| self.cfg.local_enabled());
         // usuario inexistente tambem paga o Argon2 (nao revela existencia)
         let hash = u.map(|u| u.hash.as_str()).unwrap_or(&self.dummy_hash);
         let good = passhash::verify(password.as_bytes(), hash) && u.is_some_and(|u| !u.disabled);
-        let mut l = self.lockout.lock().unwrap();
+        self.mark(user, ip, good);
         if good {
-            // o bloqueio so por IP nao zera: senao um login valido do
-            // atacante liberaria a varredura de outros usuarios
-            l.pair.ok(&kp);
-            l.user.ok(user);
-            drop(l);
-            self.rec(
-                "central_login",
-                &[
-                    ("user", user),
-                    ("ip", &ip_s),
-                    ("via", via),
-                    ("result", "ok"),
-                ],
-            );
+            self.audit_login(user, user, ip, "local", flow, "ok", "");
             Ok(())
         } else {
-            l.pair.fail(&kp);
-            l.ip.fail(&ip_s);
-            l.user.fail(user);
-            drop(l);
-            self.rec(
-                "central_login",
-                &[
-                    ("user", user),
-                    ("ip", &ip_s),
-                    ("via", via),
-                    ("result", "falha"),
-                ],
-            );
+            let why = if u.is_some_and(|u| u.disabled) {
+                "desabilitada"
+            } else {
+                "credencial_invalida"
+            };
+            self.audit_login(user, user, ip, "local", flow, "falha", why);
             Err(Response::error(401, "usuario ou senha invalidos"))
+        }
+    }
+
+    /// Login por senha: usuario local (se habilitado e existente) ou AD.
+    fn authenticate(&self, input: &str, pw: &str, ip: IpAddr, flow: &str) -> Result<Who, Response> {
+        let local =
+            self.cfg.local_enabled() && valid_name(input) && self.store().users.contains_key(input);
+        let Some(ad) = self.ad.as_ref().filter(|_| !local) else {
+            self.check_password(input, pw, ip, flow)?;
+            return self.resolve(input, "local");
+        };
+        let c = ad.cfg();
+        let Some((sam, id)) = ad::normalize(input, &c.domain, &c.netbios) else {
+            self.mark(input, ip, false);
+            self.audit_login(
+                input,
+                input,
+                ip,
+                "ldap",
+                flow,
+                "falha",
+                "credencial_invalida",
+            );
+            return Err(Response::error(401, "usuario ou senha invalidos"));
+        };
+        let disp = ad::display(&sam, &c.netbios);
+        if let Some(s) = self.blocked(&id, ip) {
+            self.audit_login(&id, &disp, ip, "ldap", flow, "bloqueado", "bloqueada");
+            return Err(Self::too_many(s));
+        }
+        match ad.login(input, pw) {
+            Ok(u) => {
+                self.mark(&id, ip, true);
+                self.audit_login(&u.id, &u.display, ip, "ldap", flow, "ok", "");
+                Ok(Who::from_ad(u, "ldap"))
+            }
+            Err(AdError::Unavailable(e)) => {
+                tracing::warn!("AD indisponivel no login de {id}: {e}");
+                self.audit_login(&id, &disp, ip, "ldap", flow, "falha", "ad_indisponivel");
+                Err(Response::error(
+                    503,
+                    "diretorio indisponivel, tente de novo",
+                ))
+            }
+            Err(e) => {
+                self.mark(&id, ip, false);
+                self.audit_login(&id, &disp, ip, "ldap", flow, "falha", e.reason());
+                Err(Response::error(401, "usuario ou senha invalidos"))
+            }
+        }
+    }
+
+    /// Revalida uma identidade ja autenticada (sessao ou ticket).
+    fn resolve(&self, user: &str, via: &'static str) -> Result<Who, Response> {
+        if via == "local" {
+            let st = self.store();
+            return match st.users.get(user) {
+                Some(u) if !u.disabled && self.cfg.local_enabled() => Ok(Who {
+                    user: user.to_owned(),
+                    display: user.to_owned(),
+                    groups: st.groups_of(user),
+                    admin: u.admin,
+                    via,
+                }),
+                _ => Err(Response::error(401, "usuario desativado")),
+            };
+        }
+        let Some(ad) = &self.ad else {
+            return Err(Response::error(401, "sessao invalida"));
+        };
+        match ad.revalidate(user) {
+            Ok(u) => Ok(Who::from_ad(u, via)),
+            Err(e) => {
+                if let AdError::Unavailable(d) = &e {
+                    tracing::warn!("AD indisponivel ao revalidar {user}: {d}");
+                }
+                self.rec(
+                    "central_revalidate",
+                    &[
+                        ("user", user),
+                        ("via", via),
+                        ("result", "negado"),
+                        ("reason", e.reason()),
+                    ],
+                );
+                Err(match e {
+                    AdError::Unavailable(_) => {
+                        Response::error(503, "diretorio indisponivel, tente de novo")
+                    }
+                    _ => Response::error(401, "usuario desativado"),
+                })
+            }
+        }
+    }
+
+    fn effective(&self, who: &Who, machine: &str) -> Option<crate::store::Effective> {
+        let st = self.store();
+        if who.via == "local" {
+            st.effective(&who.user, machine)
+        } else {
+            st.effective_for(&who.user, &who.groups, machine)
         }
     }
 
@@ -313,13 +476,36 @@ impl App {
         let Some(sess) = s.get(&key_of(tok.trim())) else {
             return Auth::Fail(Response::error(401, "sessao invalida ou expirada"));
         };
-        let user = sess.user.clone();
+        let (user, via) = (sess.user.clone(), sess.via);
         drop(s);
-        // usuario removido ou desativado perde a sessao na hora
-        if self.store().users.get(&user).is_none_or(|u| u.disabled) {
-            return Auth::Fail(Response::error(401, "usuario desativado"));
+        // usuario removido, desativado ou fora dos grupos perde a sessao
+        match self.resolve(&user, via) {
+            Ok(w) => Auth::Ok(w),
+            Err(e) => Auth::Fail(e),
         }
-        Auth::Ok(user)
+    }
+
+    /// Cria a sessao e responde o JSON do login.
+    fn new_session(&self, who: &Who) -> Response {
+        let tok = random_token(32);
+        let mut s = self.sessions.lock().unwrap();
+        let now = Instant::now();
+        s.retain(|_, v| v.exp > now);
+        if s.len() >= MAX_SESSIONS {
+            return Response::error(503, "sessoes demais");
+        }
+        s.insert(
+            key_of(&tok),
+            Sess {
+                user: who.user.clone(),
+                via: who.via,
+                exp: now + Duration::from_secs(self.cfg.session_ttl),
+            },
+        );
+        Response::json(
+            200,
+            &json!({"session": tok, "user": who.user, "display": who.display, "expires_in": self.cfg.session_ttl}),
+        )
     }
 
     fn discovery(&self) -> Value {
@@ -337,29 +523,43 @@ impl App {
         })
     }
 
-    fn issue(&self, user: &str, machine: &str, via: &str, ip: IpAddr) -> Result<String, Response> {
-        let st = self.store();
-        let Some(eff) = st.effective(user, machine) else {
+    fn issue(
+        &self,
+        user: &str,
+        via: &'static str,
+        machine: &str,
+        flow: &str,
+        ip: IpAddr,
+    ) -> Result<String, Response> {
+        let deny = |reason: &str| {
             self.rec(
                 "central_ticket",
                 &[
                     ("user", user),
                     ("machine", machine),
                     ("via", via),
+                    ("flow", flow),
                     ("ip", &ip.to_string()),
                     ("result", "negado"),
+                    ("reason", reason),
                 ],
             );
+        };
+        // revalida a conta (AD: status e grupos) antes de cada ticket
+        let who = self
+            .resolve(user, via)
+            .inspect_err(|_| deny("revalidacao"))?;
+        let Some(eff) = self.effective(&who, machine) else {
+            deny("sem_permissao");
             return Err(Response::error(403, "sem permissao para esta maquina"));
         };
-        let groups = st.groups_of(user);
         let t = self
             .signer
             .ticket(&TicketReq {
                 issuer: &self.cfg.issuer,
                 audience: &self.cfg.client_id,
-                user,
-                groups: &groups,
+                user: &who.user,
+                groups: &who.groups,
                 machine,
                 perms: &eff.perms,
                 ask: eff.ask,
@@ -372,11 +572,13 @@ impl App {
         self.rec(
             "central_ticket",
             &[
-                ("user", user),
+                ("user", &who.user),
+                ("display", &who.display),
                 ("machine", machine),
                 ("perms", &perms),
                 ("ask", &ask),
                 ("via", via),
+                ("flow", flow),
                 ("ip", &ip.to_string()),
                 ("result", "ok"),
             ],
@@ -393,6 +595,7 @@ impl App {
             ("GET", "/ca.pem") => Response::text(200, "application/x-pem-file", self.ca_pem.clone()),
             ("GET", "/health") => Response::json(200, &json!({"ok": true})),
             ("POST", "/api/login") => self.api_login(r),
+            ("POST", "/api/login/negotiate") => self.api_negotiate(r),
             ("POST", "/api/logout") => {
                 if let Some(tok) = r.header("authorization").and_then(|h| h.strip_prefix("Bearer ")) {
                     self.sessions.lock().unwrap().remove(&key_of(tok.trim()));
@@ -424,45 +627,133 @@ impl App {
             Ok(v) => v,
             Err(e) => return e,
         };
-        let user = v.get("user").and_then(Value::as_str).unwrap_or("");
+        let user = v.get("user").and_then(Value::as_str).unwrap_or("").trim();
         let pw = v.get("password").and_then(Value::as_str).unwrap_or("");
-        if !valid_name(user) || pw.is_empty() || pw.len() > 1024 {
+        if !login_name_ok(user) || pw.is_empty() || pw.len() > 1024 {
             return Response::error(400, "usuario ou senha ausentes");
         }
-        if let Err(e) = self.check_password(user, pw, r.peer, "api") {
-            return e;
+        match self.authenticate(user, pw, r.peer, "api") {
+            Ok(w) => self.new_session(&w),
+            Err(e) => e,
         }
-        let tok = random_token(32);
-        let mut s = self.sessions.lock().unwrap();
-        let now = Instant::now();
-        s.retain(|_, v| v.exp > now);
-        if s.len() >= MAX_SESSIONS {
-            return Response::error(503, "sessoes demais");
+    }
+
+    /// `POST /api/login/negotiate`: Kerberos (SPNEGO) em uma ida.
+    fn api_negotiate(&self, r: &Request) -> Response {
+        let Some(acc) = &self.kerberos else {
+            return Response::error(404, "nao encontrado");
+        };
+        let challenge = |st: u16, msg: &str| {
+            Response::error(st, msg).with_header("WWW-Authenticate", "Negotiate".into())
+        };
+        let body = String::from_utf8_lossy(&r.body);
+        let body = body.trim();
+        if !body.is_empty()
+            && serde_json::from_str::<Value>(body)
+                .map(|v| !v.is_object())
+                .unwrap_or(true)
+        {
+            return Response::error(400, "corpo deve ser vazio ou {}");
         }
-        s.insert(
-            key_of(&tok),
-            Sess {
-                user: user.to_owned(),
-                exp: now + Duration::from_secs(self.cfg.session_ttl),
-            },
-        );
-        Response::json(
-            200,
-            &json!({"session": tok, "user": user, "expires_in": self.cfg.session_ttl}),
-        )
+        let flow = "api";
+        let tok = match negotiate::parse_header(r.header("authorization")) {
+            Ok(t) => t,
+            Err(NegError::NotKerberos) => return challenge(401, "apenas Kerberos e aceito"),
+            Err(_) => return challenge(401, "credencial Negotiate ausente ou invalida"),
+        };
+        if let Some(s) = self.blocked(&r.peer.to_string(), r.peer) {
+            self.audit_login("?", "?", r.peer, "kerberos", flow, "bloqueado", "bloqueada");
+            return Self::too_many(s);
+        }
+        let acc = match acc.accept(&tok) {
+            Ok(a) => a,
+            Err(NegError::Unavailable(d)) => {
+                tracing::warn!("Kerberos indisponivel: {d}");
+                return Response::error(503, "Kerberos indisponivel");
+            }
+            Err(NegError::Rejected(d)) => {
+                tracing::info!("ticket Kerberos recusado de {}: {d}", r.peer);
+                let ip = r.peer.to_string();
+                self.lockout.lock().unwrap().ip.fail(&ip);
+                self.audit_login(
+                    "?",
+                    "?",
+                    r.peer,
+                    "kerberos",
+                    flow,
+                    "falha",
+                    "ticket_recusado",
+                );
+                return challenge(401, "ticket Kerberos recusado");
+            }
+            Err(_) => return challenge(401, "apenas Kerberos e aceito"),
+        };
+        let (Some(ad), Some(k)) = (&self.ad, &self.cfg.kerberos) else {
+            return Response::error(404, "nao encontrado");
+        };
+        let c = ad.cfg();
+        // SSPI devolve DOMINIO\usuario; GSSAPI devolve usuario@REALM
+        let parsed = if acc.name.contains('\\') {
+            ad::normalize(&acc.name, &c.domain, &c.netbios)
+        } else {
+            ad::from_principal(&acc.name, &k.realm, &c.domain)
+        };
+        let Some((sam, id)) = parsed else {
+            self.audit_login(
+                &acc.name,
+                &acc.name,
+                r.peer,
+                "kerberos",
+                flow,
+                "falha",
+                "realm_invalido",
+            );
+            return challenge(401, "principal fora do dominio configurado");
+        };
+        let disp = ad::display(&sam, &c.netbios);
+        match ad.after_kerberos(&sam, &id) {
+            Ok(u) => {
+                self.audit_login(&u.id, &u.display, r.peer, "kerberos", flow, "ok", "");
+                let resp = self.new_session(&Who::from_ad(u, "kerberos"));
+                match acc.mutual {
+                    Some(m) if resp.status == 200 => {
+                        resp.with_header("WWW-Authenticate", negotiate::mutual_header(&m))
+                    }
+                    _ => resp,
+                }
+            }
+            Err(AdError::Unavailable(d)) => {
+                tracing::warn!("AD indisponivel no Kerberos de {id}: {d}");
+                self.audit_login(
+                    &id,
+                    &disp,
+                    r.peer,
+                    "kerberos",
+                    flow,
+                    "falha",
+                    "ad_indisponivel",
+                );
+                Response::error(503, "diretorio indisponivel, tente de novo")
+            }
+            Err(e) => {
+                self.audit_login(&id, &disp, r.peer, "kerberos", flow, "falha", e.reason());
+                challenge(401, "conta sem acesso ao central")
+            }
+        }
     }
 
     fn api_machines(&self, r: &Request) -> Response {
-        let user = match self.session_user(r) {
+        let who = match self.session_user(r) {
             Auth::Ok(u) => u,
             Auth::Fail(e) => return e,
         };
+        let user = &who.user;
         let st = self.store();
         let list: Vec<Value> = st
             .machines
             .iter()
             .filter_map(|(id, m)| {
-                let e = st.effective(&user, id)?;
+                let e = self.effective(&who, id)?;
                 Some(json!({
                     "id": id, "name": m.name, "address": m.address, "port": m.port,
                     "fingerprint": m.fingerprint.clone().unwrap_or_default(), "perms": e.perms,
@@ -485,20 +776,20 @@ impl App {
 
     fn api_catalog_get(&self, r: &Request) -> Response {
         let user = match self.session_user(r) {
-            Auth::Ok(u) => u,
+            Auth::Ok(w) => w,
             Auth::Fail(e) => return e,
         };
-        let entries = std::fs::read(self.catalog_path(&user))
+        let entries = std::fs::read(self.catalog_path(&user.user))
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .map(|v| clean_catalog(&v))
             .unwrap_or_default();
-        Response::json(200, &json!({"user": user, "entries": entries}))
+        Response::json(200, &json!({"user": user.user, "entries": entries}))
     }
 
     fn api_catalog_put(&self, r: &Request) -> Response {
         let user = match self.session_user(r) {
-            Auth::Ok(u) => u,
+            Auth::Ok(w) => w,
             Auth::Fail(e) => return e,
         };
         let v = match Self::json_body(r) {
@@ -512,6 +803,7 @@ impl App {
             return Response::error(400, "conexoes demais");
         }
         let entries = clean_catalog(&v);
+        let user = user.user;
         let path = self.catalog_path(&user);
         let res = (|| -> std::io::Result<()> {
             if let Some(d) = path.parent() {
@@ -534,7 +826,7 @@ impl App {
 
     fn api_ticket(&self, r: &Request) -> Response {
         let user = match self.session_user(r) {
-            Auth::Ok(u) => u,
+            Auth::Ok(w) => w,
             Auth::Fail(e) => return e,
         };
         let v = match Self::json_body(r) {
@@ -545,7 +837,7 @@ impl App {
         if !valid_name(machine) {
             return Response::error(400, "maquina invalida");
         }
-        match self.issue(&user, machine, "api", r.peer) {
+        match self.issue(&user.user, user.via, machine, "api", r.peer) {
             Ok(t) => Response::json(
                 200,
                 &json!({"ticket": t, "expires_in": self.cfg.ticket_ttl}),
@@ -600,10 +892,10 @@ impl App {
 
     fn api_audit_out(&self, r: &Request) -> Response {
         let user = match self.session_user(r) {
-            Auth::Ok(u) => u,
+            Auth::Ok(w) => w,
             Auth::Fail(e) => return e,
         };
-        if !self.store().users.get(&user).is_some_and(|u| u.admin) {
+        if !user.admin {
             return Response::error(403, "apenas administradores");
         }
         let limit: usize = r
@@ -694,7 +986,7 @@ impl App {
             return Response::json(400, &json!({"error": "unsupported_grant_type"}));
         }
         let k = key_of(get("device_code"));
-        let (user, machine) = {
+        let (user, via, machine) = {
             let mut d = self.devices.lock().unwrap();
             let Some(dev) = d.get_mut(&k) else {
                 return Response::json(400, &json!({"error": "expired_token"}));
@@ -710,7 +1002,7 @@ impl App {
                 d.remove(&k);
                 return Response::json(400, &json!({"error": "access_denied"}));
             }
-            let Some(user) = dev.approved.clone() else {
+            let Some((user, via)) = dev.approved.clone() else {
                 let fast = dev.last_poll.is_some_and(|t| {
                     t.elapsed() < Duration::from_millis(DEVICE_INTERVAL * 1000 - 500)
                 });
@@ -725,9 +1017,9 @@ impl App {
             let machine = dev.machine.clone();
             // codigo de uso unico
             d.remove(&k);
-            (user, machine)
+            (user, via, machine)
         };
-        match self.issue(&user, &machine, "device", r.peer) {
+        match self.issue(&user, via, &machine, "device", r.peer) {
             Ok(t) => Response::json(
                 200,
                 &json!({"id_token": t, "token_type": "Bearer", "expires_in": self.cfg.ticket_ttl}),
@@ -833,17 +1125,20 @@ impl App {
                 return self.device_page(code, Some("Marque a confirmacao para aprovar."));
             }
         }
-        if !valid_name(&user) || pw.is_empty() {
+        if !login_name_ok(&user) || pw.is_empty() || pw.len() > 1024 {
             return self.device_page(code, Some("Informe usuario e senha."));
         }
-        if let Err(e) = self.check_password(&user, &pw, r.peer, "device") {
-            let msg = if e.status == 429 {
-                "Muitas tentativas. Aguarde e tente de novo."
-            } else {
-                "Usuario ou senha invalidos."
-            };
-            return self.device_page(code, Some(msg));
-        }
+        let who = match self.authenticate(&user, &pw, r.peer, "device") {
+            Ok(w) => w,
+            Err(e) => {
+                let msg = match e.status {
+                    429 => "Muitas tentativas. Aguarde e tente de novo.",
+                    503 => "Diretorio indisponivel. Tente de novo em instantes.",
+                    _ => "Usuario ou senha invalidos.",
+                };
+                return self.device_page(code, Some(msg));
+            }
+        };
         let mut d = self.devices.lock().unwrap();
         let now = Instant::now();
         let Some(dev) = d
@@ -863,13 +1158,13 @@ impl App {
             );
         }
         let machine = dev.machine.clone();
-        if self.store().effective(&user, &machine).is_none() {
+        if self.effective(&who, &machine).is_none() {
             dev.denied = true;
             drop(d);
             self.rec(
                 "central_ticket",
                 &[
-                    ("user", &user),
+                    ("user", &who.user),
                     ("machine", &machine),
                     ("via", "device"),
                     ("ip", &r.peer.to_string()),
@@ -884,7 +1179,7 @@ impl App {
                 ),
             );
         }
-        dev.approved = Some(user);
+        dev.approved = Some((who.user, who.via));
         Response::html(
             200,
             page(
@@ -934,6 +1229,7 @@ fn known(p: &str) -> bool {
             | "/ca.pem"
             | "/health"
             | "/api/login"
+            | "/api/login/negotiate"
             | "/api/logout"
             | "/api/machines"
             | "/api/catalog"

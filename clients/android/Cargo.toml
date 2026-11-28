@@ -38,6 +38,9 @@ eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts"] }
 
+[lints]
+workspace = true
+
 [package.metadata.android]
 package = "org.opencode.openvnc"
 resources = "res"

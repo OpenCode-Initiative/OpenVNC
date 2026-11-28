@@ -1,7 +1,7 @@
 //! Cliente VNC desktop: egui + wgpu. A rede roda numa task tokio
 //! (`openvnc-client`); a UI apenas le o quadro compartilhado e envia entrada.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod catalog;
 pub(crate) mod explorer;
@@ -457,6 +457,11 @@ struct CentralUi {
     machines: Vec<openvnc_security::central::Machine>,
     /// Tarefa em andamento (login ou ticket).
     busy: Option<std::sync::mpsc::Receiver<CentralMsg>>,
+    /// Conta da sessao do sistema (lida uma vez; `Some(None)` = nenhuma
+    /// utilizavel para Kerberos).
+    account: Option<Option<openvnc_security::negotiate::Account>>,
+    /// "Usar outra conta": mostra usuario e senha mesmo com conta da sessao.
+    other_account: bool,
 }
 
 /// Sessao, maquinas liberadas e conexoes salvas no central (None se o
@@ -470,6 +475,8 @@ type CentralLogin = (
 /// Respostas das tarefas do modo central.
 enum CentralMsg {
     Login(Result<CentralLogin, String>),
+    /// Login com a conta da sessao: `Ok(None)` = central sem Kerberos.
+    Negotiate(Result<Option<CentralLogin>, String>),
     Ticket(Result<(openvnc_client::native::NativeOptions, String), String>),
 }
 
@@ -1152,17 +1159,50 @@ impl App {
         });
     }
 
-    /// Login no servidor central numa thread (chamadas HTTP bloqueantes).
-    fn central_login(&mut self, ctx: &egui::Context) {
-        let ca = match self.central.ca.trim() {
-            "" => None,
+    /// CA do central lida do arquivo (vazio = sistema); erro vai para a UI.
+    fn central_ca(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        match self.central.ca.trim() {
+            "" => Ok(None),
             p => match std::fs::read(p) {
-                Ok(b) => Some(b),
+                Ok(b) => Ok(Some(b)),
                 Err(e) => {
                     self.error = Some(format!("CA do servidor central ({p}): {e}"));
-                    return;
+                    Err(())
                 }
             },
+        }
+    }
+
+    /// Login com a conta da sessao (Kerberos, sem senha) numa thread.
+    fn central_login_negotiate(&mut self, ctx: &egui::Context) {
+        let Ok(ca) = self.central_ca() else {
+            return;
+        };
+        let url = self.central.url.trim().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let r = (|| {
+                let cen = openvnc_security::central::Central::new(&url, ca.as_deref())
+                    .map_err(|e| e.to_string())?;
+                let Some(s) = cen.login_negotiate_opt().map_err(|e| e.to_string())? else {
+                    return Ok(None);
+                };
+                let m = cen.machines(&s).map_err(|e| e.to_string())?;
+                let cat = cen.catalog_get(&s).ok();
+                Ok(Some((Arc::new((cen, s)), m, cat)))
+            })();
+            let _ = tx.send(CentralMsg::Negotiate(r));
+            c.request_repaint();
+        });
+        self.error = None;
+        self.central.busy = Some(rx);
+    }
+
+    /// Login no servidor central numa thread (chamadas HTTP bloqueantes).
+    fn central_login(&mut self, ctx: &egui::Context) {
+        let Ok(ca) = self.central_ca() else {
+            return;
         };
         let url = self.central.url.trim().to_string();
         let user = self.central.user.trim().to_string();
@@ -1244,6 +1284,19 @@ impl App {
             }
         };
         self.central.busy = None;
+        let msg = match msg {
+            CentralMsg::Negotiate(Ok(Some(l))) => CentralMsg::Login(Ok(l)),
+            CentralMsg::Negotiate(Ok(None)) => {
+                // central sem Kerberos: usuario e senha, sem alarde
+                self.central.other_account = true;
+                return;
+            }
+            CentralMsg::Negotiate(Err(e)) => {
+                self.central.other_account = true;
+                CentralMsg::Login(Err(format!("{e} (entre com usuario e senha)")))
+            }
+            m => m,
+        };
         match msg {
             CentralMsg::Login(Ok((conn, m, remote))) => {
                 self.central.conn = Some(conn);
@@ -1288,6 +1341,7 @@ impl App {
             CentralMsg::Login(Err(e)) | CentralMsg::Ticket(Err(e)) => {
                 self.error = Some(format!("servidor central: {e}"));
             }
+            CentralMsg::Negotiate(_) => {}
         }
     }
 
@@ -1313,6 +1367,35 @@ impl App {
                     .hint_text("vazio = certificados do sistema")
                     .desired_width(f32::INFINITY),
             );
+            // conta da sessao (maquina no dominio ou ticket Kerberos): entra
+            // sem senha; no Android nunca ha conta
+            let account = self
+                .central
+                .account
+                .get_or_insert_with(|| {
+                    openvnc_security::negotiate::session_account().filter(|a| a.in_domain)
+                })
+                .clone();
+            if let Some(a) = account.as_ref().filter(|_| !self.central.other_account) {
+                ui.add_space(8.0);
+                ui.label(format!("Conectado como {}", a.display));
+                ui.add_space(8.0);
+                let ok = !busy && !self.central.url.trim().is_empty();
+                let btn =
+                    egui::Button::new("Entrar").min_size(egui::vec2(ui.available_width(), 40.0));
+                if ui
+                    .add_enabled(ok, btn)
+                    .on_hover_text("Entra com a conta da sessao (Kerberos), sem pedir senha.")
+                    .clicked()
+                {
+                    self.central_login_negotiate(&ctx);
+                }
+                if ui.link("Usar outra conta").clicked() {
+                    self.central.other_account = true;
+                }
+                self.central_status(ui, busy);
+                return;
+            }
             field(ui, "Usuario");
             ui.add(egui::TextEdit::singleline(&mut self.central.user).desired_width(f32::INFINITY));
             field(ui, "Senha");
@@ -1331,12 +1414,20 @@ impl App {
             if (ui.add_enabled(ok, btn).clicked() || enter) && ok {
                 self.central_login(&ctx);
             }
+            if let Some(a) = &account {
+                if ui
+                    .link(format!("Usar a conta da sessao ({})", a.display))
+                    .clicked()
+                {
+                    self.central.other_account = false;
+                }
+            }
         } else {
             let who = self
                 .central
                 .conn
                 .as_ref()
-                .map(|c| c.1.user.clone())
+                .map(|c| c.1.display.clone().unwrap_or_else(|| c.1.user.clone()))
                 .unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label(format!("Conectado como {who}"));
@@ -1367,6 +1458,11 @@ impl App {
                 self.central_open(&ctx, m);
             }
         }
+        self.central_status(ui, busy);
+    }
+
+    /// Indicador de tarefa em andamento e ultimo erro do modo central.
+    fn central_status(&self, ui: &mut egui::Ui, busy: bool) {
         if busy {
             ui.add_space(8.0);
             ui.spinner();

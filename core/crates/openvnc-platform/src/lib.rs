@@ -22,6 +22,8 @@ pub mod dxgi;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(windows)]
+pub mod windesk;
+#[cfg(windows)]
 pub mod windows;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -153,27 +155,19 @@ impl ScreenCapture for TestPattern {
 pub fn native_capture() -> Result<Box<dyn ScreenCapture>> {
     #[cfg(windows)]
     {
-        // DXGI primeiro; GDI quando nao ha GPU/sessao interativa, ou com
-        // OPENVNC_CAPTURE=gdi (captura a area virtual de todos os monitores)
-        if std::env::var("OPENVNC_CAPTURE").as_deref() != Ok("gdi") {
-            match dxgi::DxgiCapture::new() {
-                Ok(c) => return Ok(Box::new(c)),
-                Err(e) => tracing::warn!(%e, "DXGI indisponivel; usando GDI"),
-            }
+        // auxiliar do servico: acompanha Default/Winlogon (login, UAC)
+        if windesk::follow_input_desktop() {
+            let inner = windows_capture()?;
+            return Ok(Box::new(windesk::FollowDesktop::new(
+                inner,
+                windows_capture,
+            )));
         }
-        Ok(Box::new(windows::GdiCapture::new()?))
+        windows_capture()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if wayland_session() {
-            #[cfg(feature = "wayland")]
-            return Ok(Box::new(wayland::WaylandCapture::new()?));
-            #[cfg(not(feature = "wayland"))]
-            return Err(Error::Unsupported(
-                "sessao Wayland: compile com a feature `wayland` (portal + PipeWire)".into(),
-            ));
-        }
-        Ok(Box::new(x11::X11Capture::new()?))
+        unix_capture()
     }
     #[cfg(target_os = "macos")]
     {
@@ -183,6 +177,33 @@ pub fn native_capture() -> Result<Box<dyn ScreenCapture>> {
     {
         Err(Error::Unsupported("SO sem backend de captura".into()))
     }
+}
+
+/// DXGI, com GDI como reserva.
+#[cfg(windows)]
+fn windows_capture() -> Result<Box<dyn ScreenCapture>> {
+    // DXGI primeiro; GDI quando nao ha GPU/sessao interativa, ou com
+    // OPENVNC_CAPTURE=gdi (captura a area virtual de todos os monitores)
+    if std::env::var("OPENVNC_CAPTURE").as_deref() != Ok("gdi") {
+        match dxgi::DxgiCapture::new() {
+            Ok(c) => return Ok(Box::new(c)),
+            Err(e) => tracing::warn!(%e, "DXGI indisponivel; usando GDI"),
+        }
+    }
+    Ok(Box::new(windows::GdiCapture::new()?))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unix_capture() -> Result<Box<dyn ScreenCapture>> {
+    if wayland_session() {
+        #[cfg(feature = "wayland")]
+        return Ok(Box::new(wayland::WaylandCapture::new()?));
+        #[cfg(not(feature = "wayland"))]
+        return Err(Error::Unsupported(
+            "sessao Wayland: compile com a feature `wayland` (portal + PipeWire)".into(),
+        ));
+    }
+    Ok(Box::new(x11::X11Capture::new()?))
 }
 
 /// Wayland quando ha `WAYLAND_DISPLAY` e nao ha `DISPLAY` (XWayland), ou

@@ -1,14 +1,20 @@
 //! App Android: reaproveita a GUI do cliente desktop (`clients/desktop`)
 //! inteira e liga o mouse virtual e o teclado do sistema.
 
-#[allow(dead_code, unused_imports)]
+// `unused_attributes`: o `#![windows_subsystem]` do main.rs do desktop so
+// vale na raiz do crate e aqui ele e um modulo
+#[allow(dead_code, unused_imports, unused_attributes)]
 #[path = "../../desktop/src/main.rs"]
 mod desktop;
 // os modulos do desktop usam `crate::explorer` e `crate::transfer`
 #[allow(unused_imports)]
 use desktop::{explorer, transfer};
 
+/// Ponto de entrada chamado pelo `android-activity` (NativeActivity).
 #[cfg(target_os = "android")]
+// `no_mangle` conta como unsafe_code: o simbolo precisa ter exatamente este
+// nome para o android-activity achar, e nenhum outro simbolo o usa
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // known_hosts e downloads vao para a pasta privada do app

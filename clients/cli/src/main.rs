@@ -1,4 +1,4 @@
-//! `openvnc` — cliente VNC de linha de comando.
+//! `openvnc`: cliente VNC de linha de comando.
 //!
 //! A senha nunca e aceita como argumento (ficaria no historico do shell e
 //! visivel em `ps`): use a variavel `OPENVNC_PASSWORD` ou `--password-stdin`.
@@ -91,13 +91,17 @@ enum Cmd {
         #[arg(long, value_name = "PEM")]
         sso_ca: Option<PathBuf>,
         /// Servidor central da empresa (https://...): `address` vira o id da
-        /// maquina e `--user` o usuario do central. Senha em
-        /// OPENVNC_CENTRAL_PASSWORD, --password-stdin ou pedida no terminal.
+        /// maquina. Sem `--user`, entra com a conta da sessao (Kerberos);
+        /// com `--user`, senha em OPENVNC_CENTRAL_PASSWORD, --password-stdin
+        /// ou pedida no terminal.
         #[arg(long, value_name = "URL")]
         central: Option<String>,
         /// CA (PEM) do servidor central (`openvnc-central export-ca`)
         #[arg(long, value_name = "PEM")]
         central_ca: Option<PathBuf>,
+        /// Nunca tenta o login Kerberos com a conta da sessao no central
+        #[arg(long)]
+        no_kerberos: bool,
         /// Depois do primeiro quadro, envia Shift pressionado e solto (teste
         /// de permissao de controle; nao digita nada)
         #[arg(long)]
@@ -110,9 +114,13 @@ enum Cmd {
     CentralLogin {
         /// URL do servidor central (https://...)
         url: String,
-        /// Usuario do central
+        /// Usuario do central (sem ele, entra com a conta da sessao via
+        /// Kerberos)
         #[arg(long)]
-        user: String,
+        user: Option<String>,
+        /// Nunca tenta o login Kerberos com a conta da sessao
+        #[arg(long)]
+        no_kerberos: bool,
         /// CA (PEM) do servidor central
         #[arg(long, value_name = "PEM")]
         ca: Option<PathBuf>,
@@ -202,6 +210,38 @@ fn central_client(
     openvnc_security::central::Central::new(url, pem.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Sessao no central: usuario e senha com `user`; sem ele, a conta da
+/// sessao do sistema (Kerberos), a menos que `no_kerberos`.
+fn central_session(
+    central: &openvnc_security::central::Central,
+    user: Option<&str>,
+    password_stdin: bool,
+    no_kerberos: bool,
+) -> anyhow::Result<openvnc_security::central::Session> {
+    if let Some(user) = user {
+        let pw = central_password(password_stdin)?;
+        let s = central
+            .login(user, &pw)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        drop(pw);
+        return Ok(s);
+    }
+    if no_kerberos {
+        bail!("informe --user (o login Kerberos foi desligado com --no-kerberos)");
+    }
+    match central.login_negotiate_opt() {
+        Ok(Some(s)) => {
+            eprintln!(
+                "central: entrou como {} (conta da sessao, Kerberos)",
+                s.display.as_deref().unwrap_or(&s.user)
+            );
+            Ok(s)
+        }
+        Ok(None) => bail!("o servidor central nao aceita Kerberos: informe --user"),
+        Err(e) => bail!("{e}; use --user para entrar com usuario e senha"),
+    }
+}
+
 /// Modo servidor central: login, ticket para a maquina e opcoes nativas
 /// com o ticket no lugar do token OIDC.
 fn central_native(
@@ -209,15 +249,12 @@ fn central_native(
     url: &str,
     ca: Option<&PathBuf>,
     transport: openvnc_client::native::NativeTransport,
+    no_kerberos: bool,
 ) -> anyhow::Result<openvnc_client::native::NativeOptions> {
     use openvnc_client::native::*;
-    let user = c.user.as_deref().context("--central exige --user")?;
     let central = central_client(url, ca)?;
-    let pw = central_password(c.password_stdin)?;
-    let s = central
-        .login(user, &pw)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    drop(pw);
+    let s = central_session(&central, c.user.as_deref(), c.password_stdin, no_kerberos)?;
+    let user = s.user.clone();
     let list = central.machines(&s).map_err(|e| anyhow::anyhow!("{e}"))?;
     let m = list
         .iter()
@@ -356,6 +393,7 @@ fn main() -> anyhow::Result<()> {
             sso_ca,
             central,
             central_ca,
+            no_kerberos,
             nudge,
             output,
         } => {
@@ -367,7 +405,7 @@ fn main() -> anyhow::Result<()> {
                 t => bail!("transporte invalido: {t} (auto, quic, tcp)"),
             };
             let no = if let Some(url) = &central {
-                central_native(&conn, url, central_ca.as_ref(), transport)?
+                central_native(&conn, url, central_ca.as_ref(), transport, no_kerberos)?
             } else {
                 let o = options(&conn)?;
                 let tls = o
@@ -462,15 +500,12 @@ fn main() -> anyhow::Result<()> {
         Cmd::CentralLogin {
             url,
             user,
+            no_kerberos,
             ca,
             password_stdin,
         } => {
             let central = central_client(&url, ca.as_ref())?;
-            let pw = central_password(password_stdin)?;
-            let s = central
-                .login(&user, &pw)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            drop(pw);
+            let s = central_session(&central, user.as_deref(), password_stdin, no_kerberos)?;
             let list = central.machines(&s).map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{} maquina(s) liberada(s) para {}:", list.len(), s.user);
             for m in list {

@@ -353,7 +353,142 @@ Recomendações:
 - crie alertas para `lockout`, rajadas de `auth_failed` e `rejected` com
   motivo `lan_only` (alguém de fora tentando).
 
-## 6. Lista de verificação para produção
+## 6. Só o servidor central (`require_central`)
+
+Com `require_central = true` a máquina aceita **somente** tickets emitidos
+pelo [servidor central](central.md) para ela. Todo o resto é recusado, mesmo
+que esteja configurado: senha (`password`, `password_hash`,
+`password_protected`), dispositivos pareados, `auth_command`, acesso sem
+senha e tokens OIDC de outro emissor.
+
+```toml
+require_tls = true
+native_listen = "0.0.0.0:5901"
+oidc_issuer = "https://central.empresa.local"   # obrigatório
+oidc_client_id = "openvnc"                      # obrigatório
+central_machine_id = "m-0042"                   # obrigatório: id desta máquina no central
+require_central = true
+```
+
+- Sem `oidc_issuer`, `oidc_client_id` ou `central_machine_id` o servidor não
+  sobe e diz qual campo falta. `allow_no_auth` e `allow_attended` também
+  impedem a carga.
+- Senha ou pareamento que sobrarem no arquivo geram só um aviso no log e
+  nunca são oferecidos.
+- O ticket só trafega no protocolo nativo. Conexões RFB (porta 5900) são
+  fechadas logo após o TCP.
+- Cada recusa vai para a auditoria como `rejected` com
+  `"reason":"require_central"` (no nativo também com o `method` pedido).
+  A senha nunca é gravada.
+
+## 7. Serviço do Windows
+
+O instalador cria o serviço **OpenVNCServer** (LocalSystem, início
+automático) no lugar da tarefa agendada das versões anteriores, que é
+removida.
+
+Arquivo de configuração: sem `--config`, o servidor procura a variável
+`OPENVNC_CONFIG` e depois o caminho padrão da plataforma:
+
+| Sistema | Caminho padrão |
+|---|---|
+| Windows | `%ProgramData%\OpenVNC\openvnc.toml` |
+| Linux | `/etc/openvnc/openvnc.toml` |
+| macOS | `/Library/Application Support/OpenVNC/openvnc.toml` |
+
+Se nenhum existir, valem os padrões embutidos. O log diz qual arquivo foi
+usado. Um erro de configuração aparece numa caixa de mensagem quando o
+`openvnc-server.exe` é aberto fora de um terminal, e sempre na saída de erro.
+
+### Como funciona
+
+O serviço roda na sessão 0, que não tem tela. Ele só supervisiona: lança um
+auxiliar (`openvnc-server.exe --config ... --session-helper`) na
+sessão do console, com uma cópia do token SYSTEM. O auxiliar captura a tela,
+injeta teclado e mouse e escuta as portas. Ele **não tem nenhuma interface**:
+nenhuma janela, menu ou caixa de diálogo roda como SYSTEM.
+
+A bandeja é outro processo (`openvnc-server.exe --tray-agent`), lançado pelo
+serviço com o **token do usuário logado** no console (`WTSQueryUserToken`,
+ambiente do próprio usuário, área de trabalho `winsta0\default`). Sem
+usuário logado não há bandeja. Se ela morrer, é relançada com espera
+crescente; na troca de sessão é encerrada e sobe na sessão nova, e aparece
+quando alguém faz logon.
+
+Bandeja e auxiliar conversam só por um pipe nomeado local
+(`\\.\pipe\OpenVNC.Tray.<sessão>`):
+
+- Criado pelo auxiliar, uma única instância, recusando clientes remotos, com
+  DACL que só permite SYSTEM e o usuário da sessão (o usuário não pode criar
+  instâncias). O auxiliar confere que o cliente está na mesma sessão e tem o
+  mesmo usuário; a bandeja confere que o dono do pipe é SYSTEM e se conecta
+  em nível de identificação.
+- Mensagens com tamanho máximo (64 KiB; 64 MiB para arquivo) e validação
+  estrita de tudo que chega.
+- **Estado:** nome, porta, clientes conectados, envio de arquivos e senha de
+  administração.
+- **Aprovação** (`ask_before_accept`): o auxiliar publica a pergunta e a
+  bandeja mostra a caixa Sim/Não. Prazo de 30 s. **Falha fechada:** sem
+  bandeja conectada, sem resposta ou com a bandeja caindo no meio, a conexão
+  é negada e o motivo vai para o log.
+- **Enviar arquivo:** a bandeja abre e lê o arquivo com o token do usuário e
+  manda o conteúdo (até 64 MiB). O auxiliar sanitiza o nome e grava uma cópia
+  em `<state_dir>\outbox`; ele nunca abre um caminho escolhido pelo usuário.
+- "Abrir cliente" e "Configurações" abrem como o usuário. "Parar o servidor"
+  abre `openvnc-config.exe --stop`, como o usuário: ele confere a senha de
+  administração (se houver) e para o serviço com `sc.exe stop`, o que só
+  funciona para quem tem permissão de parar o serviço (administrador, em
+  janela elevada).
+
+Limitações: outro programa do mesmo usuário pode se passar pela bandeja
+(responder perguntas ou enviar arquivos), o que não dá a ele mais
+privilégio do que o usuário já tem. O modo `--tray` fora do serviço continua
+como antes (um processo só, com o token de quem o abriu).
+
+- **Tela de login e UAC:** o auxiliar acompanha a área de trabalho de entrada
+  (`Default`, `Winlogon`, prompt do UAC) e recria a captura na troca.
+- **Ctrl+Alt+Del:** Ctrl+Alt+Del vindo do cliente chama `SendSAS`. O
+  instalador grava a política
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
+  `SoftwareSASGeneration = 1` (serviços podem gerar a sequência). Sem ela o
+  Windows ignora o pedido.
+- **Troca de sessão** (troca rápida de usuário, logoff, RDP assumindo o
+  console): o auxiliar é encerrado e outro sobe na sessão nova. **As conexões
+  abertas caem** e o cliente precisa reconectar.
+- Se o auxiliar morrer, o serviço o relança com espera crescente (1 s até
+  60 s). Se o próprio serviço falhar, o SCM o reinicia (5 s, 30 s, 60 s).
+- O serviço só é iniciado depois do assistente "OpenVNC Configuracoes"
+  (`setup_done = true`).
+
+### Instalar, operar e diagnosticar
+
+```powershell
+# o que o instalador faz (setup.ps1 -Install)
+sc.exe create OpenVNCServer binPath= "\"C:\Program Files\OpenVNC\openvnc-server.exe\" service --config \"C:\ProgramData\OpenVNC\openvnc.toml\"" start= auto
+sc.exe failure OpenVNCServer reset= 86400 actions= restart/5000/restart/30000/restart/60000
+
+sc.exe query OpenVNCServer        # estado
+sc.exe stop OpenVNCServer
+sc.exe start OpenVNCServer
+```
+
+- Logs: `C:\ProgramData\OpenVNC\logs\service.log` (supervisor) e
+  `helper.log` (auxiliar). Passam de 5 MB e são renomeados para `.old`.
+  `RUST_LOG=debug` no ambiente do serviço dá mais detalhes.
+- `openvnc-server.exe service` digitado no console falha com uma mensagem:
+  ele só roda pelo Gerenciador de Serviços. Para testar à mão, pare o serviço
+  e rode `openvnc-server.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
+- Desinstalar (`setup.ps1 -Uninstall`) para e apaga o serviço. Na
+  atualização, o instalador para o serviço antes de copiar os arquivos.
+
+Cuidados: o auxiliar roda como SYSTEM (a bandeja não). Por isso a pasta
+de estado é `C:\ProgramData\OpenVNC\state` (defina `state_dir`), só
+gravável por Administradores e SYSTEM, e o acesso ao menu de administração
+da bandeja deve ficar protegido por `admin_password_hash`. O explorador e a
+transferência de arquivos, servidos pelo auxiliar, alcançam todo o disco:
+use `files_root` ou desligue `files_send` e `files_receive`.
+
+## 8. Lista de verificação para produção
 
 - [ ] `require_tls = true` e certificado da CA interna (`tls_cert`, `tls_key`); clientes com `--ca` ou `--pin`
 - [ ] `allowed_networks` com as redes internas (ou `lan_only = true`)
@@ -361,7 +496,8 @@ Recomendações:
 - [ ] `ask_before_accept` conforme a política de privacidade
 - [ ] `audit.log` coletado pelo SIEM, com alertas
 - [ ] firewall do sistema liberando as portas só para as redes internas
-- [ ] serviço rodando com conta sem privilégios administrativos
+- [ ] serviço rodando com conta sem privilégios administrativos (no Windows o OpenVNCServer é LocalSystem: restrinja `state_dir` e use `admin_password_hash`)
+- [ ] `require_central = true` se todo acesso deve passar pelo servidor central
 - [ ] `files_send` / `files_receive` desligados se a transferência de arquivos não for permitida
 - [ ] prefira `password_hash` ou `auth_command` a uma senha local usada só pelo VNC Auth (veja abaixo)
 - [ ] bateria de segurança (`tests/security/battery.py`) rodada contra o binário que vai para produção
@@ -375,7 +511,7 @@ mandam usuário e senha (Plain, subtipo 262, usado pelos clientes OpenVNC)
 verificam a senha inteira contra `password_hash`, tokens de pareamento ou
 `auth_command`.
 
-## 7. Testes de segurança
+## 9. Testes de segurança
 
 `tests/security/battery.py` sobe servidores temporários em `127.0.0.1`
 (portas 5981 a 5985) e verifica, ao vivo: TLS obrigatório sem tipos em claro,

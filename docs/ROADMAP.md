@@ -23,27 +23,27 @@ para produção, **P2** desejável, **P3** futuro.
 ## Fase 0: estabilizar o que existe (agora)
 
 - [ ] **P0** CI toda verde no `main` (correções enviadas em `d41eefe`) e APK gerado pela pipeline.
-- [ ] **P0** `openvnc-server.exe` sem `-c` fecha sozinho no Windows: achar o caminho padrão da configuração e mostrar o erro.
+- [x] **P0** `openvnc-server.exe` sem `-c` fecha sozinho no Windows: achar o caminho padrão da configuração e mostrar o erro.
 - [ ] **P0** Confirmar que o servidor sobe sozinho depois de reiniciar o Windows.
 - [ ] **P1** Trocar a senha de teste do ambiente de homologação.
 - [ ] **P1** Rodar a bateria completa (`tests/security/battery.py`, `central_e2e.py`, `sso_e2e.py`) contra os binários da próxima versão.
 - [ ] **P1** Release v0.8.2 com as mudanças pós-v0.8.1 (catálogo, barra de teclas, modo ultra rápido, giro de tela).
-- [ ] **P2** `clients/android/Cargo.toml` com `[lints] workspace = true` e sem o aviso de `windows_subsystem` no build do Android.
+- [x] **P2** `clients/android/Cargo.toml` com `[lints] workspace = true` e sem o aviso de `windows_subsystem` no build do Android.
 
 ## Fase 1: servidor central integrado ao AD (identidade)
 
 Meta: o central deixa de ter usuários próprios e passa a confiar no AD.
 
-- [ ] **P0** Login por LDAPS no AD (bind com a conta do usuário, nunca LDAP sem TLS), CA interna configurável.
-- [ ] **P0** Leitura dos grupos do usuário, inclusive aninhados (`memberOf` com a regra `1.2.840.113556.1.4.1941`).
-- [ ] **P0** Mapear grupos do AD para permissões: `grupo AD -> máquinas ou OU -> permissões (ver, controlar, arquivos, clipboard, aprovação)`.
-- [ ] **P0** Recusar conta desabilitada, bloqueada, expirada ou com senha expirada (`userAccountControl`, `accountExpires`, `pwdLastSet`).
-- [ ] **P0** `allowed_networks` também no central (só aceita a faixa da VPN e da rede interna).
-- [ ] **P0** No host: `require_central = true` (recusa senha local, pareamento e OIDC direto; só ticket do central).
+- [x] **P0** Login por LDAPS no AD (bind com a conta do usuário, nunca LDAP sem TLS), CA interna configurável. (código pronto, falta teste manual em domínio real)
+- [x] **P0** Leitura dos grupos do usuário, inclusive aninhados (`memberOf` com a regra `1.2.840.113556.1.4.1941`). (código pronto, falta teste manual em domínio real)
+- [x] **P0** Mapear grupos do AD para permissões: `grupo AD -> máquinas ou OU -> permissões (ver, controlar, arquivos, clipboard, aprovação)`. (código pronto, falta teste manual em domínio real)
+- [x] **P0** Recusar conta desabilitada, bloqueada, expirada ou com senha expirada (`userAccountControl`, `accountExpires`, `pwdLastSet`). (código pronto, falta teste manual em domínio real)
+- [x] **P0** `allowed_networks` também no central (só aceita a faixa da VPN e da rede interna).
+- [x] **P0** No host: `require_central = true` (recusa senha local, pareamento e OIDC direto; só ticket do central).
 - [ ] **P1** Conta de serviço do central só com leitura no AD; segredo fora do arquivo de configuração (cofre do sistema ou variável protegida).
-- [ ] **P1** Cache curto dos grupos com revalidação no momento do ticket (remoção do grupo vale em minutos, não na próxima sessão).
+- [x] **P1** Cache curto dos grupos com revalidação no momento do ticket (remoção do grupo vale em minutos, não na próxima sessão).
 - [ ] **P1** Lista de máquinas vinda do AD (OU de computadores) em vez de cadastro manual.
-- [ ] **P1** Usuários locais do central só para emergência ("break glass"), desligados por padrão e auditados.
+- [x] **P1** Usuários locais do central só para emergência ("break glass"), desligados por padrão e auditados.
 - [ ] **P2** Vários domínios e florestas (relações de confiança), UPN e `DOMINIO\usuario`.
 
 Critério de pronto: um usuário do AD no grupo `VNC-Suporte` acessa só as máquinas
@@ -58,23 +58,23 @@ navegadores em intranet.
 
 ### Central
 
-- [ ] **P0** Endpoint `POST /api/login/negotiate` aceitando SPNEGO/Kerberos.
+- [x] **P0** Endpoint `POST /api/login/negotiate` aceitando SPNEGO/Kerberos. (código pronto, falta teste manual em domínio real)
 - [ ] **P0** SPN `HTTP/central.empresa.local` registrado na conta de serviço e keytab protegido no servidor.
-- [ ] **P0** Validação do ticket Kerberos (no Windows via SSPI; no Linux via GSSAPI/MIT ou Heimdal), proteção contra replay, relógio sincronizado (NTP) documentado.
-- [ ] **P1** Grupos lidos do PAC do ticket ou por LDAP (Fase 1), com a mesma regra de permissões.
+- [x] **P0** Validação do ticket Kerberos (no Windows via SSPI; no Linux via GSSAPI/MIT ou Heimdal), proteção contra replay, relógio sincronizado (NTP) documentado. (código pronto; replay barrado pelo próprio Kerberos e NTP documentado em docs/central.md; falta teste manual)
+- [x] **P1** Grupos lidos do PAC do ticket ou por LDAP (Fase 1), com a mesma regra de permissões. (feito por LDAP; PAC ainda não)
 - [ ] **P1** Exigir Kerberos com AES (recusar RC4) e documentar a política de domínio necessária.
 
 ### Cliente Windows
 
-- [ ] **P0** Detectar se a máquina está no domínio e qual a conta da sessão (`GetUserNameExW`, `NetGetJoinInformation`).
-- [ ] **P0** Obter o ticket com SSPI (`AcquireCredentialsHandle` + `InitializeSecurityContext`, pacote Negotiate), sem nunca ver a senha.
-- [ ] **P0** Tela do cliente: "Conectado como EMPRESA\fulano" e botão "Usar outra conta" (cai para usuário e senha).
+- [x] **P0** Detectar se a máquina está no domínio e qual a conta da sessão (`GetUserNameExW`, `NetGetJoinInformation`).
+- [x] **P0** Obter o ticket com SSPI (`AcquireCredentialsHandle` + `InitializeSecurityContext`, pacote Negotiate), sem nunca ver a senha. (código pronto, falta teste manual em domínio real)
+- [x] **P0** Tela do cliente: "Conectado como EMPRESA\fulano" e botão "Usar outra conta" (cai para usuário e senha).
 - [ ] **P1** Máquinas só no Entra ID (sem AD local): login OIDC silencioso pelo WAM (token da sessão do Windows).
 
 ### Cliente Linux
 
-- [ ] **P0** Usar o cache Kerberos da sessão (máquina no domínio com SSSD/realmd ou `kinit`), via GSSAPI.
-- [ ] **P1** Mensagem clara quando não há ticket ("rode kinit" ou "faça login no domínio").
+- [x] **P0** Usar o cache Kerberos da sessão (máquina no domínio com SSSD/realmd ou `kinit`), via GSSAPI. (código pronto, não compilado nem testado no Linux)
+- [x] **P1** Mensagem clara quando não há ticket ("rode kinit" ou "faça login no domínio").
 
 ### Cliente macOS
 
@@ -97,8 +97,8 @@ grupo é recusada.
 
 ## Fase 3: host pronto para produção corporativa
 
-- [ ] **P0** Servidor do Windows como **serviço do sistema** (hoje é tarefa agendada no logon): funciona antes do login, na tela bloqueada e na troca de usuário.
-- [ ] **P0** Captura e entrada na área de trabalho segura (tela de login, UAC, Ctrl+Alt+Del via `SendSAS`), com um processo auxiliar por sessão (`WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`).
+- [x] **P0** Servidor do Windows como **serviço do sistema** (hoje é tarefa agendada no logon): funciona antes do login, na tela bloqueada e na troca de usuário. (código pronto, falta teste manual)
+- [x] **P0** Captura e entrada na área de trabalho segura (tela de login, UAC, Ctrl+Alt+Del via `SendSAS`), com um processo auxiliar por sessão (`WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`). (código pronto, falta teste manual na tela de login e no UAC)
 - [ ] **P0** Cadastro automático do host no central usando a conta de computador do AD ou certificado do AD CS (fim do segredo copiado à mão).
 - [ ] **P1** `jti` dos tickets guardado em disco (hoje só em memória: reiniciar o host permite reuso dentro da validade).
 - [ ] **P1** Instalador cria regra de firewall liberando a porta só para as redes da VPN.
