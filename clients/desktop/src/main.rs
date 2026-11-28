@@ -809,7 +809,7 @@ impl App {
                 if w.cancel.load(Ordering::Relaxed) {
                     ui.label("canceling...");
                 } else {
-                    cancel = ui.button("Cancelar").clicked();
+                    cancel = ui.button("Cancel").clicked();
                 }
             });
         });
@@ -1086,7 +1086,7 @@ impl App {
                             if ui.button("Accept and connect").clicked() {
                                 accept = true;
                             }
-                            if ui.button("Cancelar").clicked() {
+                            if ui.button("Cancel").clicked() {
                                 close = true;
                             }
                         });

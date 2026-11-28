@@ -211,8 +211,8 @@ Grant" on the client and add the "Group Membership" mapper (without full path).
 On the client:
 
 ```sh
-openvnc-cli native server:5901 --sso              # shows URL and code
-openvnc-cli native server:5901 --sso --sso-ca internal-ca.pem
+openvnc native server:5901 --sso              # shows URL and code
+openvnc native server:5901 --sso --sso-ca internal-ca.pem
 ```
 
 In the desktop client: under **Advanced options**, check **Sign in with your company
@@ -220,7 +220,7 @@ account (SSO)** (requires a TLS security option). If the provider uses an
 internal CA, provide the PEM in **SSO provider CA (optional)**. When connecting, the
 window shows the address and the code; after approval in the browser the
 session opens in a tab, over the native protocol (file port, by default the VNC
-port + 1). The **Cancelar** button stops the wait.
+port + 1). The **Cancel** button stops the wait.
 
 Auditing: `oidc_auth` (peer, user) on success and `oidc_auth_failed` (peer,
 reason) on rejection; the token is never recorded.
