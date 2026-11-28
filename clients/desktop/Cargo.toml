@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-desktop"
-description = "Cliente VNC desktop (egui + wgpu)."
+description = "Desktop VNC client (egui + wgpu)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,7 +29,7 @@ eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-# senhas das conexoes salvas cifradas com DPAPI do usuario
+# saved connection passwords encrypted with the user's DPAPI
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [lints]

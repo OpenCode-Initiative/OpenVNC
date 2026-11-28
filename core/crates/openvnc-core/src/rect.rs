@@ -1,20 +1,20 @@
-//! Retangulos de framebuffer.
+//! Framebuffer rectangles.
 
-/// Retangulo em coordenadas de framebuffer.
+/// Rectangle in framebuffer coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Rect {
-    /// X do canto superior esquerdo.
+    /// X of the top-left corner.
     pub x: u16,
-    /// Y do canto superior esquerdo.
+    /// Y of the top-left corner.
     pub y: u16,
-    /// Largura.
+    /// Width.
     pub width: u16,
-    /// Altura.
+    /// Height.
     pub height: u16,
 }
 
 impl Rect {
-    /// Cria um retangulo.
+    /// Creates a rectangle.
     pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
         Rect {
             x,
@@ -24,17 +24,17 @@ impl Rect {
         }
     }
 
-    /// Numero de pixels (sem overflow).
+    /// Number of pixels (no overflow).
     pub fn area(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
 
-    /// Verdadeiro se nao tem area.
+    /// True if it has no area.
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
 
-    /// Intersecao com uma area `w x h` com origem em (0,0).
+    /// Intersection with a `w x h` area with origin at (0,0).
     pub fn clip_to(&self, w: u16, h: u16) -> Rect {
         let x0 = u32::from(self.x).min(u32::from(w));
         let y0 = u32::from(self.y).min(u32::from(h));
@@ -43,7 +43,7 @@ impl Rect {
         Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16)
     }
 
-    /// Menor retangulo contendo ambos.
+    /// Smallest rectangle containing both.
     pub fn union(&self, o: &Rect) -> Rect {
         if self.is_empty() {
             return *o;

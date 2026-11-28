@@ -20,7 +20,7 @@ fn samples() -> Vec<Message> {
             secret: vec![1, 2, 3],
         },
         Message::OidcConfig {
-            issuer: "https://idp.empresa.local/realms/ti".into(),
+            issuer: "https://idp.company.local/realms/it".into(),
             client_id: "openvnc".into(),
             scope: "openid profile".into(),
         },
@@ -31,7 +31,7 @@ fn samples() -> Vec<Message> {
         },
         Message::AuthResult {
             ok: false,
-            reason: "nao".into(),
+            reason: "no".into(),
         },
         Message::DisplayInfo {
             width: 1920,
@@ -66,7 +66,9 @@ fn samples() -> Vec<Message> {
             height: 1,
             rgba: vec![0, 0, 0, 255],
         },
-        Message::Clipboard { text: "ola".into() },
+        Message::Clipboard {
+            text: "hello".into(),
+        },
         Message::FileOffer {
             id: 1,
             name: "a.txt".into(),
@@ -95,7 +97,7 @@ fn samples() -> Vec<Message> {
 }
 
 #[test]
-fn roundtrip_byte_a_byte() {
+fn roundtrip_byte_by_byte() {
     let mut d = Decoder::default();
     for m in samples() {
         for b in encode(&m).unwrap() {
@@ -107,7 +109,7 @@ fn roundtrip_byte_a_byte() {
 }
 
 #[test]
-fn limite_de_payload_antes_de_alocar() {
+fn payload_limit_before_allocating() {
     let mut h = vec![0, 0, 0, 0x11, 0, 0];
     h.extend_from_slice(&u32::MAX.to_be_bytes());
     let mut d = Decoder::new(1024);
@@ -116,7 +118,7 @@ fn limite_de_payload_antes_de_alocar() {
 }
 
 #[test]
-fn versao_e_flags_invalidas() {
+fn invalid_version_and_flags() {
     let mut b = encode(&Message::Ping { nonce: 1 }).unwrap();
     b[1] = 9;
     let mut d = Decoder::default();
@@ -130,15 +132,15 @@ fn versao_e_flags_invalidas() {
 }
 
 #[test]
-fn bytes_sobrando_e_tipo_desconhecido() {
+fn trailing_bytes_and_unknown_type() {
     assert!(decode_payload(msg_type::PING, &[0; 9]).is_err());
     assert!(decode_payload(0x7777, &[]).is_err());
 }
 
 #[test]
-fn nome_de_arquivo_valido() {
+fn valid_file_name() {
     for n in [
-        "relatorio.pdf",
+        "report.pdf",
         "console.txt",
         "com10",
         "lpt",
@@ -152,7 +154,7 @@ fn nome_de_arquivo_valido() {
 }
 
 #[test]
-fn nome_de_arquivo_perigoso() {
+fn dangerous_file_name() {
     for n in [
         "../x",
         "a/b",
@@ -194,13 +196,13 @@ fn nome_de_arquivo_perigoso() {
 }
 
 #[test]
-fn negociacao() {
+fn negotiation() {
     assert_eq!(negotiate_capabilities(&[1, 2, 3], &[3, 1]), vec![1, 3]);
     assert_eq!(negotiate_version(0, 2), Some(0));
     assert_eq!(negotiate_version(1, 2), None);
 }
 
-// ------------------------------------------- explorador e bloqueio de entrada
+// ------------------------------------------- file explorer and input lock
 
 fn fs_samples() -> Vec<Message> {
     let ops = vec![
@@ -209,7 +211,7 @@ fn fs_samples() -> Vec<Message> {
             path: r"C:\Users".into(),
         },
         FsOp::Mkdir {
-            path: "/tmp/nova".into(),
+            path: "/tmp/new".into(),
         },
         FsOp::Rename {
             from: "/a".into(),
@@ -231,7 +233,7 @@ fn fs_samples() -> Vec<Message> {
     let replies = vec![
         FsReply::Ok,
         FsReply::Error {
-            message: "negado".into(),
+            message: "denied".into(),
         },
         FsReply::Roots {
             roots: vec!["C:\\".into(), "D:\\".into()],
@@ -246,7 +248,7 @@ fn fs_samples() -> Vec<Message> {
                     modified: 1_700_000_000,
                 },
                 FsEntry {
-                    name: "pasta".into(),
+                    name: "folder".into(),
                     is_dir: true,
                     size: 0,
                     modified: 0,
@@ -276,16 +278,16 @@ fn fs_samples() -> Vec<Message> {
     v.push(Message::InputLock { on: false });
     v.push(Message::InputLockState {
         on: false,
-        reason: "nao suportado".into(),
+        reason: "not supported".into(),
     });
     v.push(Message::Notice {
-        text: "Ctrl+Alt+Del nao enviado".into(),
+        text: "Ctrl+Alt+Del not sent".into(),
     });
     v
 }
 
 #[test]
-fn fs_e_bloqueio_roundtrip() {
+fn fs_and_lock_roundtrip() {
     let mut d = Decoder::default();
     for m in fs_samples() {
         for b in encode(&m).unwrap() {
@@ -297,12 +299,12 @@ fn fs_e_bloqueio_roundtrip() {
 }
 
 #[test]
-fn fs_invalidos() {
-    // operacao desconhecida
+fn invalid_fs() {
+    // unknown operation
     assert!(decode_payload(msg_type::FS_REQUEST, &[0, 0, 0, 1, 99]).is_err());
-    // bool invalido no bloqueio
+    // invalid bool in the lock
     assert!(decode_payload(msg_type::INPUT_LOCK, &[2]).is_err());
-    // nome de entrada com separador
+    // entry name with a separator
     let m = Message::FsResponse {
         id: 1,
         reply: FsReply::Entries {
@@ -317,7 +319,7 @@ fn fs_invalidos() {
     };
     let b = encode(&m).unwrap();
     assert!(decode_payload(msg_type::FS_RESPONSE, &b[HEADER_LEN..]).is_err());
-    // bloco grande demais
+    // chunk too large
     let m = Message::FsRequest {
         id: 1,
         op: FsOp::Write {
@@ -328,7 +330,7 @@ fn fs_invalidos() {
         },
     };
     assert!(encode(&m).is_err());
-    // contagem de entradas acima do limite e recusada antes de alocar
+    // entry count above the limit is rejected before allocating
     let mut p = vec![0, 0, 0, 1, 3, 0, 1, b'/'];
     p.extend_from_slice(&(MAX_FS_ENTRIES as u32 + 1).to_be_bytes());
     assert!(decode_payload(msg_type::FS_RESPONSE, &p).is_err());

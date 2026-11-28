@@ -1,5 +1,5 @@
-//! Rotas HTTP do servidor central: descoberta OIDC, JWKS, login, catalogo,
-//! tickets, fluxo de codigo de dispositivo e auditoria.
+//! HTTP routes of the central server: OIDC discovery, JWKS, login, catalog,
+//! tickets, device code flow and audit.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -21,7 +21,7 @@ use crate::negotiate::{self, NegError};
 use crate::store::{valid_name, Store};
 use crate::token::{random_token, Signer, TicketReq};
 
-/// Resultado da consulta ao AD quando o nome existe nos dois lados.
+/// Result of the AD lookup when the name exists on both sides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Probe {
     NotAsked,
@@ -30,14 +30,14 @@ enum Probe {
     Unavailable,
 }
 
-/// Para onde vai um login por senha.
+/// Where a password login goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
     Local,
     Ad,
     Deny,
     Unavailable,
-    /// precisa consultar o AD antes de decidir
+    /// needs to query AD before deciding
     NeedProbe,
 }
 
@@ -46,16 +46,16 @@ impl Route {
         match self {
             Route::Local => "local",
             Route::Ad => "ad",
-            Route::Deny => "negado",
-            Route::Unavailable => "ad_indisponivel",
-            Route::NeedProbe => "consultar_ad",
+            Route::Deny => "denied",
+            Route::Unavailable => "ad_unavailable",
+            Route::NeedProbe => "query_ad",
         }
     }
 }
 
-/// Decide entre usuario local e AD (`user_precedence`), sem efeitos.
-/// `ad_name`: o nome tem forma de conta do AD. Na duvida (AD fora do ar),
-/// fecha: nunca cai para o local quando a conta pode existir no AD.
+/// Chooses between local user and AD (`user_precedence`), with no side effects.
+/// `ad_name`: the name looks like an AD account. When in doubt (AD down),
+/// fails closed: never falls back to local when the account may exist in AD.
 fn route(
     prec: UserPrecedence,
     ad_on: bool,
@@ -81,21 +81,21 @@ fn route(
     }
 }
 
-/// Validade do codigo de dispositivo.
+/// Device code lifetime.
 const DEVICE_TTL: Duration = Duration::from_secs(600);
-/// Intervalo de consulta anunciado.
+/// Advertised polling interval.
 const DEVICE_INTERVAL: u64 = 2;
-/// Maximo de codigos pendentes.
+/// Maximum pending codes.
 const MAX_DEVICES: usize = 1024;
-/// Maximo de sessoes.
+/// Maximum sessions.
 const MAX_SESSIONS: usize = 10_000;
-/// Tamanho maximo de um evento remoto.
+/// Maximum size of a remote event.
 const MAX_EVENT: usize = 8 * 1024;
-/// Maximo de conexoes salvas por usuario.
+/// Maximum saved connections per user.
 const MAX_CATALOG: usize = 500;
-/// Tamanho maximo de um campo de texto de uma conexao salva.
+/// Maximum size of a text field in a saved connection.
 const MAX_FIELD: usize = 512;
-/// Campos aceitos numa conexao salva (senha nunca e guardada no central).
+/// Fields accepted in a saved connection (the password is never stored on the central server).
 const CATALOG_FIELDS: [&str; 9] = [
     "name",
     "host",
@@ -119,13 +119,13 @@ fn key_of(s: &str) -> [u8; 32] {
     Sha256::digest(s.as_bytes()).into()
 }
 
-/// Teto do bloqueio por usuario+IP e por IP (segundos).
+/// Lockout cap per user+IP and per IP (seconds).
 const LOCK_MAX: u64 = 900;
-/// Teto do bloqueio global por usuario (segundos): curto, para que um
-/// atacante nao consiga travar a conta de outra pessoa por muito tempo.
+/// Global per-user lockout cap (seconds): short, so that an
+/// attacker cannot lock someone else's account for long.
 const LOCK_USER_MAX: u64 = 60;
 
-/// Bloqueio progressivo por chave (usuario+IP, IP ou usuario).
+/// Progressive lockout per key (user+IP, IP or user).
 pub struct Lockout {
     free: u32,
     max: u64,
@@ -133,12 +133,12 @@ pub struct Lockout {
 }
 
 impl Lockout {
-    /// `free` falhas sem bloqueio, teto padrao de 15 min.
+    /// `free` failures without lockout, default cap of 15 min.
     pub fn new(free: u32) -> Self {
         Self::with_max(free, LOCK_MAX)
     }
 
-    /// `free` falhas sem bloqueio, bloqueio de no maximo `max` segundos.
+    /// `free` failures without lockout, lockout of at most `max` seconds.
     pub fn with_max(free: u32, max: u64) -> Self {
         Self {
             free,
@@ -147,14 +147,14 @@ impl Lockout {
         }
     }
 
-    /// Segundos restantes de bloqueio.
+    /// Remaining lockout seconds.
     pub fn blocked(&self, k: &str) -> Option<u64> {
         let (_, until) = self.map.get(k)?;
         let left = until.as_ref()?.checked_duration_since(Instant::now())?;
         Some(left.as_secs().max(1))
     }
 
-    /// Registra falha.
+    /// Records a failure.
     pub fn fail(&mut self, k: &str) {
         if self.map.len() > 50_000 {
             let now = Instant::now();
@@ -169,20 +169,20 @@ impl Lockout {
         }
     }
 
-    /// Sucesso zera.
+    /// Success resets.
     pub fn ok(&mut self, k: &str) {
         self.map.remove(k);
     }
 }
 
-/// Os tres bloqueios do login.
+/// The three login lockouts.
 struct Locks {
-    /// Usuario+IP: o par que esta errando a senha.
+    /// User+IP: the pair getting the password wrong.
     pair: Lockout,
-    /// So IP, mais forte: pega quem testa varios usuarios do mesmo IP.
+    /// IP only, stronger: catches whoever tries many users from the same IP.
     ip: Lockout,
-    /// So usuario, global e curto: freia ataque distribuido sem deixar
-    /// qualquer um travar a conta alheia por muito tempo.
+    /// User only, global and short: slows distributed attacks without letting
+    /// anyone lock someone else's account for long.
     user: Lockout,
 }
 
@@ -199,7 +199,7 @@ impl Locks {
 
 struct Sess {
     user: String,
-    /// `local`, `ldap` ou `kerberos`.
+    /// `local`, `ldap` or `kerberos`.
     via: &'static str,
     exp: Instant,
 }
@@ -219,16 +219,16 @@ struct Loaded {
     mtime: Option<SystemTime>,
 }
 
-/// Estado compartilhado do servidor.
+/// Shared server state.
 pub struct App {
-    /// Configuracao.
+    /// Configuration.
     pub cfg: Config,
     store_path: PathBuf,
     loaded: Mutex<Loaded>,
     signer: Signer,
-    /// CA em PEM.
+    /// CA in PEM.
     pub ca_pem: String,
-    /// Auditoria central.
+    /// Central audit log.
     pub audit: Arc<AuditLog>,
     sessions: Mutex<HashMap<[u8; 32], Sess>>,
     devices: Mutex<HashMap<[u8; 32], Device>>,
@@ -238,16 +238,16 @@ pub struct App {
     kerberos: Option<negotiate::Acceptor>,
 }
 
-/// Identidade autenticada e revalidada.
+/// Authenticated and revalidated identity.
 struct Who {
-    /// `alice` (local) ou `maria@empresa.local` (AD).
+    /// `alice` (local) or `maria@corp.local` (AD).
     user: String,
-    /// `alice` ou `EMPRESA\maria`.
+    /// `alice` or `CORP\maria`.
     display: String,
-    /// Grupos do central.
+    /// Central server groups.
     groups: Vec<String>,
     admin: bool,
-    /// `local`, `ldap` ou `kerberos`.
+    /// `local`, `ldap` or `kerberos`.
     via: &'static str,
 }
 
@@ -268,13 +268,13 @@ enum Auth {
     Fail(Response),
 }
 
-/// Nome digitado no login: `alice`, `maria@empresa.local` ou `EMPRESA\maria`.
+/// Name typed at login: `alice`, `maria@corp.local` or `CORP\maria`.
 fn login_name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 impl App {
-    /// Monta o estado.
+    /// Builds the state.
     pub fn new(
         cfg: Config,
         signing_pkcs8: &[u8],
@@ -310,7 +310,7 @@ impl App {
         })
     }
 
-    /// Copia do banco, relida se o arquivo mudou.
+    /// Copy of the database, reloaded if the file changed.
     pub fn store(&self) -> Store {
         let mut g = self.loaded.lock().unwrap();
         let mt = std::fs::metadata(&self.store_path)
@@ -321,9 +321,9 @@ impl App {
                 Ok(s) => {
                     g.store = s;
                     g.mtime = mt;
-                    tracing::info!("banco recarregado");
+                    tracing::info!("database reloaded");
                 }
-                Err(e) => tracing::warn!("banco invalido, mantendo o anterior: {e:#}"),
+                Err(e) => tracing::warn!("invalid database, keeping the previous one: {e:#}"),
             }
         }
         g.store.clone()
@@ -333,7 +333,7 @@ impl App {
         self.audit.record(event, fields);
     }
 
-    /// Evento de login. Nunca recebe a senha.
+    /// Login event. Never receives the password.
     #[allow(clippy::too_many_arguments)]
     fn audit_login(
         &self,
@@ -359,7 +359,7 @@ impl App {
         );
     }
 
-    /// Segundos de bloqueio para usuario+IP, IP ou usuario.
+    /// Lockout seconds for user+IP, IP or user.
     fn blocked(&self, user: &str, ip: IpAddr) -> Option<u64> {
         let ip_s = ip.to_string();
         let l = self.lockout.lock().unwrap();
@@ -369,14 +369,14 @@ impl App {
             .or_else(|| l.user.blocked(user))
     }
 
-    /// Conta sucesso ou falha nos bloqueios.
+    /// Counts success or failure in the lockouts.
     fn mark(&self, user: &str, ip: IpAddr, ok: bool) {
         let ip_s = ip.to_string();
         let kp = format!("{user}|{ip_s}");
         let mut l = self.lockout.lock().unwrap();
         if ok {
-            // o bloqueio so por IP nao zera: senao um login valido do
-            // atacante liberaria a varredura de outros usuarios
+            // the IP-only lockout is not reset: otherwise a valid login by the
+            // attacker would unlock scanning other users
             l.pair.ok(&kp);
             l.user.ok(user);
         } else {
@@ -387,10 +387,10 @@ impl App {
     }
 
     fn too_many(s: u64) -> Response {
-        Response::error(429, &format!("muitas tentativas, aguarde {s} s"))
+        Response::error(429, &format!("too many attempts, wait {s} s"))
     }
 
-    /// Confere usuario local e senha com bloqueio progressivo (Argon2).
+    /// Checks local user and password with progressive lockout (Argon2).
     fn check_password(
         &self,
         user: &str,
@@ -399,12 +399,12 @@ impl App {
         flow: &str,
     ) -> Result<(), Response> {
         if let Some(s) = self.blocked(user, ip) {
-            self.audit_login(user, user, ip, "local", flow, "bloqueado", "bloqueada");
+            self.audit_login(user, user, ip, "local", flow, "blocked", "locked");
             return Err(Self::too_many(s));
         }
         let st = self.store();
         let u = st.users.get(user).filter(|_| self.cfg.local_enabled());
-        // usuario inexistente tambem paga o Argon2 (nao revela existencia)
+        // a nonexistent user also pays for Argon2 (does not reveal existence)
         let hash = u.map(|u| u.hash.as_str()).unwrap_or(&self.dummy_hash);
         let good = passhash::verify(password.as_bytes(), hash) && u.is_some_and(|u| !u.disabled);
         self.mark(user, ip, good);
@@ -413,16 +413,16 @@ impl App {
             Ok(())
         } else {
             let why = if u.is_some_and(|u| u.disabled) {
-                "desabilitada"
+                "disabled"
             } else {
-                "credencial_invalida"
+                "invalid_credentials"
             };
-            self.audit_login(user, user, ip, "local", flow, "falha", why);
-            Err(Response::error(401, "usuario ou senha invalidos"))
+            self.audit_login(user, user, ip, "local", flow, "failure", why);
+            Err(Response::error(401, "invalid username or password"))
         }
     }
 
-    /// Decisao de `user_precedence` (auditoria e log; nunca a senha).
+    /// `user_precedence` decision (audit and log; never the password).
     fn precedence_event(
         &self,
         user: &str,
@@ -434,7 +434,7 @@ impl App {
     ) {
         let decision = r.as_str();
         tracing::info!(
-            "precedencia {} para {user}: {decision} ({why})",
+            "precedence {} for {user}: {decision} ({why})",
             prec.as_str()
         );
         self.rec(
@@ -450,7 +450,7 @@ impl App {
         );
     }
 
-    /// Login por senha: usuario local ou AD conforme `user_precedence`.
+    /// Password login: local user or AD according to `user_precedence`.
     fn authenticate(&self, input: &str, pw: &str, ip: IpAddr, flow: &str) -> Result<Who, Response> {
         let local =
             self.cfg.local_enabled() && valid_name(input) && self.store().users.contains_key(input);
@@ -459,9 +459,9 @@ impl App {
         let prec = self.cfg.user_precedence;
         let mut r = route(prec, ad.is_some(), local, name.is_some(), Probe::NotAsked);
         if r == Route::NeedProbe {
-            // nome nos dois lados: consulta o AD antes de escolher
+            // name on both sides: query AD before choosing
             if let Some(s) = self.blocked(input, ip) {
-                self.audit_login(input, input, ip, "local", flow, "bloqueado", "bloqueada");
+                self.audit_login(input, input, ip, "local", flow, "blocked", "locked");
                 return Err(Self::too_many(s));
             }
             let probe = match (ad, &name) {
@@ -469,7 +469,7 @@ impl App {
                     Ok(true) | Err(AdError::Denied(_)) => Probe::Exists,
                     Ok(false) => Probe::Missing,
                     Err(AdError::Unavailable(e)) => {
-                        tracing::warn!("AD indisponivel ao conferir {input}: {e}");
+                        tracing::warn!("AD unavailable while checking {input}: {e}");
                         Probe::Unavailable
                     }
                     Err(AdError::BadCredentials) => Probe::Unavailable,
@@ -478,14 +478,14 @@ impl App {
             };
             r = route(prec, true, true, true, probe);
             let why = match r {
-                Route::Local => "ausente_no_ad",
-                Route::Ad => "existe_no_ad",
-                Route::Deny => "colisao",
-                Route::Unavailable | Route::NeedProbe => "ad_indisponivel",
+                Route::Local => "absent_from_ad",
+                Route::Ad => "exists_in_ad",
+                Route::Deny => "collision",
+                Route::Unavailable | Route::NeedProbe => "ad_unavailable",
             };
             self.precedence_event(input, ip, flow, prec, r, why);
         } else if local && name.is_some() {
-            self.precedence_event(input, ip, flow, prec, r, "local_explicito");
+            self.precedence_event(input, ip, flow, prec, r, "explicit_local");
         }
         let ad = match (r, ad) {
             (Route::Local, _) | (Route::Ad, None) => {
@@ -493,17 +493,14 @@ impl App {
                 return self.resolve(input, "local");
             }
             (Route::Deny, _) => {
-                // conta para o bloqueio (cada tentativa consulta o AD)
+                // counts toward the lockout (each attempt queries AD)
                 self.mark(input, ip, false);
-                self.audit_login(input, input, ip, "local", flow, "falha", "colisao");
-                return Err(Response::error(401, "usuario ou senha invalidos"));
+                self.audit_login(input, input, ip, "local", flow, "failure", "collision");
+                return Err(Response::error(401, "invalid username or password"));
             }
             (Route::Unavailable | Route::NeedProbe, _) => {
-                self.audit_login(input, input, ip, "local", flow, "falha", "ad_indisponivel");
-                return Err(Response::error(
-                    503,
-                    "diretorio indisponivel, tente de novo",
-                ));
+                self.audit_login(input, input, ip, "local", flow, "failure", "ad_unavailable");
+                return Err(Response::error(503, "directory unavailable, try again"));
             }
             (Route::Ad, Some(ad)) => ad,
         };
@@ -516,37 +513,34 @@ impl App {
                 ip,
                 "ldap",
                 flow,
-                "falha",
-                "credencial_invalida",
+                "failure",
+                "invalid_credentials",
             );
-            return Err(Response::error(401, "usuario ou senha invalidos"));
+            return Err(Response::error(401, "invalid username or password"));
         };
         let key = name.key().to_owned();
         if let Some(s) = self.blocked(&key, ip) {
-            self.audit_login(&key, &key, ip, "ldap", flow, "bloqueado", "bloqueada");
+            self.audit_login(&key, &key, ip, "ldap", flow, "blocked", "locked");
             return Err(Self::too_many(s));
         }
-        // UPN: sAMAccountName real pela conta de servico
+        // UPN: real sAMAccountName via the service account
         let (sam, id) = match ad.resolve(&name) {
             Ok(v) => v,
             Err(AdError::Unavailable(e)) => {
-                tracing::warn!("AD indisponivel ao resolver {key}: {e}");
-                self.audit_login(&key, &key, ip, "ldap", flow, "falha", "ad_indisponivel");
-                return Err(Response::error(
-                    503,
-                    "diretorio indisponivel, tente de novo",
-                ));
+                tracing::warn!("AD unavailable while resolving {key}: {e}");
+                self.audit_login(&key, &key, ip, "ldap", flow, "failure", "ad_unavailable");
+                return Err(Response::error(503, "directory unavailable, try again"));
             }
             Err(e) => {
                 self.mark(&key, ip, false);
-                self.audit_login(&key, &key, ip, "ldap", flow, "falha", e.reason());
-                return Err(Response::error(401, "usuario ou senha invalidos"));
+                self.audit_login(&key, &key, ip, "ldap", flow, "failure", e.reason());
+                return Err(Response::error(401, "invalid username or password"));
             }
         };
         let disp = ad::display(&sam, &c.netbios);
         if id != key {
             if let Some(s) = self.blocked(&id, ip) {
-                self.audit_login(&id, &disp, ip, "ldap", flow, "bloqueado", "bloqueada");
+                self.audit_login(&id, &disp, ip, "ldap", flow, "blocked", "locked");
                 return Err(Self::too_many(s));
             }
         }
@@ -557,22 +551,19 @@ impl App {
                 Ok(Who::from_ad(u, "ldap"))
             }
             Err(AdError::Unavailable(e)) => {
-                tracing::warn!("AD indisponivel no login de {id}: {e}");
-                self.audit_login(&id, &disp, ip, "ldap", flow, "falha", "ad_indisponivel");
-                Err(Response::error(
-                    503,
-                    "diretorio indisponivel, tente de novo",
-                ))
+                tracing::warn!("AD unavailable during login of {id}: {e}");
+                self.audit_login(&id, &disp, ip, "ldap", flow, "failure", "ad_unavailable");
+                Err(Response::error(503, "directory unavailable, try again"))
             }
             Err(e) => {
                 self.mark(&id, ip, false);
-                self.audit_login(&id, &disp, ip, "ldap", flow, "falha", e.reason());
-                Err(Response::error(401, "usuario ou senha invalidos"))
+                self.audit_login(&id, &disp, ip, "ldap", flow, "failure", e.reason());
+                Err(Response::error(401, "invalid username or password"))
             }
         }
     }
 
-    /// Revalida uma identidade ja autenticada (sessao ou ticket).
+    /// Revalidates an already authenticated identity (session or ticket).
     fn resolve(&self, user: &str, via: &'static str) -> Result<Who, Response> {
         if via == "local" {
             let st = self.store();
@@ -584,32 +575,32 @@ impl App {
                     admin: u.admin,
                     via,
                 }),
-                _ => Err(Response::error(401, "usuario desativado")),
+                _ => Err(Response::error(401, "user disabled")),
             };
         }
         let Some(ad) = &self.ad else {
-            return Err(Response::error(401, "sessao invalida"));
+            return Err(Response::error(401, "invalid session"));
         };
         match ad.revalidate(user) {
             Ok(u) => Ok(Who::from_ad(u, via)),
             Err(e) => {
                 if let AdError::Unavailable(d) = &e {
-                    tracing::warn!("AD indisponivel ao revalidar {user}: {d}");
+                    tracing::warn!("AD unavailable while revalidating {user}: {d}");
                 }
                 self.rec(
                     "central_revalidate",
                     &[
                         ("user", user),
                         ("via", via),
-                        ("result", "negado"),
+                        ("result", "denied"),
                         ("reason", e.reason()),
                     ],
                 );
                 Err(match e {
                     AdError::Unavailable(_) => {
-                        Response::error(503, "diretorio indisponivel, tente de novo")
+                        Response::error(503, "directory unavailable, try again")
                     }
-                    _ => Response::error(401, "usuario desativado"),
+                    _ => Response::error(401, "user disabled"),
                 })
             }
         }
@@ -629,31 +620,31 @@ impl App {
             .header("authorization")
             .and_then(|h| h.strip_prefix("Bearer "))
         else {
-            return Auth::Fail(Response::error(401, "sessao ausente"));
+            return Auth::Fail(Response::error(401, "missing session"));
         };
         let mut s = self.sessions.lock().unwrap();
         let now = Instant::now();
         s.retain(|_, v| v.exp > now);
         let Some(sess) = s.get(&key_of(tok.trim())) else {
-            return Auth::Fail(Response::error(401, "sessao invalida ou expirada"));
+            return Auth::Fail(Response::error(401, "invalid or expired session"));
         };
         let (user, via) = (sess.user.clone(), sess.via);
         drop(s);
-        // usuario removido, desativado ou fora dos grupos perde a sessao
+        // a removed or disabled user, or one no longer in the groups, loses the session
         match self.resolve(&user, via) {
             Ok(w) => Auth::Ok(w),
             Err(e) => Auth::Fail(e),
         }
     }
 
-    /// Cria a sessao e responde o JSON do login.
+    /// Creates the session and returns the login JSON.
     fn new_session(&self, who: &Who) -> Response {
         let tok = random_token(32);
         let mut s = self.sessions.lock().unwrap();
         let now = Instant::now();
         s.retain(|_, v| v.exp > now);
         if s.len() >= MAX_SESSIONS {
-            return Response::error(503, "sessoes demais");
+            return Response::error(503, "too many sessions");
         }
         s.insert(
             key_of(&tok),
@@ -701,18 +692,18 @@ impl App {
                     ("via", via),
                     ("flow", flow),
                     ("ip", &ip.to_string()),
-                    ("result", "negado"),
+                    ("result", "denied"),
                     ("reason", reason),
                 ],
             );
         };
-        // revalida a conta (AD: status e grupos) antes de cada ticket
+        // revalidates the account (AD: status and groups) before each ticket
         let who = self
             .resolve(user, via)
-            .inspect_err(|_| deny("revalidacao"))?;
+            .inspect_err(|_| deny("revalidation"))?;
         let Some(eff) = self.effective(&who, machine) else {
-            deny("sem_permissao");
-            return Err(Response::error(403, "sem permissao para esta maquina"));
+            deny("no_permission");
+            return Err(Response::error(403, "no permission for this machine"));
         };
         let t = self
             .signer
@@ -727,7 +718,7 @@ impl App {
                 now: unix_now(),
                 ttl: self.cfg.ticket_ttl,
             })
-            .map_err(|_| Response::error(500, "falha ao emitir o ticket"))?;
+            .map_err(|_| Response::error(500, "failed to issue the ticket"))?;
         let perms = eff.perms.join(",");
         let ask = eff.ask.map(|a| a.to_string()).unwrap_or_default();
         self.rec(
@@ -747,7 +738,7 @@ impl App {
         Ok(t)
     }
 
-    /// Atende uma requisicao (bloqueante: pode rodar Argon2).
+    /// Handles a request (blocking: may run Argon2).
     pub fn handle(&self, r: &Request) -> Response {
         let m = r.method.as_str();
         match (m, r.path.as_str()) {
@@ -773,14 +764,14 @@ impl App {
             ("POST", "/oauth/token") => self.device_token(r),
             ("GET", "/device") => self.device_page(r.query_get("user_code").unwrap_or_default(), None),
             ("POST", "/device") => self.device_submit(r),
-            ("GET", "/") => Response::html(200, page("OpenVNC Central", "<p>Servidor central OpenVNC. Para aprovar um login, abra <a href=\"/device\">/device</a>.</p>")),
-            (_, p) if known(p) => Response::error(405, "metodo nao permitido"),
-            _ => Response::error(404, "nao encontrado"),
+            ("GET", "/") => Response::html(200, page("OpenVNC Central", "<p>OpenVNC central server. To approve a login, open <a href=\"/device\">/device</a>.</p>")),
+            (_, p) if known(p) => Response::error(405, "method not allowed"),
+            _ => Response::error(404, "not found"),
         }
     }
 
     fn json_body(r: &Request) -> Result<Value, Response> {
-        serde_json::from_slice(&r.body).map_err(|_| Response::error(400, "JSON invalido"))
+        serde_json::from_slice(&r.body).map_err(|_| Response::error(400, "invalid JSON"))
     }
 
     fn api_login(&self, r: &Request) -> Response {
@@ -791,7 +782,7 @@ impl App {
         let user = v.get("user").and_then(Value::as_str).unwrap_or("").trim();
         let pw = v.get("password").and_then(Value::as_str).unwrap_or("");
         if !login_name_ok(user) || pw.is_empty() || pw.len() > 1024 {
-            return Response::error(400, "usuario ou senha ausentes");
+            return Response::error(400, "missing username or password");
         }
         match self.authenticate(user, pw, r.peer, "api") {
             Ok(w) => self.new_session(&w),
@@ -799,10 +790,10 @@ impl App {
         }
     }
 
-    /// `POST /api/login/negotiate`: Kerberos (SPNEGO) em uma ida.
+    /// `POST /api/login/negotiate`: Kerberos (SPNEGO) in a single round trip.
     fn api_negotiate(&self, r: &Request) -> Response {
         let Some(acc) = &self.kerberos else {
-            return Response::error(404, "nao encontrado");
+            return Response::error(404, "not found");
         };
         let challenge = |st: u16, msg: &str| {
             Response::error(st, msg).with_header("WWW-Authenticate", "Negotiate".into())
@@ -814,26 +805,26 @@ impl App {
                 .map(|v| !v.is_object())
                 .unwrap_or(true)
         {
-            return Response::error(400, "corpo deve ser vazio ou {}");
+            return Response::error(400, "body must be empty or {}");
         }
         let flow = "api";
         let tok = match negotiate::parse_header(r.header("authorization")) {
             Ok(t) => t,
-            Err(NegError::NotKerberos) => return challenge(401, "apenas Kerberos e aceito"),
-            Err(_) => return challenge(401, "credencial Negotiate ausente ou invalida"),
+            Err(NegError::NotKerberos) => return challenge(401, "only Kerberos is accepted"),
+            Err(_) => return challenge(401, "missing or invalid Negotiate credential"),
         };
         if let Some(s) = self.blocked(&r.peer.to_string(), r.peer) {
-            self.audit_login("?", "?", r.peer, "kerberos", flow, "bloqueado", "bloqueada");
+            self.audit_login("?", "?", r.peer, "kerberos", flow, "blocked", "locked");
             return Self::too_many(s);
         }
         let acc = match acc.accept(&tok) {
             Ok(a) => a,
             Err(NegError::Unavailable(d)) => {
-                tracing::warn!("Kerberos indisponivel: {d}");
-                return Response::error(503, "Kerberos indisponivel");
+                tracing::warn!("Kerberos unavailable: {d}");
+                return Response::error(503, "Kerberos unavailable");
             }
             Err(NegError::Rejected(d)) => {
-                tracing::info!("ticket Kerberos recusado de {}: {d}", r.peer);
+                tracing::info!("Kerberos ticket rejected from {}: {d}", r.peer);
                 let ip = r.peer.to_string();
                 self.lockout.lock().unwrap().ip.fail(&ip);
                 self.audit_login(
@@ -842,18 +833,18 @@ impl App {
                     r.peer,
                     "kerberos",
                     flow,
-                    "falha",
-                    "ticket_recusado",
+                    "failure",
+                    "ticket_rejected",
                 );
-                return challenge(401, "ticket Kerberos recusado");
+                return challenge(401, "Kerberos ticket rejected");
             }
-            Err(_) => return challenge(401, "apenas Kerberos e aceito"),
+            Err(_) => return challenge(401, "only Kerberos is accepted"),
         };
         let (Some(ad), Some(k)) = (&self.ad, &self.cfg.kerberos) else {
-            return Response::error(404, "nao encontrado");
+            return Response::error(404, "not found");
         };
         let c = ad.cfg();
-        // SSPI devolve DOMINIO\usuario; GSSAPI devolve usuario@REALM
+        // SSPI returns DOMAIN\user; GSSAPI returns user@REALM
         let parsed = if acc.name.contains('\\') {
             ad::normalize(&acc.name, &c.domain, &c.netbios)
                 .map(|(sam, id)| LoginName::Sam { sam, id })
@@ -867,32 +858,32 @@ impl App {
                 r.peer,
                 "kerberos",
                 flow,
-                "falha",
-                "realm_invalido",
+                "failure",
+                "invalid_realm",
             );
-            return challenge(401, "principal fora do dominio configurado");
+            return challenge(401, "principal outside the configured domain");
         };
-        // principal com UPN: sAMAccountName real pela conta de servico
+        // principal with UPN: real sAMAccountName via the service account
         let (sam, id) = match ad.resolve(&name) {
             Ok(v) => v,
             Err(AdError::Unavailable(d)) => {
                 let key = name.key();
-                tracing::warn!("AD indisponivel ao resolver o principal {key}: {d}");
+                tracing::warn!("AD unavailable while resolving principal {key}: {d}");
                 self.audit_login(
                     key,
                     key,
                     r.peer,
                     "kerberos",
                     flow,
-                    "falha",
-                    "ad_indisponivel",
+                    "failure",
+                    "ad_unavailable",
                 );
-                return Response::error(503, "diretorio indisponivel, tente de novo");
+                return Response::error(503, "directory unavailable, try again");
             }
             Err(e) => {
                 let key = name.key();
-                self.audit_login(key, key, r.peer, "kerberos", flow, "falha", e.reason());
-                return challenge(401, "conta sem acesso ao central");
+                self.audit_login(key, key, r.peer, "kerberos", flow, "failure", e.reason());
+                return challenge(401, "account has no access to the central server");
             }
         };
         let disp = ad::display(&sam, &c.netbios);
@@ -908,21 +899,21 @@ impl App {
                 }
             }
             Err(AdError::Unavailable(d)) => {
-                tracing::warn!("AD indisponivel no Kerberos de {id}: {d}");
+                tracing::warn!("AD unavailable during Kerberos login of {id}: {d}");
                 self.audit_login(
                     &id,
                     &disp,
                     r.peer,
                     "kerberos",
                     flow,
-                    "falha",
-                    "ad_indisponivel",
+                    "failure",
+                    "ad_unavailable",
                 );
-                Response::error(503, "diretorio indisponivel, tente de novo")
+                Response::error(503, "directory unavailable, try again")
             }
             Err(e) => {
-                self.audit_login(&id, &disp, r.peer, "kerberos", flow, "falha", e.reason());
-                challenge(401, "conta sem acesso ao central")
+                self.audit_login(&id, &disp, r.peer, "kerberos", flow, "failure", e.reason());
+                challenge(401, "account has no access to the central server")
             }
         }
     }
@@ -948,7 +939,7 @@ impl App {
         Response::json(200, &json!({"user": user, "machines": list}))
     }
 
-    /// Arquivo das conexoes salvas do usuario (nome em hex: sem `..` nem `/`).
+    /// File with the user's saved connections (hex name: no `..` or `/`).
     fn catalog_path(&self, user: &str) -> PathBuf {
         let dir = self
             .store_path
@@ -982,10 +973,10 @@ impl App {
             Err(e) => return e,
         };
         let Some(list) = v.get("entries").and_then(Value::as_array) else {
-            return Response::error(400, "faltou entries");
+            return Response::error(400, "missing entries");
         };
         if list.len() > MAX_CATALOG {
-            return Response::error(400, "conexoes demais");
+            return Response::error(400, "too many connections");
         }
         let entries = clean_catalog(&v);
         let user = user.user;
@@ -999,8 +990,8 @@ impl App {
             std::fs::rename(&tmp, &path)
         })();
         if let Err(e) = res {
-            tracing::warn!("catalogo de {user}: {e}");
-            return Response::error(500, "falha ao gravar o catalogo");
+            tracing::warn!("catalog of {user}: {e}");
+            return Response::error(500, "failed to save the catalog");
         }
         self.rec(
             "catalog_save",
@@ -1020,7 +1011,7 @@ impl App {
         };
         let machine = v.get("machine").and_then(Value::as_str).unwrap_or("");
         if !valid_name(machine) {
-            return Response::error(400, "maquina invalida");
+            return Response::error(400, "invalid machine");
         }
         match self.issue(&user.user, user.via, machine, "api", r.peer) {
             Ok(t) => Response::json(
@@ -1031,14 +1022,14 @@ impl App {
         }
     }
 
-    /// `Authorization: Machine <id> <segredo>`.
+    /// `Authorization: Machine <id> <secret>`.
     fn api_audit_in(&self, r: &Request) -> Response {
         let Some((id, secret)) = r
             .header("authorization")
             .and_then(|h| h.strip_prefix("Machine "))
             .and_then(|h| h.trim().split_once(' '))
         else {
-            return Response::error(401, "credencial da maquina ausente");
+            return Response::error(401, "missing machine credential");
         };
         let st = self.store();
         if !valid_name(id) || !st.machine_secret_ok(id, secret.trim()) {
@@ -1047,10 +1038,10 @@ impl App {
                 &[
                     ("machine", if valid_name(id) { id } else { "?" }),
                     ("ip", &r.peer.to_string()),
-                    ("result", "negado"),
+                    ("result", "denied"),
                 ],
             );
-            return Response::error(401, "credencial da maquina invalida");
+            return Response::error(401, "invalid machine credential");
         }
         let txt = String::from_utf8_lossy(&r.body);
         let mut n = 0;
@@ -1081,7 +1072,7 @@ impl App {
             Auth::Fail(e) => return e,
         };
         if !user.admin {
-            return Response::error(403, "apenas administradores");
+            return Response::error(403, "administrators only");
         }
         let limit: usize = r
             .query_get("limit")
@@ -1116,7 +1107,7 @@ impl App {
         else {
             return Response::json(
                 400,
-                &json!({"error": "invalid_scope", "error_description": "escopo sem openvnc:machine:<id>"}),
+                &json!({"error": "invalid_scope", "error_description": "scope without openvnc:machine:<id>"}),
             );
         };
         if !valid_name(machine) {
@@ -1200,7 +1191,7 @@ impl App {
                 return Response::json(400, &json!({"error": e}));
             };
             let machine = dev.machine.clone();
-            // codigo de uso unico
+            // single-use code
             d.remove(&k);
             (user, via, machine)
         };
@@ -1213,7 +1204,7 @@ impl App {
         }
     }
 
-    /// Maquina e client_id de um codigo pendente.
+    /// Machine and client_id of a pending code.
     fn device_info(&self, code: &str) -> Option<(String, String)> {
         let d = self.devices.lock().unwrap();
         let now = Instant::now();
@@ -1222,10 +1213,10 @@ impl App {
             .map(|v| (v.machine.clone(), v.client_id.clone()))
     }
 
-    /// Passo 1: so o codigo. Passo 2 (codigo valido): mostra a maquina e o
-    /// client_id do pedido ANTES de qualquer aprovacao e exige confirmacao
-    /// explicita, para o usuario nao aprovar as cegas um codigo enviado
-    /// por outra pessoa (phishing de codigo de dispositivo).
+    /// Step 1: just the code. Step 2 (valid code): shows the machine and the
+    /// client_id of the request BEFORE any approval and requires explicit
+    /// confirmation, so the user does not blindly approve a code sent
+    /// by someone else (device code phishing).
     fn device_page(&self, code: String, msg: Option<&str>) -> Response {
         let code: String = code
             .trim()
@@ -1244,18 +1235,18 @@ impl App {
         };
         let Some((machine, client_id)) = info else {
             let m = if m.is_empty() && !code.is_empty() {
-                "<p class=\"m\">Codigo invalido ou expirado.</p>".to_owned()
+                "<p class=\"m\">Invalid or expired code.</p>".to_owned()
             } else {
                 m
             };
             return Response::html(
                 200,
                 page(
-                    "Aprovar acesso",
+                    "Approve access",
                     &format!(
                         "{m}<form method=\"get\" action=\"/device\">\
-                         <label>Codigo<input name=\"user_code\" required></label>\
-                         <button>Continuar</button></form>"
+                         <label>Code<input name=\"user_code\" required></label>\
+                         <button>Continue</button></form>"
                     ),
                 ),
             );
@@ -1268,21 +1259,21 @@ impl App {
         Response::html(
             200,
             page(
-                "Aprovar acesso",
+                "Approve access",
                 &format!(
-                    "{m}<p>Um aplicativo pediu acesso remoto em seu nome:</p>\
-                     <ul><li>Maquina: <b>{machine}</b></li><li>Aplicativo (client_id): <b>{client_id}</b></li>\
-                     <li>Codigo: <b>{code}</b></li></ul>\
-                     <p class=\"m\">So aprove se foi voce quem iniciou esta conexao agora, para esta maquina.</p>\
+                    "{m}<p>An application requested remote access on your behalf:</p>\
+                     <ul><li>Machine: <b>{machine}</b></li><li>Application (client_id): <b>{client_id}</b></li>\
+                     <li>Code: <b>{code}</b></li></ul>\
+                     <p class=\"m\">Only approve if you started this connection just now, for this machine.</p>\
                      <form method=\"post\" action=\"/device\">\
                      <input type=\"hidden\" name=\"user_code\" value=\"{code}\">\
                      <input type=\"hidden\" name=\"machine\" value=\"{machine}\">\
-                     <label>Usuario<input name=\"user\" autocomplete=\"username\" required></label>\
-                     <label>Senha<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
+                     <label>Username<input name=\"user\" autocomplete=\"username\" required></label>\
+                     <label>Password<input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>\
                      <label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" style=\"display:inline;width:auto\"> \
-                     Confirmo que quero acessar a maquina {machine}</label>\
-                     <button name=\"action\" value=\"approve\">Aprovar</button> \
-                     <button name=\"action\" value=\"deny\">Negar</button></form>"
+                     I confirm that I want to access the machine {machine}</label>\
+                     <button name=\"action\" value=\"approve\">Approve</button> \
+                     <button name=\"action\" value=\"deny\">Deny</button></form>"
                 ),
             ),
         )
@@ -1300,26 +1291,26 @@ impl App {
         let user = get("user").trim().to_owned();
         let pw = get("password");
         let approve = get("action") != "deny";
-        // aprovacao so depois de exibir a maquina e com confirmacao explicita
+        // approval only after showing the machine and with explicit confirmation
         if approve {
             let shown = self.device_info(&code).map(|(m, _)| m);
             if shown.is_none() || shown.as_deref() != Some(get("machine").as_str()) {
-                return self.device_page(code, Some("Confira a maquina antes de aprovar."));
+                return self.device_page(code, Some("Check the machine before approving."));
             }
             if get("confirm") != "yes" {
-                return self.device_page(code, Some("Marque a confirmacao para aprovar."));
+                return self.device_page(code, Some("Tick the confirmation box to approve."));
             }
         }
         if !login_name_ok(&user) || pw.is_empty() || pw.len() > 1024 {
-            return self.device_page(code, Some("Informe usuario e senha."));
+            return self.device_page(code, Some("Enter username and password."));
         }
         let who = match self.authenticate(&user, &pw, r.peer, "device") {
             Ok(w) => w,
             Err(e) => {
                 let msg = match e.status {
-                    429 => "Muitas tentativas. Aguarde e tente de novo.",
-                    503 => "Diretorio indisponivel. Tente de novo em instantes.",
-                    _ => "Usuario ou senha invalidos.",
+                    429 => "Too many attempts. Wait and try again.",
+                    503 => "Directory unavailable. Try again in a moment.",
+                    _ => "Invalid username or password.",
                 };
                 return self.device_page(code, Some(msg));
             }
@@ -1330,15 +1321,15 @@ impl App {
             .values_mut()
             .find(|v| v.user_code == code && v.exp > now && v.approved.is_none())
         else {
-            return self.device_page(String::new(), Some("Codigo invalido ou expirado."));
+            return self.device_page(String::new(), Some("Invalid or expired code."));
         };
         if !approve {
             dev.denied = true;
             return Response::html(
                 200,
                 page(
-                    "Acesso negado",
-                    "<p>Pedido negado. Pode fechar esta janela.</p>",
+                    "Access denied",
+                    "<p>Request denied. You can close this window.</p>",
                 ),
             );
         }
@@ -1353,14 +1344,14 @@ impl App {
                     ("machine", &machine),
                     ("via", "device"),
                     ("ip", &r.peer.to_string()),
-                    ("result", "negado"),
+                    ("result", "denied"),
                 ],
             );
             return Response::html(
                 403,
                 page(
-                    "Sem permissao",
-                    "<p>Seu usuario nao tem acesso a esta maquina.</p>",
+                    "No permission",
+                    "<p>Your user does not have access to this machine.</p>",
                 ),
             );
         }
@@ -1368,9 +1359,9 @@ impl App {
         Response::html(
             200,
             page(
-                "Acesso aprovado",
+                "Access approved",
                 &format!(
-                    "<p>Acesso a <b>{}</b> aprovado. Pode fechar esta janela.</p>",
+                    "<p>Access to <b>{}</b> approved. You can close this window.</p>",
                     html_escape(&machine)
                 ),
             ),
@@ -1378,8 +1369,8 @@ impl App {
     }
 }
 
-/// Filtra as conexoes salvas: so campos conhecidos, texto curto ou booleano,
-/// nunca senha.
+/// Filters saved connections: only known fields, short text or boolean,
+/// never a password.
 fn clean_catalog(v: &Value) -> Vec<Value> {
     let Some(list) = v.get("entries").and_then(Value::as_array) else {
         return Vec::new();
@@ -1429,7 +1420,7 @@ fn known(p: &str) -> bool {
 
 fn page(title: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>{t}</title><style>body{{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem}}\
          label{{display:block;margin:.6rem 0}}input{{display:block;width:100%;padding:.4rem;box-sizing:border-box}}\
@@ -1444,25 +1435,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn precedencia_local_ad() {
+    fn local_ad_precedence() {
         use Probe::*;
         use UserPrecedence::{Ad as PA, Deny as PD, Local as PL};
         for p in [PA, PL, PD] {
-            // sem AD: sempre local
+            // no AD: always local
             assert_eq!(route(p, false, true, true, NotAsked), Route::Local);
-            // sem usuario local: sempre AD
+            // no local user: always AD
             assert_eq!(route(p, true, false, true, NotAsked), Route::Ad);
-            // nome que nao e de conta do AD: local
+            // name that is not an AD account: local
             assert_eq!(route(p, true, true, false, NotAsked), Route::Local);
         }
-        // "local": comportamento antigo, sem consultar o AD
+        // "local": old behavior, without querying AD
         for pr in [NotAsked, Exists, Missing, Unavailable] {
             assert_eq!(route(PL, true, true, true, pr), Route::Local);
         }
         for p in [PA, PD] {
             assert_eq!(route(p, true, true, true, NotAsked), Route::NeedProbe);
             assert_eq!(route(p, true, true, true, Missing), Route::Local);
-            // AD fora do ar: fecha
+            // AD down: fails closed
             assert_eq!(route(p, true, true, true, Unavailable), Route::Unavailable);
         }
         assert_eq!(route(PA, true, true, true, Exists), Route::Ad);
@@ -1470,10 +1461,10 @@ mod tests {
     }
 
     #[test]
-    fn catalogo_descarta_senha_e_campos_estranhos() {
+    fn catalog_drops_password_and_unknown_fields() {
         let v = json!({"entries": [
-            {"name": "PC", "host": "10.0.0.5:5901", "password": "segredo", "fast": true, "x": 1},
-            {"name": "sem host"},
+            {"name": "PC", "host": "10.0.0.5:5901", "password": "secret", "fast": true, "x": 1},
+            {"name": "no host"},
             {"host": "a", "user": "x".repeat(MAX_FIELD + 1)},
         ]});
         let c = clean_catalog(&v);
@@ -1486,7 +1477,7 @@ mod tests {
     }
 
     #[test]
-    fn bloqueio_progressivo() {
+    fn progressive_lockout() {
         let mut l = Lockout::new(2);
         l.fail("u:a");
         l.fail("u:a");
@@ -1505,9 +1496,9 @@ mod tests {
     }
 
     #[test]
-    fn bloqueio_por_usuario_e_curto_e_por_par_independe() {
+    fn per_user_lockout_is_short_and_per_pair_is_independent() {
         let mut l = Locks::new(2);
-        // atacante em 10.0.0.9 erra a senha de alice muitas vezes
+        // attacker at 10.0.0.9 gets alice's password wrong many times
         for _ in 0..30 {
             l.pair.fail("alice|10.0.0.9");
             l.ip.fail("10.0.0.9");
@@ -1515,7 +1506,7 @@ mod tests {
         }
         assert!(l.pair.blocked("alice|10.0.0.9").unwrap() > 60);
         assert!(l.ip.blocked("10.0.0.9").unwrap() > 60);
-        // alice de outro IP fica no maximo LOCK_USER_MAX bloqueada
+        // alice from another IP stays locked out for at most LOCK_USER_MAX
         assert!(l.pair.blocked("alice|10.0.0.5").is_none());
         assert!(l.ip.blocked("10.0.0.5").is_none());
         assert!(l.user.blocked("alice").unwrap() <= LOCK_USER_MAX);

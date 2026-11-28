@@ -1,8 +1,8 @@
-//! Renderer nativo (`OPENVNC_RENDERER=native`): janela winit e blit em
-//! software com softbuffer (GDI no Windows, X11/Wayland SHM no Linux),
-//! sem contexto OpenGL. Ver `docs/renderer-proprio.md`.
+//! Native renderer (`OPENVNC_RENDERER=native`): winit window and software
+//! blit with softbuffer (GDI on Windows, X11/Wayland SHM on Linux), with no
+//! OpenGL context. See `docs/custom-renderer.md`.
 //!
-//! So desenha quando ha damage; com a tela remota parada a CPU fica em ~0%.
+//! Only draws when there is damage; with the remote screen idle the CPU stays at ~0%.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -20,17 +20,17 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 use winit::window::{CustomCursor, Window, WindowId};
 
-/// Destino de apresentacao do framebuffer remoto.
+/// Presentation target for the remote framebuffer.
 pub trait Presenter {
-    /// A janela mudou de tamanho (pixels fisicos).
+    /// The window was resized (physical pixels).
     fn resize(&mut self, w: u32, h: u32);
-    /// Desenha `damage` (coordenadas remotas); `full` redesenha tudo.
+    /// Draws `damage` (remote coordinates); `full` redraws everything.
     fn present(&mut self, fb: &Framebuffer, damage: &[Rect], full: bool) -> anyhow::Result<()>;
-    /// Converte uma posicao da janela em coordenadas remotas.
+    /// Converts a window position into remote coordinates.
     fn to_remote(&self, x: f64, y: f64, fb_w: u16, fb_h: u16) -> Option<(u16, u16)>;
 }
 
-/// Escala "Fit" com barras pretas: `dst = off + src * k`.
+/// "Fit" scaling with black bars: `dst = off + src * k`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fit {
     k: f64,
@@ -42,7 +42,7 @@ fn fit(win: (u32, u32), fb: (u16, u16)) -> Fit {
     let (fw, fh) = (f64::from(fb.0.max(1)), f64::from(fb.1.max(1)));
     let (ww, wh) = (f64::from(win.0), f64::from(win.1));
     let mut k = (ww / fw).min(wh / fh);
-    // 1:1 quando cabe: evita reamostrar (e mantem o texto nitido)
+    // 1:1 when it fits: avoids resampling (and keeps text sharp)
     if k >= 1.0 {
         k = 1.0;
     }
@@ -53,7 +53,7 @@ fn fit(win: (u32, u32), fb: (u16, u16)) -> Fit {
     }
 }
 
-/// Presenter em software via softbuffer.
+/// Software presenter via softbuffer.
 pub struct SoftPresenter {
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     size: (u32, u32),
@@ -93,7 +93,7 @@ impl Presenter for SoftPresenter {
             .surface
             .buffer_mut()
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        // age 0 = conteudo anterior perdido
+        // age 0 = previous content lost
         let full = full || buf.age() == 0;
         let all = [Rect::new(0, 0, fb.width(), fb.height())];
         let src_rects: &[Rect] = if full { &all } else { damage };
@@ -106,7 +106,7 @@ impl Presenter for SoftPresenter {
             if r.is_empty() {
                 continue;
             }
-            // retangulo destino (arredondado para fora)
+            // destination rectangle (rounded outward)
             let x0 = (f.ox + f64::from(r.x) * f.k).floor().max(0.0) as u32;
             let y0 = (f.oy + f64::from(r.y) * f.k).floor().max(0.0) as u32;
             let x1 = ((f.ox + f64::from(r.x + r.width) * f.k).ceil() as u32).min(ww);
@@ -143,12 +143,12 @@ impl Presenter for SoftPresenter {
     }
 }
 
-/// Copia (vizinho mais proximo) a regiao destino `(x0, y0, x1, y1)`.
+/// Copies (nearest neighbor) the destination region `(x0, y0, x1, y1)`.
 fn blit(fb: &Framebuffer, f: &Fit, buf: &mut [u32], stride: u32, d: (u32, u32, u32, u32)) {
     let (x0, y0, x1, y1) = d;
     let data = fb.data();
     let (fw, fh) = (usize::from(fb.width()), usize::from(fb.height()));
-    // coluna de origem para cada coluna destino
+    // source column for each destination column
     let cols: Vec<Option<usize>> = (x0..x1)
         .map(|x| {
             let sx = (f64::from(x) + 0.5 - f.ox) / f.k;
@@ -171,7 +171,7 @@ fn blit(fb: &Framebuffer, f: &Fit, buf: &mut [u32], stride: u32, d: (u32, u32, u
     }
 }
 
-/// Keysym para uma tecla do winit (None = ignorar).
+/// Keysym for a winit key (None = ignore).
 fn key_to_keysym(key: &Key) -> Option<u32> {
     use keysym::*;
     Some(match key {
@@ -217,7 +217,7 @@ fn key_to_keysym(key: &Key) -> Option<u32> {
             }
             let cp = u32::from(c);
             match cp {
-                // Ctrl+letra pode chegar como caractere de controle
+                // Ctrl+letter may arrive as a control character
                 0x01..=0x1a => cp + 0x60,
                 0x00..=0x1f | 0x7f => return None,
                 0x20..=0xff => cp,
@@ -275,7 +275,7 @@ impl App {
 
     fn pump(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &self.session else { return };
-        let window = self.window.clone().expect("janela");
+        let window = self.window.clone().expect("window");
         while let Some(e) = s.try_event() {
             match e {
                 SessionEvent::Connected {
@@ -284,12 +284,12 @@ impl App {
                     height,
                     ..
                 } => {
-                    self.title = format!("OpenVNC — {name} ({width}x{height})");
+                    self.title = format!("OpenVNC - {name} ({width}x{height})");
                     window.set_title(&self.title);
                     self.full = true;
                 }
                 SessionEvent::Resized { width, height } => {
-                    tracing::info!(width, height, "redimensionado");
+                    tracing::info!(width, height, "resized");
                     self.full = true;
                 }
                 SessionEvent::Cursor {
@@ -304,11 +304,11 @@ impl App {
                     }
                     match CustomCursor::from_rgba(rgba, width, height, hot_x, hot_y) {
                         Ok(src) => window.set_cursor(el.create_custom_cursor(src)),
-                        Err(e) => tracing::debug!(%e, "cursor recusado"),
+                        Err(e) => tracing::debug!(%e, "cursor rejected"),
                     }
                 }
                 SessionEvent::Disconnected { reason, retrying } => {
-                    window.set_title(&format!("OpenVNC — {reason}"));
+                    window.set_title(&format!("OpenVNC - {reason}"));
                     if !retrying {
                         self.error = Some(reason);
                         el.exit();
@@ -317,7 +317,7 @@ impl App {
                 SessionEvent::Updated | SessionEvent::Bell | SessionEvent::CutText(_) => {}
             }
         }
-        // junta o damage pendente
+        // collect pending damage
         let mut f = s.frame().lock().expect("mutex");
         if f.generation != self.generation {
             self.generation = f.generation;
@@ -337,7 +337,7 @@ impl App {
         let f = s.frame().lock().expect("mutex");
         let Some(fb) = f.fb.as_ref() else { return };
         if let Err(e) = p.present(fb, &self.damage, self.full) {
-            tracing::warn!(%e, "falha ao apresentar");
+            tracing::warn!(%e, "failed to present");
         }
         drop(f);
         self.damage.clear();
@@ -356,7 +356,7 @@ impl ApplicationHandler<UserEvent> for App {
         let window = match el.create_window(attrs) {
             Ok(w) => Rc::new(w),
             Err(e) => {
-                self.error = Some(format!("janela: {e}"));
+                self.error = Some(format!("window: {e}"));
                 el.exit();
                 return;
             }
@@ -443,7 +443,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let Some(ks) = key_to_keysym(&event.logical_key) else {
                             return;
                         };
-                        // a soltura usa o mesmo keysym do aperto
+                        // the release uses the same keysym as the press
                         self.pressed.insert(event.physical_key, ks);
                         s.send(Command::Key(KeyEvent {
                             down: true,
@@ -465,7 +465,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
-/// Roda o cliente com o renderer nativo ate a janela fechar.
+/// Runs the client with the native renderer until the window closes.
 pub fn run(opts: ConnectOptions) -> anyhow::Result<()> {
     let el = EventLoop::<UserEvent>::with_user_event().build()?;
     let mut app = App {

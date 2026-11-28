@@ -1,34 +1,34 @@
-//! Cliente HTTP Negotiate (SPNEGO/Kerberos) com a conta da sessao.
+//! HTTP Negotiate (SPNEGO/Kerberos) client with the session account.
 //!
-//! Gera o token para o SPN `HTTP/<host>` do servidor central sem nunca ver
-//! a senha do usuario:
+//! Produces the token for the central server's SPN `HTTP/<host>` without ever
+//! seeing the user's password:
 //!
-//! - Windows: SSPI (pacote `Negotiate`, recusando o contexto se cair em
-//!   NTLM), com a credencial padrao da sessao.
-//! - Linux e outros unix (fora macOS): GSSAPI (MIT ou Heimdal) carregada em
-//!   tempo de execucao (`libgssapi_krb5.so.2`), usando o cache Kerberos da
-//!   sessao (`kinit` ou login no dominio via SSSD/realmd).
-//! - Android e demais: nao suportado (o celular usa senha ou OIDC).
+//! - Windows: SSPI (`Negotiate` package, rejecting the context if it falls back to
+//!   NTLM), with the session's default credential.
+//! - Linux and other unixes (except macOS): GSSAPI (MIT or Heimdal) loaded at
+//!   runtime (`libgssapi_krb5.so.2`), using the session's Kerberos cache
+//!   (`kinit` or domain login via SSSD/realmd).
+//! - Android and others: not supported (the phone uses a password or OIDC).
 //!
-//! Este e o unico modulo do crate com `unsafe` (chamadas FFI), sempre com
-//! `#[allow(unsafe_code)]` local e comentario de seguranca.
+//! This is the only module in the crate with `unsafe` (FFI calls), always with a
+//! local `#[allow(unsafe_code)]` and a safety comment.
 
 use base64::Engine;
 
 use crate::oidc::Error;
 
-/// Conta da sessao do sistema operacional.
+/// Operating system session account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
-    /// Nome para exibir (`EMPRESA\fulano` no Windows, `fulano@EMPRESA` no
+    /// Display name (`COMPANY\jdoe` on Windows, `jdoe@COMPANY` on
     /// Linux).
     pub display: String,
-    /// Maquina no dominio (Windows) ou ticket Kerberos valido (Linux).
+    /// Machine joined to the domain (Windows) or valid Kerberos ticket (Linux).
     pub in_domain: bool,
 }
 
-/// Host do SPN (`HTTP/<host>`) a partir da URL do central: sem porta, em
-/// minusculas e sem ponto final. IP nao serve para Kerberos.
+/// SPN host (`HTTP/<host>`) from the central server URL: no port,
+/// lowercase and no trailing dot. An IP does not work for Kerberos.
 pub fn spn_host(url: &str) -> Result<String, Error> {
     let rest = url.trim();
     let rest = rest.split_once("://").map(|(_, r)| r).unwrap_or(rest);
@@ -39,18 +39,18 @@ pub fn spn_host(url: &str) -> Result<String, Error> {
         .unwrap_or(authority);
     if authority.starts_with('[') {
         return Err(Error(format!(
-            "login Kerberos: o endereco do servidor central e um IP ({authority}); \
-             use o nome DNS (o SPN e HTTP/<nome>)"
+            "Kerberos login: the central server address is an IP ({authority}); \
+             use the DNS name (the SPN is HTTP/<name>)"
         )));
     }
     let host = authority.split(':').next().unwrap_or("");
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
         return Err(Error(
-            "login Kerberos: URL do servidor central sem host".into(),
+            "Kerberos login: central server URL has no host".into(),
         ));
     }
-    // so nome DNS: impede injetar `@`, `/`, espaco ou controle no SPN
+    // DNS name only: prevents injecting `@`, `/`, space or control chars into the SPN
     if !host
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
@@ -58,20 +58,20 @@ pub fn spn_host(url: &str) -> Result<String, Error> {
         || host.contains("..")
     {
         return Err(Error(format!(
-            "login Kerberos: nome invalido para o SPN no endereco do servidor central ({host:?})"
+            "Kerberos login: invalid SPN name in the central server address ({host:?})"
         )));
     }
     if host.parse::<std::net::IpAddr>().is_ok() {
         return Err(Error(format!(
-            "login Kerberos: o endereco do servidor central e um IP ({host}); \
-             use o nome DNS (o SPN e HTTP/<nome>)"
+            "Kerberos login: the central server address is an IP ({host}); \
+             use the DNS name (the SPN is HTTP/<name>)"
         )));
     }
     Ok(host)
 }
 
-/// Token do desafio `WWW-Authenticate: Negotiate <base64>` (aceita varios
-/// desafios separados por virgula). `None` se nao houver token.
+/// Token from the `WWW-Authenticate: Negotiate <base64>` challenge (accepts several
+/// comma-separated challenges). `None` if there is no token.
 pub fn parse_www_authenticate(header: &str) -> Option<Vec<u8>> {
     header.split(',').find_map(|part| {
         let part = part.trim();
@@ -83,12 +83,12 @@ pub fn parse_www_authenticate(header: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// Base64 padrao do token (cabecalho `Authorization: Negotiate ...`).
+/// Standard base64 of the token (`Authorization: Negotiate ...` header).
 pub fn encode(token: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(token)
 }
 
-/// Decodifica base64 padrao; `None` se vazio ou invalido.
+/// Decodes standard base64; `None` if empty or invalid.
 pub fn decode(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() {
         return None;
@@ -96,26 +96,26 @@ pub fn decode(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(s).ok()
 }
 
-/// Contexto de seguranca do lado cliente para `HTTP/<host>`.
+/// Client-side security context for `HTTP/<host>`.
 pub struct ClientContext {
     inner: imp::Context,
 }
 
 impl ClientContext {
-    /// Prepara o contexto para o host (ja derivado por [`spn_host`]).
+    /// Prepares the context for the host (already derived by [`spn_host`]).
     pub fn new(host: &str) -> Result<Self, Error> {
         Ok(Self {
             inner: imp::Context::new(host)?,
         })
     }
 
-    /// Um passo da negociacao: `None` no primeiro passo, depois o token do
-    /// servidor. Devolve o token a enviar (se houver).
+    /// One negotiation step: `None` on the first step, then the server's
+    /// token. Returns the token to send (if any).
     pub fn step(&mut self, input: Option<&[u8]>) -> Result<Option<Vec<u8>>, Error> {
         self.inner.step(input)
     }
 
-    /// Contexto estabelecido (inclusive a autenticacao mutua).
+    /// Context established (including mutual authentication).
     pub fn is_complete(&self) -> bool {
         self.inner.complete
     }
@@ -123,11 +123,11 @@ impl ClientContext {
 
 impl std::fmt::Debug for ClientContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ClientContext(completo: {})", self.inner.complete)
+        write!(f, "ClientContext(complete: {})", self.inner.complete)
     }
 }
 
-/// Conta da sessao, se o sistema tiver uma utilizavel para Kerberos.
+/// Session account, if the system has one usable for Kerberos.
 pub fn session_account() -> Option<Account> {
     imp::session_account()
 }
@@ -168,10 +168,10 @@ mod imp {
                 dwUpper: 0,
             };
             let mut expiry = 0i64;
-            // SAFETY: `pkg` e uma string UTF-16 terminada em zero que vive
-            // ate o fim da chamada; principal, logon id e auth data nulos
-            // pedem a credencial padrao da sessao; os ponteiros de saida
-            // apontam para variaveis locais validas.
+            // SAFETY: `pkg` is a zero-terminated UTF-16 string that lives
+            // until the end of the call; null principal, logon id and auth data
+            // request the session's default credential; the output pointers
+            // point to valid local variables.
             let st = unsafe {
                 AcquireCredentialsHandleW(
                     std::ptr::null(),
@@ -187,7 +187,7 @@ mod imp {
             };
             if st != SEC_E_OK {
                 return Err(Error(format!(
-                    "login Kerberos: sem credencial da sessao (SSPI 0x{:08X})",
+                    "Kerberos login: no session credential (SSPI 0x{:08X})",
                     st as u32
                 )));
             }
@@ -199,15 +199,15 @@ mod imp {
             })
         }
 
-        /// Pacote escolhido pelo Negotiate (ex. "Kerberos" ou "NTLM").
+        /// Package chosen by Negotiate (e.g. "Kerberos" or "NTLM").
         fn package(&self) -> Option<String> {
             let ctx = self.ctx.as_ref()?;
             let mut info = SecPkgContext_NegotiationInfoW {
                 PackageInfo: std::ptr::null_mut(),
                 NegotiationState: 0,
             };
-            // SAFETY: `ctx` e um contexto valido criado por
-            // InitializeSecurityContextW; `info` tem o layout esperado para
+            // SAFETY: `ctx` is a valid context created by
+            // InitializeSecurityContextW; `info` has the layout expected for
             // SECPKG_ATTR_NEGOTIATION_INFO.
             let st = unsafe {
                 QueryContextAttributesW(
@@ -219,9 +219,9 @@ mod imp {
             if st != SEC_E_OK || info.PackageInfo.is_null() {
                 return None;
             }
-            // SAFETY: o SSPI devolveu um SecPkgInfoW alocado por ele, com
-            // `Name` terminado em zero (ou nulo); lemos ate o zero e
-            // liberamos com FreeContextBuffer logo depois.
+            // SAFETY: SSPI returned a SecPkgInfoW it allocated, with a
+            // zero-terminated `Name` (or null); we read up to the zero and
+            // free it with FreeContextBuffer right after.
             unsafe {
                 let p = (*info.PackageInfo).Name;
                 let name = if p.is_null() {
@@ -274,12 +274,12 @@ mod imp {
                 Some(c) => c,
                 None => std::ptr::null(),
             };
-            // SAFETY: credencial valida (Drop so a libera depois); `prev` e
-            // nulo no primeiro passo ou o contexto anterior; `target` e
-            // UTF-16 terminado em zero; o buffer de entrada aponta para
-            // `input`, que vive ate o fim da chamada (o SSPI so le); o de
-            // saida e alocado pelo SSPI (ISC_REQ_ALLOCATE_MEMORY) e liberado
-            // abaixo com FreeContextBuffer.
+            // SAFETY: valid credential (Drop only frees it later); `prev` is
+            // null on the first step or the previous context; `target` is
+            // zero-terminated UTF-16; the input buffer points to
+            // `input`, which lives until the end of the call (SSPI only reads); the
+            // output one is allocated by SSPI (ISC_REQ_ALLOCATE_MEMORY) and freed
+            // below with FreeContextBuffer.
             let st = unsafe {
                 InitializeSecurityContextW(
                     &self.cred,
@@ -303,8 +303,8 @@ mod imp {
             let out = if out_buf.pvBuffer.is_null() {
                 None
             } else {
-                // SAFETY: o SSPI alocou `cbBuffer` bytes em `pvBuffer`;
-                // copiamos e liberamos uma unica vez.
+                // SAFETY: SSPI allocated `cbBuffer` bytes in `pvBuffer`;
+                // we copy and free them exactly once.
                 unsafe {
                     let v = std::slice::from_raw_parts(
                         out_buf.pvBuffer as *const u8,
@@ -317,29 +317,29 @@ mod imp {
             };
             if st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED {
                 return Err(Error(format!(
-                    "login Kerberos: falha ao obter o ticket para {} (SSPI 0x{:08X}; \
-                     confira o SPN no AD e se a maquina esta no dominio)",
+                    "Kerberos login: failed to get the ticket for {} (SSPI 0x{:08X}; \
+                     check the SPN in AD and whether the machine is joined to the domain)",
                     String::from_utf16_lossy(&self.target[..self.target.len() - 1]),
                     st as u32
                 )));
             }
             self.ctx = Some(new_ctx);
-            // so Kerberos: NTLM nao tem autenticacao mutua de verdade. Sem
-            // saber o pacote, recusa tambem (o token nao sai daqui).
+            // Kerberos only: NTLM has no real mutual authentication. Without
+            // knowing the package, refuse as well (the token does not leave here).
             match self.package() {
                 Some(p) if p.eq_ignore_ascii_case("kerberos") => {}
                 p => {
                     return Err(Error(format!(
-                        "login Kerberos: o Windows escolheu {} em vez de Kerberos \
-                         (confira o SPN HTTP/<host> e o acesso ao controlador de dominio)",
-                        p.as_deref().unwrap_or("um pacote desconhecido")
+                        "Kerberos login: Windows chose {} instead of Kerberos \
+                         (check the SPN HTTP/<host> and access to the domain controller)",
+                        p.as_deref().unwrap_or("an unknown package")
                     )));
                 }
             }
             if st == SEC_E_OK {
                 if attrs & ISC_RET_MUTUAL_AUTH == 0 {
                     return Err(Error(
-                        "login Kerberos: servidor nao confirmou a identidade (autenticacao mutua)"
+                        "Kerberos login: server did not confirm its identity (mutual authentication)"
                             .into(),
                     ));
                 }
@@ -351,7 +351,7 @@ mod imp {
 
     impl Drop for Context {
         fn drop(&mut self) {
-            // SAFETY: handles obtidos do SSPI, liberados uma unica vez aqui.
+            // SAFETY: handles obtained from SSPI, freed exactly once here.
             unsafe {
                 if let Some(c) = &self.ctx {
                     DeleteSecurityContext(c);
@@ -364,8 +364,8 @@ mod imp {
     fn in_domain() -> bool {
         let mut name: windows_sys::core::PWSTR = std::ptr::null_mut();
         let mut status: NETSETUP_JOIN_STATUS = 0;
-        // SAFETY: servidor nulo = maquina local; o buffer devolvido e
-        // liberado com NetApiBufferFree.
+        // SAFETY: null server = local machine; the returned buffer is
+        // freed with NetApiBufferFree.
         unsafe {
             let r = NetGetJoinInformation(std::ptr::null(), &mut name, &mut status);
             if !name.is_null() {
@@ -378,8 +378,8 @@ mod imp {
     pub fn session_account() -> Option<Account> {
         let mut buf = vec![0u16; 512];
         let mut n = buf.len() as u32;
-        // SAFETY: `buf` tem `n` posicoes; o sistema escreve no maximo isso
-        // e devolve em `n` o tamanho sem o zero final.
+        // SAFETY: `buf` has `n` slots; the system writes at most that many
+        // and returns in `n` the length without the trailing zero.
         let ok = unsafe { GetUserNameExW(NameSamCompatible, buf.as_mut_ptr(), &mut n) };
         if ok == 0 {
             return None;
@@ -439,9 +439,9 @@ mod imp {
     static NT_HOSTBASED: [u8; 10] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x01, 0x04];
     /// 1.2.840.113554.1.2.2 (Kerberos 5)
     static KRB5: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02];
-    /// 1.2.840.48018.1.2.2 (Kerberos 5, OID antigo da Microsoft)
+    /// 1.2.840.48018.1.2.2 (Kerberos 5, old Microsoft OID)
     static KRB5_MS: [u8; 9] = [0x2a, 0x86, 0x48, 0x82, 0xf7, 0x12, 0x01, 0x02, 0x02];
-    /// 1.3.6.1.5.5.2 (SPNEGO, o que o HTTP Negotiate espera)
+    /// 1.3.6.1.5.5.2 (SPNEGO, what HTTP Negotiate expects)
     static SPNEGO: [u8; 6] = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
 
     fn oid(b: &'static [u8]) -> Oid {
@@ -482,7 +482,7 @@ mod imp {
     type DisplayStatus =
         unsafe extern "C" fn(*mut Om, Om, i32, *const Oid, *mut u32, *mut Buffer) -> Om;
 
-    /// Funcoes da GSSAPI; os ponteiros valem enquanto `_lib` viver.
+    /// GSSAPI functions; the pointers are valid while `_lib` lives.
     struct Gss {
         import_name: ImportName,
         init_sec_context: InitSecContext,
@@ -499,24 +499,22 @@ mod imp {
 
     impl Gss {
         fn load() -> Result<Self, Error> {
-            // SAFETY: carregar a GSSAPI do sistema roda so os construtores
-            // dela (MIT ou Heimdal), que nao tem efeitos colaterais
-            // conhecidos alem de inicializacao interna.
+            // SAFETY: loading the system GSSAPI only runs its constructors
+            // (MIT or Heimdal), which have no known side effects
+            // beyond internal initialization.
             let lib = LIBS
                 .iter()
                 .find_map(|n| unsafe { libloading::Library::new(n) }.ok())
                 .ok_or_else(|| {
-                    Error(
-                        "login Kerberos: biblioteca GSSAPI (libgssapi_krb5) nao encontrada".into(),
-                    )
+                    Error("Kerberos login: GSSAPI library (libgssapi_krb5) not found".into())
                 })?;
             macro_rules! sym {
                 ($name:literal, $t:ty) => {{
-                    // SAFETY: o tipo declarado segue a assinatura C da
-                    // RFC 2744; o ponteiro e copiado mas `lib` fica guardada
-                    // junto, entao nunca e usado depois do descarregamento.
+                    // SAFETY: the declared type follows the C signature from
+                    // RFC 2744; the pointer is copied but `lib` is kept
+                    // alongside, so it is never used after unloading.
                     let s: libloading::Symbol<$t> = unsafe { lib.get($name) }
-                        .map_err(|e| Error(format!("login Kerberos: GSSAPI incompleta: {e}")))?;
+                        .map_err(|e| Error(format!("Kerberos login: incomplete GSSAPI: {e}")))?;
                     *s
                 }};
             }
@@ -533,13 +531,13 @@ mod imp {
             })
         }
 
-        /// Copia e libera um buffer da GSSAPI.
+        /// Copies and frees a GSSAPI buffer.
         fn take(&self, b: &mut Buffer) -> Vec<u8> {
             if b.value.is_null() {
                 return Vec::new();
             }
-            // SAFETY: buffer preenchido pela GSSAPI com `length` bytes em
-            // `value`; copiamos e liberamos com gss_release_buffer.
+            // SAFETY: buffer filled by GSSAPI with `length` bytes in
+            // `value`; we copy and free it with gss_release_buffer.
             unsafe {
                 let v = std::slice::from_raw_parts(b.value as *const u8, b.length).to_vec();
                 let mut m = 0;
@@ -548,7 +546,7 @@ mod imp {
             }
         }
 
-        /// Texto do erro (codigo do mecanismo, mais util que o GSS).
+        /// Error text (mechanism code, more useful than the GSS one).
         fn status(&self, major: Om, minor: Om) -> String {
             let mut parts = Vec::new();
             for (code, kind) in [(major, GSS_C_GSS_CODE), (minor, GSS_C_MECH_CODE)] {
@@ -559,8 +557,8 @@ mod imp {
                 for _ in 0..4 {
                     let mut m = 0;
                     let mut b = Buffer::empty();
-                    // SAFETY: argumentos validos; mech nulo = padrao; o
-                    // buffer de saida e liberado por `take`.
+                    // SAFETY: valid arguments; null mech = default; the
+                    // output buffer is freed by `take`.
                     let r = unsafe {
                         (self.display_status)(
                             &mut m,
@@ -586,13 +584,13 @@ mod imp {
             parts.join(": ")
         }
 
-        /// Principal do cache Kerberos padrao (`None` se nao houver ticket).
+        /// Principal of the default Kerberos cache (`None` if there is no ticket).
         fn principal(&self) -> Result<String, String> {
             let mut minor = 0;
             let mut name: Name = std::ptr::null_mut();
             let mut life = 0u32;
-            // SAFETY: credencial nula = padrao (cache da sessao); saidas
-            // apontam para locais validos; usage/mechs nulos nao sao pedidos.
+            // SAFETY: null credential = default (session cache); outputs
+            // point to valid locations; null usage/mechs are not requested.
             let major = unsafe {
                 (self.inquire_cred)(
                     &mut minor,
@@ -606,18 +604,18 @@ mod imp {
             if is_error(major) || name.is_null() || life == 0 {
                 if !name.is_null() {
                     let mut m = 0;
-                    // SAFETY: nome devolvido pela GSSAPI, liberado uma vez.
+                    // SAFETY: name returned by GSSAPI, freed once.
                     unsafe { (self.release_name)(&mut m, &mut name) };
                 }
                 return Err(self.status(major, minor));
             }
             let mut b = Buffer::empty();
-            // SAFETY: `name` valido; o buffer e liberado por `take` e o nome
-            // logo em seguida.
+            // SAFETY: valid `name`; the buffer is freed by `take` and the name
+            // right after.
             let r = unsafe { (self.display_name)(&mut minor, name, &mut b, std::ptr::null_mut()) };
             let s = String::from_utf8_lossy(&self.take(&mut b)).into_owned();
             let mut m = 0;
-            // SAFETY: idem acima.
+            // SAFETY: same as above.
             unsafe { (self.release_name)(&mut m, &mut name) };
             if is_error(r) {
                 return Err(self.status(r, minor));
@@ -626,7 +624,7 @@ mod imp {
         }
     }
 
-    const NO_TICKET: &str = "nenhum ticket Kerberos: rode kinit ou faca login no dominio";
+    const NO_TICKET: &str = "no Kerberos ticket: run kinit or log in to the domain";
 
     pub struct Context {
         gss: Gss,
@@ -640,9 +638,9 @@ mod imp {
             let gss = Gss::load()?;
             if let Err(d) = gss.principal() {
                 return Err(Error(if d.is_empty() {
-                    format!("login Kerberos: {NO_TICKET}")
+                    format!("Kerberos login: {NO_TICKET}")
                 } else {
-                    format!("login Kerberos: {NO_TICKET} ({d})")
+                    format!("Kerberos login: {NO_TICKET} ({d})")
                 }));
             }
             let svc = format!("HTTP@{host}");
@@ -653,12 +651,12 @@ mod imp {
             let nt = oid(&NT_HOSTBASED);
             let mut name: Name = std::ptr::null_mut();
             let mut minor = 0;
-            // SAFETY: `svc` e `nt` vivem ate o fim da chamada (a GSSAPI copia
-            // o nome); o nome devolvido e liberado no Drop.
+            // SAFETY: `svc` and `nt` live until the end of the call (GSSAPI copies
+            // the name); the returned name is freed in Drop.
             let major = unsafe { (gss.import_name)(&mut minor, &input, &nt, &mut name) };
             if is_error(major) {
                 return Err(Error(format!(
-                    "login Kerberos: nome de servico invalido ({})",
+                    "Kerberos login: invalid service name ({})",
                     gss.status(major, minor)
                 )));
             }
@@ -683,12 +681,12 @@ mod imp {
             let mut flags = 0u32;
             let mut actual: *mut Oid = std::ptr::null_mut();
             let mut minor = 0;
-            // Flags pedidas: so GSS_C_MUTUAL_FLAG (sem GSS_C_DELEG_FLAG, a
-            // credencial nunca e delegada ao central).
-            // SAFETY: credencial nula = padrao; `self.ctx` comeca nulo e e
-            // mantido pela GSSAPI entre os passos; `self.name` e valido;
-            // `mech` e `in_buf` vivem ate o fim da chamada (so leitura); o
-            // token de saida e liberado por `take`.
+            // Requested flags: only GSS_C_MUTUAL_FLAG (no GSS_C_DELEG_FLAG, the
+            // credential is never delegated to the central server).
+            // SAFETY: null credential = default; `self.ctx` starts null and is
+            // maintained by GSSAPI between steps; `self.name` is valid;
+            // `mech` and `in_buf` live until the end of the call (read only); the
+            // output token is freed by `take`.
             let major = unsafe {
                 (self.gss.init_sec_context)(
                     &mut minor,
@@ -712,22 +710,22 @@ mod imp {
             let tok = self.gss.take(&mut out);
             if is_error(major) {
                 return Err(Error(format!(
-                    "login Kerberos: falha ao obter o ticket para HTTP/<host> ({}); \
-                     confira o SPN e o ticket (klist)",
+                    "Kerberos login: failed to get the ticket for HTTP/<host> ({}); \
+                     check the SPN and the ticket (klist)",
                     self.gss.status(major, minor)
                 )));
             }
             if major & GSS_S_CONTINUE_NEEDED == 0 {
                 if flags & GSS_C_MUTUAL_FLAG == 0 {
                     return Err(Error(
-                        "login Kerberos: servidor nao confirmou a identidade (autenticacao mutua)"
+                        "Kerberos login: server did not confirm its identity (mutual authentication)"
                             .into(),
                     ));
                 }
-                // SPNEGO pode negociar outro mecanismo (ex. NTLM via
-                // gss-ntlmssp): so Kerberos e aceito
-                // SAFETY: `actual` e nulo ou aponta para um OID estatico da
-                // GSSAPI (nao e liberado), com `length` bytes em `elements`.
+                // SPNEGO may negotiate another mechanism (e.g. NTLM via
+                // gss-ntlmssp): only Kerberos is accepted
+                // SAFETY: `actual` is null or points to a static GSSAPI OID
+                // (not freed), with `length` bytes in `elements`.
                 let krb = !actual.is_null()
                     && unsafe {
                         let o = &*actual;
@@ -741,7 +739,7 @@ mod imp {
                     };
                 if !krb {
                     return Err(Error(
-                        "login Kerberos: a GSSAPI negociou um mecanismo que nao e Kerberos".into(),
+                        "Kerberos login: GSSAPI negotiated a mechanism that is not Kerberos".into(),
                     ));
                 }
                 self.complete = true;
@@ -753,8 +751,8 @@ mod imp {
     impl Drop for Context {
         fn drop(&mut self) {
             let mut m = 0;
-            // SAFETY: contexto e nome criados pela GSSAPI desta `gss`,
-            // liberados uma unica vez; token de saida nao pedido (nulo).
+            // SAFETY: context and name created by this `gss` GSSAPI,
+            // freed exactly once; output token not requested (null).
             unsafe {
                 if !self.ctx.is_null() {
                     (self.gss.delete_sec_context)(&mut m, &mut self.ctx, std::ptr::null_mut());
@@ -790,12 +788,12 @@ mod imp {
     impl Context {
         pub fn new(_host: &str) -> Result<Self, Error> {
             Err(Error(
-                "login Kerberos: nao suportado neste sistema (use usuario e senha)".into(),
+                "Kerberos login: not supported on this system (use user and password)".into(),
             ))
         }
 
         pub fn step(&mut self, _input: Option<&[u8]>) -> Result<Option<Vec<u8>>, Error> {
-            Err(Error("login Kerberos: nao suportado neste sistema".into()))
+            Err(Error("Kerberos login: not supported on this system".into()))
         }
     }
 
@@ -809,14 +807,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spn_da_url() {
+    fn spn_from_url() {
         assert_eq!(
-            spn_host("https://Central.Empresa.LOCAL:8443/api").unwrap(),
-            "central.empresa.local"
+            spn_host("https://Central.Company.LOCAL:8443/api").unwrap(),
+            "central.company.local"
         );
         assert_eq!(
-            spn_host("https://central.empresa.local.").unwrap(),
-            "central.empresa.local"
+            spn_host("https://central.company.local.").unwrap(),
+            "central.company.local"
         );
         assert_eq!(spn_host("https://u@central:443").unwrap(), "central");
         assert!(spn_host("https://10.0.0.5:8443").is_err());
@@ -830,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn desafio_negotiate() {
+    fn negotiate_challenge() {
         let t = encode(b"\x01\x02tok");
         assert_eq!(
             parse_www_authenticate(&format!("Negotiate {t}")).unwrap(),

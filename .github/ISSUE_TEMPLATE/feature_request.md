@@ -1,11 +1,11 @@
 ---
-name: Proposta
-about: Sugerir funcionalidade ou mudança de protocolo
+name: Proposal
+about: Suggest a feature or a protocol change
 labels: enhancement
 ---
 
-**Problema que resolve**
+**Problem it solves**
 
-**Proposta**
+**Proposal**
 
-**Impacto em compatibilidade RFB / protocolo nativo**
+**Impact on RFB / native protocol compatibility**

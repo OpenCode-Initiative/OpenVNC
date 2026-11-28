@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-cli"
-description = "Cliente VNC de linha de comando (screenshot, info)."
+description = "Command-line VNC client (screenshot, info)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,7 +1,7 @@
-//! Log de auditoria em JSON lines (um objeto por linha, so acrescentado).
+//! Audit log in JSON lines (one object per line, append only).
 //!
-//! Campos fixos: `ts` (segundos UNIX) e `event`; o resto sao pares
-//! texto. Segredos (senhas, tokens) nunca devem ser passados aqui.
+//! Fixed fields: `ts` (UNIX seconds) and `event`; the rest are text
+//! pairs. Secrets (passwords, tokens) must never be passed here.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -11,15 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use openvnc_core::Result;
 
-/// Destino do log.
+/// Log destination.
 #[derive(Debug)]
 pub struct AuditLog {
     out: Mutex<Option<File>>,
-    /// Copia de cada linha para envio ao servidor central (sem bloquear).
+    /// Copy of each line to send to the central server (non-blocking).
     forward: Mutex<Option<std::sync::mpsc::SyncSender<String>>>,
 }
 
-/// Escapa `s` como string JSON (sem as aspas).
+/// Escapes `s` as a JSON string (without the quotes).
 pub fn json_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
@@ -36,7 +36,7 @@ pub fn json_escape(s: &str) -> String {
     o
 }
 
-/// Monta uma linha (sem `\n`).
+/// Builds a line (without `\n`).
 pub fn format_line(ts: u64, event: &str, fields: &[(&str, &str)]) -> String {
     let mut s = format!("{{\"ts\":{ts},\"event\":\"{}\"", json_escape(event));
     for (k, v) in fields {
@@ -47,7 +47,7 @@ pub fn format_line(ts: u64, event: &str, fields: &[(&str, &str)]) -> String {
 }
 
 impl AuditLog {
-    /// Log desligado (descarta tudo).
+    /// Disabled log (discards everything).
     pub fn disabled() -> Self {
         AuditLog {
             out: Mutex::new(None),
@@ -55,7 +55,7 @@ impl AuditLog {
         }
     }
 
-    /// Abre `path` para acrescentar (cria se preciso).
+    /// Opens `path` for appending (creates it if needed).
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             if !dir.as_os_str().is_empty() {
@@ -75,16 +75,16 @@ impl AuditLog {
         })
     }
 
-    /// Passa a copiar cada linha (sem a quebra final) para `tx`. Se a fila estiver
-    /// cheia a copia e descartada: o log local continua sendo a fonte.
+    /// Starts copying each line (without the trailing newline) to `tx`. If the queue is
+    /// full the copy is dropped: the local log remains the source of truth.
     pub fn set_forward(&self, tx: std::sync::mpsc::SyncSender<String>) {
         if let Ok(mut g) = self.forward.lock() {
             *g = Some(tx);
         }
     }
 
-    /// Registra um evento. Falha de escrita vai para o `tracing` mas nao
-    /// derruba o servidor.
+    /// Records an event. A write failure goes to `tracing` but does not
+    /// bring the server down.
     pub fn record(&self, event: &str, fields: &[(&str, &str)]) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -100,7 +100,7 @@ impl AuditLog {
         let Ok(mut g) = self.out.lock() else { return };
         if let Some(f) = g.as_mut() {
             if let Err(e) = f.write_all(line.as_bytes()).and_then(|_| f.flush()) {
-                eprintln!("auditoria: falha ao gravar: {e}");
+                eprintln!("audit: write failed: {e}");
             }
         }
     }

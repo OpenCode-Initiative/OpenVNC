@@ -1,9 +1,9 @@
-//! Cliente RFB 3.3/3.7/3.8 (RFC 6143) como maquina de estados *sans-IO*.
+//! RFB 3.3/3.7/3.8 client (RFC 6143) as a *sans-IO* state machine.
 //!
-//! O chamador entrega bytes recebidos com [`Client::feed`], envia os bytes
-//! de [`Client::take_output`] e consome eventos com [`Client::poll_event`].
-//! Nenhum I/O, thread ou relogio e usado aqui, o que torna o parser
-//! deterministico, testavel por fixtures e fuzzavel.
+//! The caller hands over received bytes with [`Client::feed`], sends the bytes
+//! from [`Client::take_output`] and consumes events with [`Client::poll_event`].
+//! No I/O, thread or clock is used here, which makes the parser
+//! deterministic, testable with fixtures and fuzzable.
 
 use std::collections::VecDeque;
 
@@ -15,10 +15,10 @@ pub use openvnc_security::Password;
 pub mod server;
 pub use server::{PlainVerifier, Server, ServerConfig, ServerEvent};
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Versao de protocolo negociada.
+/// Negotiated protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProtocolVersion {
     /// RFB 003.003
@@ -38,9 +38,9 @@ impl ProtocolVersion {
         }
     }
 
-    /// Escolhe a versao a responder dado o banner do servidor.
+    /// Picks the version to reply with given the server banner.
     pub fn negotiate(banner: &[u8; 12]) -> Result<Self> {
-        let bad = || Error::Protocol("banner RFB invalido".into());
+        let bad = || Error::Protocol("invalid RFB banner".into());
         if &banner[..4] != b"RFB " || banner[7] != b'.' || banner[11] != b'\n' {
             return Err(bad());
         }
@@ -61,62 +61,62 @@ impl ProtocolVersion {
     }
 }
 
-/// Tipos de seguranca RFB.
+/// RFB security types.
 pub mod security_type {
-    /// Invalido / falha.
+    /// Invalid / failure.
     pub const INVALID: u8 = 0;
-    /// Sem autenticacao.
+    /// No authentication.
     pub const NONE: u8 = 1;
-    /// VNC Authentication (DES, inseguro).
+    /// VNC Authentication (DES, insecure).
     pub const VNC_AUTH: u8 = 2;
-    /// VeNCrypt (TLS + sub-tipo de autenticacao).
+    /// VeNCrypt (TLS + authentication subtype).
     pub const VENCRYPT: u8 = 19;
 }
 
-/// Sub-tipos VeNCrypt. So os `X509*` sao suportados: os `TLS*` usam
-/// Diffie-Hellman anonimo (sem autenticacao do servidor, vulneravel a MITM)
-/// e o rustls nao os implementa de proposito.
+/// VeNCrypt subtypes. Only the `X509*` ones are supported: the `TLS*` ones use
+/// anonymous Diffie-Hellman (no server authentication, vulnerable to MITM)
+/// and rustls deliberately does not implement them.
 pub mod vencrypt {
-    /// Usuario/senha sem TLS (recusado).
+    /// Username/password without TLS (rejected).
     pub const PLAIN: u32 = 256;
-    /// TLS anonimo, sem auth (recusado).
+    /// Anonymous TLS, no auth (rejected).
     pub const TLS_NONE: u32 = 257;
-    /// TLS anonimo + VNC Auth (recusado).
+    /// Anonymous TLS + VNC Auth (rejected).
     pub const TLS_VNC: u32 = 258;
-    /// TLS anonimo + usuario/senha (recusado).
+    /// Anonymous TLS + username/password (rejected).
     pub const TLS_PLAIN: u32 = 259;
-    /// TLS com certificado, sem auth.
+    /// TLS with certificate, no auth.
     pub const X509_NONE: u32 = 260;
-    /// TLS com certificado + VNC Auth.
+    /// TLS with certificate + VNC Auth.
     pub const X509_VNC: u32 = 261;
-    /// TLS com certificado + usuario/senha.
+    /// TLS with certificate + username/password.
     pub const X509_PLAIN: u32 = 262;
 }
 
-/// Configuracao e limites do cliente.
+/// Client configuration and limits.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Senha para VNC Auth (ou VeNCrypt X509Vnc/X509Plain).
+    /// Password for VNC Auth (or VeNCrypt X509Vnc/X509Plain).
     pub password: Option<Password>,
-    /// Usuario para VeNCrypt X509Plain (com `password`). No servidor de
-    /// referencia e o id do dispositivo pareado.
+    /// Username for VeNCrypt X509Plain (with `password`). On the reference
+    /// server it is the paired device id.
     pub username: Option<String>,
-    /// Exigir VeNCrypt (TLS). Se o servidor nao oferecer, a conexao falha:
-    /// **nunca** ha fallback para um tipo sem criptografia.
+    /// Require VeNCrypt (TLS). If the server does not offer it, the connection fails:
+    /// there is **never** a fallback to an unencrypted type.
     pub require_tls: bool,
-    /// Pedir sessao compartilhada no ClientInit.
+    /// Request a shared session in ClientInit.
     pub shared: bool,
-    /// Limite do nome do desktop (bytes).
+    /// Desktop name limit (bytes).
     pub max_name_len: u32,
-    /// Limite de texto de clipboard (bytes).
+    /// Clipboard text limit (bytes).
     pub max_cut_text: u32,
-    /// Limite de lado do framebuffer.
+    /// Framebuffer side limit.
     pub max_dimension: u16,
-    /// Limite de memoria do framebuffer.
+    /// Framebuffer memory limit.
     pub max_fb_bytes: u64,
-    /// Limite de motivo de falha (bytes).
+    /// Failure reason limit (bytes).
     pub max_reason_len: u32,
-    /// Modo ultra rapido: pede 8 bits de cor ([`PixelFormat::BGR233`]).
+    /// Ultra fast mode: requests 8-bit color ([`PixelFormat::BGR233`]).
     pub fast: bool,
 }
 
@@ -137,57 +137,57 @@ impl Default for Config {
     }
 }
 
-/// Eventos para a aplicacao.
+/// Events for the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Handshake concluido.
+    /// Handshake completed.
     Connected {
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
-        /// Nome do desktop.
+        /// Desktop name.
         name: String,
-        /// Versao negociada.
+        /// Negotiated version.
         version: ProtocolVersion,
-        /// Autenticacao usada.
+        /// Authentication used.
         security: u8,
     },
-    /// VeNCrypt negociado: o driver deve fazer o handshake TLS sobre o
-    /// socket (depois de enviar `take_output`) e chamar
-    /// [`Client::tls_established`]. Nada pode ser lido antes disso.
+    /// VeNCrypt negotiated: the driver must perform the TLS handshake over the
+    /// socket (after sending `take_output`) and call
+    /// [`Client::tls_established`]. Nothing can be read before that.
     StartTls,
-    /// Um FramebufferUpdate completo foi aplicado.
+    /// A complete FramebufferUpdate was applied.
     UpdateComplete,
     /// Bell.
     Bell,
-    /// Clipboard do servidor (Latin-1 convertido).
+    /// Server clipboard (converted from Latin-1).
     CutText(String),
-    /// O servidor mudou o tamanho da tela (DesktopSize/ExtendedDesktopSize).
-    /// O framebuffer foi recriado e uma atualizacao completa foi pedida.
+    /// The server changed the screen size (DesktopSize/ExtendedDesktopSize).
+    /// The framebuffer was recreated and a full update was requested.
     Resized {
-        /// Largura nova.
+        /// New width.
         width: u16,
-        /// Altura nova.
+        /// New height.
         height: u16,
     },
-    /// Formato do cursor (pseudo-encoding Cursor). `rgba` tem
-    /// `width * height * 4` bytes; alfa 0 onde a mascara e transparente.
+    /// Cursor shape (Cursor pseudo-encoding). `rgba` has
+    /// `width * height * 4` bytes; alpha 0 where the mask is transparent.
     Cursor {
-        /// Ponto quente x.
+        /// Hotspot x.
         hot_x: u16,
-        /// Ponto quente y.
+        /// Hotspot y.
         hot_y: u16,
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
-        /// Pixels RGBA.
+        /// RGBA pixels.
         rgba: Vec<u8>,
     },
 }
 
-/// Encodings anunciados — apenas os implementados por completo.
+/// Advertised encodings: only the fully implemented ones.
 pub const ANNOUNCED_ENCODINGS: [i32; 9] = [
     encoding::ZRLE,
     encoding::TIGHT,
@@ -200,7 +200,7 @@ pub const ANNOUNCED_ENCODINGS: [i32; 9] = [
     encoding::JPEG_QUALITY_8,
 ];
 
-/// Maior cursor aceito (lado).
+/// Largest accepted cursor (side).
 const MAX_CURSOR: u16 = 256;
 
 #[derive(Debug)]
@@ -236,7 +236,7 @@ enum State {
     Failed,
 }
 
-/// Cliente RFB sans-IO.
+/// Sans-IO RFB client.
 #[derive(Debug)]
 pub struct Client {
     cfg: Config,
@@ -250,7 +250,7 @@ pub struct Client {
     pf: PixelFormat,
     fb: Option<Framebuffer>,
     codecs: CodecState,
-    /// Formato a aplicar no proximo pedido de update (ver [`Client::set_fast`]).
+    /// Format to apply on the next update request (see [`Client::set_fast`]).
     pending_pf: Option<PixelFormat>,
 }
 
@@ -273,7 +273,7 @@ fn latin1(b: &[u8]) -> String {
 }
 
 impl Client {
-    /// Cria um cliente aguardando o banner do servidor.
+    /// Creates a client waiting for the server banner.
     pub fn new(cfg: Config) -> Self {
         let pf = pixel_format(cfg.fast);
         Client {
@@ -292,36 +292,36 @@ impl Client {
         }
     }
 
-    /// Bytes a enviar ao servidor (esvazia o buffer).
+    /// Bytes to send to the server (drains the buffer).
     pub fn take_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.out)
     }
 
-    /// Proximo evento pendente.
+    /// Next pending event.
     pub fn poll_event(&mut self) -> Option<Event> {
         self.events.pop_front()
     }
 
-    /// Framebuffer (apos ServerInit).
+    /// Framebuffer (after ServerInit).
     pub fn framebuffer(&self) -> Option<&Framebuffer> {
         self.fb.as_ref()
     }
 
-    /// Framebuffer mutavel (ex.: para `take_damage`).
+    /// Mutable framebuffer (e.g. for `take_damage`).
     pub fn framebuffer_mut(&mut self) -> Option<&mut Framebuffer> {
         self.fb.as_mut()
     }
 
-    /// Sub-tipo VeNCrypt em uso (`None` = sem TLS).
+    /// VeNCrypt subtype in use (`None` = no TLS).
     pub fn tls_subtype(&self) -> Option<u32> {
         self.subtype
     }
 
-    /// Chamado pelo driver quando o handshake TLS terminou. Daqui em diante
-    /// todos os bytes de `feed`/`take_output` passam pelo TLS.
+    /// Called by the driver when the TLS handshake has finished. From here on
+    /// all bytes of `feed`/`take_output` go through TLS.
     pub fn tls_established(&mut self) -> Result<()> {
         if !matches!(self.state, State::TlsPending) {
-            return Err(Error::Protocol("tls_established fora de hora".into()));
+            return Err(Error::Protocol("tls_established at the wrong time".into()));
         }
         self.state = match self.subtype {
             Some(vencrypt::X509_VNC) => State::VncChallenge,
@@ -341,15 +341,15 @@ impl Client {
         self.feed(&[])
     }
 
-    /// Handshake concluido?
+    /// Handshake completed?
     pub fn is_connected(&self) -> bool {
         self.fb.is_some() && !matches!(self.state, State::Failed)
     }
 
-    /// Processa bytes recebidos. Apos um erro o cliente fica inutilizavel.
+    /// Processes received bytes. After an error the client becomes unusable.
     pub fn feed(&mut self, data: &[u8]) -> Result<()> {
         if matches!(self.state, State::Failed) {
-            return Err(Error::Protocol("sessao encerrada por erro anterior".into()));
+            return Err(Error::Protocol("session closed by a previous error".into()));
         }
         let mut buf = std::mem::take(&mut self.inbuf);
         buf.extend_from_slice(data);
@@ -373,8 +373,8 @@ impl Client {
         buf.len() >= n
     }
 
-    /// Um passo da maquina de estados. `Some(n)` = consumiu n bytes e
-    /// pode continuar; `None` = precisa de mais dados.
+    /// One step of the state machine. `Some(n)` = consumed n bytes and
+    /// can continue; `None` = needs more data.
     fn step(&mut self, buf: &[u8]) -> Result<Option<usize>> {
         let state = std::mem::replace(&mut self.state, State::Failed);
         let (next, used) = self.transition(state, buf)?;
@@ -396,7 +396,7 @@ impl Client {
                 let banner: [u8; 12] = b[..12].try_into().expect("12 bytes");
                 self.version = ProtocolVersion::negotiate(&banner)?;
                 self.out.extend_from_slice(self.version.banner());
-                tracing::debug!(version = ?self.version, "versao negociada");
+                tracing::debug!(version = ?self.version, "negotiated version");
                 let next = if self.version == ProtocolVersion::V3_3 {
                     State::SecurityTypes33
                 } else {
@@ -411,7 +411,7 @@ impl Client {
                 let t = be32(b);
                 if self.cfg.require_tls && t != 0 {
                     return Err(Error::Unsupported(
-                        "servidor RFB 3.3 nao suporta VeNCrypt; TLS exigido, conexao recusada"
+                        "RFB 3.3 server does not support VeNCrypt; TLS required, connection refused"
                             .into(),
                     ));
                 }
@@ -441,8 +441,8 @@ impl Client {
                 let chosen = if self.cfg.require_tls {
                     if !types.contains(&security_type::VENCRYPT) {
                         return Err(Error::Unsupported(format!(
-                            "TLS exigido mas o servidor nao oferece VeNCrypt (tipos {types:?}); \
-                             sem downgrade"
+                            "TLS required but server does not offer VeNCrypt (types {types:?}); \
+                             no downgrade"
                         )));
                     }
                     security_type::VENCRYPT
@@ -452,11 +452,11 @@ impl Client {
                     security_type::VNC_AUTH
                 } else if types.contains(&security_type::VENCRYPT) {
                     return Err(Error::Unsupported(
-                        "servidor so aceita VeNCrypt (TLS); ative o TLS no cliente".into(),
+                        "server only accepts VeNCrypt (TLS); enable TLS on the client".into(),
                     ));
                 } else {
                     return Err(Error::Unsupported(format!(
-                        "nenhum tipo de seguranca suportado: {types:?}"
+                        "no supported security type: {types:?}"
                     )));
                 };
                 self.check_choice(chosen)?;
@@ -479,7 +479,7 @@ impl Client {
                     wait!(State::FailureReason);
                 }
                 let reason = String::from_utf8_lossy(&b[4..4 + len]).into_owned();
-                Err(Error::Protocol(format!("servidor recusou: {reason}")))
+                Err(Error::Protocol(format!("server refused: {reason}")))
             }
             State::VeVersion => {
                 if !self.need(b, 2) {
@@ -487,7 +487,7 @@ impl Client {
                 }
                 if (b[0], b[1]) < (0, 2) {
                     return Err(Error::Unsupported(format!(
-                        "VeNCrypt {}.{} (minimo 0.2)",
+                        "VeNCrypt {}.{} (minimum 0.2)",
                         b[0], b[1]
                     )));
                 }
@@ -499,7 +499,7 @@ impl Client {
                     wait!(State::VeAck);
                 }
                 if b[0] != 0 {
-                    return Err(Error::Protocol("servidor recusou VeNCrypt 0.2".into()));
+                    return Err(Error::Protocol("server refused VeNCrypt 0.2".into()));
                 }
                 Ok((State::VeSubtypes, Some(1)))
             }
@@ -520,12 +520,12 @@ impl Client {
                 let chosen = want.iter().copied().find(|t| subs.contains(t));
                 let Some(chosen) = chosen else {
                     return Err(Error::Unsupported(format!(
-                        "nenhum sub-tipo VeNCrypt com certificado compativel com as \
-                         credenciais dadas (servidor oferece {subs:?})"
+                        "no VeNCrypt subtype with a certificate compatible with the \
+                         given credentials (server offers {subs:?})"
                     )));
                 };
                 if chosen == vencrypt::X509_PLAIN && self.cfg.username.is_none() {
-                    // so senha: usuario padrao da senha de acesso remoto
+                    // password only: default username of the remote access password
                     self.cfg.username = Some("openvnc".into());
                 }
                 self.subtype = Some(chosen);
@@ -538,7 +538,7 @@ impl Client {
                 }
                 if b[0] != 1 {
                     return Err(Error::Protocol(
-                        "servidor recusou o sub-tipo VeNCrypt".into(),
+                        "server refused the VeNCrypt subtype".into(),
                     ));
                 }
                 self.events.push_back(Event::StartTls);
@@ -547,7 +547,7 @@ impl Client {
             State::TlsPending => {
                 if !b.is_empty() {
                     return Err(Error::Protocol(
-                        "dados recebidos antes do handshake TLS".into(),
+                        "data received before the TLS handshake".into(),
                     ));
                 }
                 wait!(State::TlsPending);
@@ -557,7 +557,7 @@ impl Client {
                     wait!(State::VncChallenge);
                 }
                 let ch: [u8; 16] = b[..16].try_into().expect("16 bytes");
-                let pw = self.cfg.password.as_ref().expect("checado em check_choice");
+                let pw = self.cfg.password.as_ref().expect("checked in check_choice");
                 self.out
                     .extend_from_slice(&openvnc_security::vnc_auth_response(pw, &ch));
                 Ok((State::SecurityResult, Some(16)))
@@ -574,7 +574,7 @@ impl Client {
                     _ if self.version == ProtocolVersion::V3_8 => {
                         Ok((State::FailureReason, Some(4)))
                     }
-                    _ => Err(Error::Protocol("autenticacao falhou".into())),
+                    _ => Err(Error::Protocol("authentication failed".into())),
                 }
             }
             State::ServerInit => {
@@ -586,7 +586,7 @@ impl Client {
                 let max = u64::from(self.cfg.max_dimension);
                 check_limit("framebuffer width", u64::from(w), max)?;
                 check_limit("framebuffer height", u64::from(h), max)?;
-                // valida o formato do servidor mesmo que pecamos outro
+                // validates the server format even though we request another one
                 PixelFormat::parse(b[4..20].try_into().expect("16 bytes"))?;
                 let name_len = be32(&b[20..]);
                 check_limit(
@@ -624,9 +624,7 @@ impl Client {
                         Ok((State::MessageType, Some(1)))
                     }
                     3 => Ok((State::CutText, Some(1))),
-                    t => Err(Error::Protocol(format!(
-                        "mensagem de servidor desconhecida {t}"
-                    ))),
+                    t => Err(Error::Protocol(format!("unknown server message {t}"))),
                 }
             }
             State::UpdateHeader => {
@@ -646,9 +644,9 @@ impl Client {
                 }
                 let r = Rect::new(be16(b), be16(&b[2..]), be16(&b[4..]), be16(&b[6..]));
                 let enc = be32(&b[8..]) as i32;
-                tracing::trace!(?r, enc, "retangulo");
+                tracing::trace!(?r, enc, "rectangle");
                 if !ANNOUNCED_ENCODINGS.contains(&enc) {
-                    return Err(Error::Protocol(format!("encoding nao anunciado {enc}")));
+                    return Err(Error::Protocol(format!("encoding not advertised {enc}")));
                 }
                 if enc < 0 {
                     return Ok((
@@ -660,9 +658,11 @@ impl Client {
                         Some(12),
                     ));
                 }
-                let fb = self.fb.as_ref().expect("fb existe apos ServerInit");
+                let fb = self.fb.as_ref().expect("fb exists after ServerInit");
                 if r.clip_to(fb.width(), fb.height()) != r {
-                    return Err(Error::Protocol(format!("retangulo fora da tela {r:?}")));
+                    return Err(Error::Protocol(format!(
+                        "rectangle outside the screen {r:?}"
+                    )));
                 }
                 let dec = RectDecoder::new(r, enc)?;
                 Ok((State::RectData { remaining, dec }, Some(12)))
@@ -688,7 +688,7 @@ impl Client {
                         0
                     }
                     _ => {
-                        // ExtendedDesktopSize: n telas, 3 de padding, 16*n
+                        // ExtendedDesktopSize: n screens, 3 of padding, 16*n
                         if !self.need(b, 4) {
                             wait!(State::Pseudo {
                                 remaining,
@@ -704,11 +704,11 @@ impl Client {
                                 enc
                             });
                         }
-                        // y = codigo de status; != 0 e recusa de um pedido nosso
+                        // y = status code; != 0 means one of our requests was refused
                         if rect.y == 0 {
                             self.resize(rect.width, rect.height)?;
                         } else {
-                            tracing::debug!(status = rect.y, "ExtendedDesktopSize recusado");
+                            tracing::debug!(status = rect.y, "ExtendedDesktopSize refused");
                         }
                         total
                     }
@@ -716,7 +716,7 @@ impl Client {
                 Ok((self.rect_done(remaining), Some(used)))
             }
             State::RectData { remaining, mut dec } => {
-                let fb = self.fb.as_mut().expect("fb existe apos ServerInit");
+                let fb = self.fb.as_mut().expect("fb exists after ServerInit");
                 let p = dec.decode(b, &self.pf, fb, &mut self.codecs)?;
                 if !p.done {
                     let used = (p.consumed > 0).then_some(p.consumed);
@@ -732,7 +732,7 @@ impl Client {
                 if !self.need(b, total) {
                     wait!(State::ColourMap);
                 }
-                // Pedimos true-colour; o mapa e lido e ignorado.
+                // We request true-colour; the map is read and ignored.
                 Ok((State::MessageType, Some(total)))
             }
             State::CutText => {
@@ -748,13 +748,15 @@ impl Client {
                 self.events.push_back(Event::CutText(latin1(&b[7..total])));
                 Ok((State::MessageType, Some(total)))
             }
-            State::Failed => Err(Error::Protocol("estado de falha".into())),
+            State::Failed => Err(Error::Protocol("failed state".into())),
         }
     }
 
     fn check_choice(&self, t: u8) -> Result<()> {
         if t == security_type::VNC_AUTH && self.cfg.password.is_none() {
-            return Err(Error::Protocol("servidor exige senha (VNC Auth)".into()));
+            return Err(Error::Protocol(
+                "server requires a password (VNC Auth)".into(),
+            ));
         }
         Ok(())
     }
@@ -811,7 +813,7 @@ impl Client {
         Ok(())
     }
 
-    /// Decodifica o pseudo-retangulo Cursor; `None` se faltam bytes.
+    /// Decodes the Cursor pseudo-rectangle; `None` if bytes are missing.
     fn cursor(&mut self, r: Rect, b: &[u8]) -> Result<Option<usize>> {
         check_limit("cursor width", u64::from(r.width), u64::from(MAX_CURSOR))?;
         check_limit("cursor height", u64::from(r.height), u64::from(MAX_CURSOR))?;
@@ -863,9 +865,9 @@ impl Client {
         }
     }
 
-    /// Pedido incremental do framebuffer inteiro. Se ha troca de formato
-    /// pendente, ela vai antes: chamado ao fim de um update, nao ha outro
-    /// em voo, entao o proximo ja chega no formato novo.
+    /// Incremental request for the whole framebuffer. If a format change is
+    /// pending, it goes first: called at the end of an update, there is no other
+    /// in flight, so the next one already arrives in the new format.
     pub fn request_incremental(&mut self) {
         let Some((w, h)) = self.fb.as_ref().map(|f| (f.width(), f.height())) else {
             return;
@@ -880,8 +882,8 @@ impl Client {
         }
     }
 
-    /// Liga ou desliga o modo ultra rapido (8 bits de cor). A troca e
-    /// enviada no proximo [`Client::request_incremental`].
+    /// Turns the ultra fast mode (8-bit color) on or off. The change is
+    /// sent on the next [`Client::request_incremental`].
     pub fn set_fast(&mut self, fast: bool) {
         self.cfg.fast = fast;
         let pf = pixel_format(fast);
@@ -901,7 +903,7 @@ impl Client {
         self.out.extend_from_slice(&p.y.to_be_bytes());
     }
 
-    /// ClientCutText (caracteres fora do Latin-1 viram '?').
+    /// ClientCutText (characters outside Latin-1 become '?').
     pub fn send_cut_text(&mut self, text: &str) {
         let bytes: Vec<u8> = text
             .chars()

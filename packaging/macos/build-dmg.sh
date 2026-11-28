@@ -1,11 +1,11 @@
 #!/bin/bash
-# Uso: build-dmg.sh VERSAO
-#   Padrao (Mac remoto): codigo em ~/openvnc-build/src, saida em ~/openvnc-build/out.
-#   Variaveis opcionais:
-#     SRC, OUT, ST   diretorios de codigo, saida e montagem
-#     UNIVERSAL=1    gera binarios universais (Apple Silicon + Intel) com lipo
+# Usage: build-dmg.sh VERSION
+#   Default (remote Mac): source in ~/openvnc-build/src, output in ~/openvnc-build/out.
+#   Optional variables:
+#     SRC, OUT, ST   source, output and staging directories
+#     UNIVERSAL=1    builds universal binaries (Apple Silicon + Intel) with lipo
 set -euo pipefail
-V="${1:?uso: build-dmg.sh VERSAO}"
+V="${1:?usage: build-dmg.sh VERSION}"
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 SRC="${SRC:-$HOME/openvnc-build/src}"; OUT="${OUT:-$HOME/openvnc-build/out}"; ST="${ST:-$HOME/openvnc-build/stage}"
@@ -28,7 +28,7 @@ else
   R="$TGT/release"
 fi
 rm -rf "$ST"; mkdir -p "$ST"
-# icone .icns a partir do PNG da marca
+# .icns icon from the brand PNG
 IS="$ST/openvnc.iconset"; mkdir -p "$IS"
 for s in 16 32 128 256 512; do
   sips -z $s $s assets/brand/openvnc-512.png --out "$IS/icon_${s}x${s}.png" >/dev/null
@@ -36,7 +36,7 @@ for s in 16 32 128 256 512; do
 done
 cp assets/brand/openvnc-512.png "$IS/icon_256x256@2x.png"
 iconutil -c icns "$IS" -o "$ST/openvnc.icns"; rm -rf "$IS"
-mk() { # nome_app binario id
+mk() { # app_name binary id
   local A="$ST/$1.app"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"; cp "$R/$2" "$A/Contents/MacOS/"
   cp "$ST/openvnc.icns" "$A/Contents/Resources/openvnc.icns"
   cat > "$A/Contents/Info.plist" <<P
@@ -45,8 +45,8 @@ mk() { # nome_app binario id
 <key>CFBundleIconFile</key><string>openvnc</string><key>CFBundleName</key><string>$1</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$V</string><key>CFBundleVersion</key><string>$V</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>O OpenVNC Server precisa capturar a tela para compartilha-la.</string>
-<key>NSAppleEventsUsageDescription</key><string>O OpenVNC precisa controlar teclado e mouse remotamente.</string>
+<key>NSScreenCaptureUsageDescription</key><string>OpenVNC Server needs to capture the screen in order to share it.</string>
+<key>NSAppleEventsUsageDescription</key><string>OpenVNC needs to control the keyboard and mouse remotely.</string>
 </dict></plist>
 P
   codesign --force --deep -s - "$A"

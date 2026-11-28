@@ -1,16 +1,16 @@
-//! Senha legada cifrada com DPAPI da maquina (so Windows). Usada apenas
-//! quando a compatibilidade com clientes VNC antigos esta ligada.
+//! Legacy password encrypted with the machine DPAPI (Windows only). Used
+//! only when compatibility with old VNC clients is on.
 
-/// Cifra `plain` com a chave da maquina e devolve em hex.
+/// Encrypts `plain` with the machine key and returns it as hex.
 pub fn protect(plain: &[u8]) -> anyhow::Result<String> {
     imp::crypt(plain, true).map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Decifra o hex gerado por [`protect`].
+/// Decrypts the hex produced by [`protect`].
 pub fn unprotect(hex: &str) -> anyhow::Result<String> {
     let hex = hex.trim();
     if hex.len() % 2 != 0 {
-        anyhow::bail!("password_protected invalido");
+        anyhow::bail!("invalid password_protected");
     }
     let raw = (0..hex.len())
         .step_by(2)
@@ -38,7 +38,7 @@ mod imp {
             pbData: std::ptr::null_mut(),
         };
         let flags = CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN;
-        // SAFETY: blobs validos; a saida e liberada com LocalFree
+        // SAFETY: valid blobs; the output is freed with LocalFree
         unsafe {
             let ok = if enc {
                 CryptProtectData(
@@ -62,7 +62,7 @@ mod imp {
                 )
             };
             if ok == 0 {
-                anyhow::bail!("DPAPI falhou: {}", std::io::Error::last_os_error());
+                anyhow::bail!("DPAPI failed: {}", std::io::Error::last_os_error());
             }
             let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
             LocalFree(out.pbData as _);
@@ -74,6 +74,6 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     pub fn crypt(_: &[u8], _: bool) -> anyhow::Result<Vec<u8>> {
-        anyhow::bail!("password_protected so e suportado no Windows")
+        anyhow::bail!("password_protected is only supported on Windows")
     }
 }

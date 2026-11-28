@@ -1,46 +1,46 @@
 #!/usr/bin/env bash
-# Gera o .dmg do macOS em uma maquina Mac remota via SSH, a partir do working
-# tree local (inclusive mudancas nao commitadas), e traz o .dmg de volta.
+# Builds the macOS .dmg on a remote Mac over SSH, from the local working
+# tree (including uncommitted changes), and brings the .dmg back.
 #
-# Uso: packaging/macos/build-remote.sh 0.4.3 [--release]
-#   --release  anexa o .dmg na release vVERSAO do GitHub (gh release upload)
+# Usage: packaging/macos/build-remote.sh 0.4.3 [--release]
+#   --release  attaches the .dmg to the vVERSION GitHub release (gh release upload)
 #
-# Configuracao (variaveis de ambiente ou packaging/macos/remote.env, nao versionado):
-#   MAC_HOST    usuario@ip da VM
-#   MAC_KEY     chave SSH (padrao ~/.ssh/openvnc_mac)
-#   MAC_SRC     diretorio do codigo no Mac
-#   MAC_SCRIPT  script de build no Mac (recebe a versao)
-#   MAC_OUT     diretorio onde o Mac grava o .dmg
+# Configuration (environment variables or packaging/macos/remote.env, not versioned):
+#   MAC_HOST    user@ip of the VM
+#   MAC_KEY     SSH key (default ~/.ssh/openvnc_mac)
+#   MAC_SRC     source directory on the Mac
+#   MAC_SCRIPT  build script on the Mac (receives the version)
+#   MAC_OUT     directory where the Mac writes the .dmg
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -f "$ROOT/packaging/macos/remote.env" ] && . "$ROOT/packaging/macos/remote.env"
 
-VER="${1:?informe a versao, ex.: 0.4.3}"
+VER="${1:?specify the version, e.g. 0.4.3}"
 RELEASE="${2:-}"
-: "${MAC_HOST:?defina MAC_HOST}" "${MAC_SRC:?defina MAC_SRC}" "${MAC_SCRIPT:?defina MAC_SCRIPT}" "${MAC_OUT:?defina MAC_OUT}"
+: "${MAC_HOST:?set MAC_HOST}" "${MAC_SRC:?set MAC_SRC}" "${MAC_SCRIPT:?set MAC_SCRIPT}" "${MAC_OUT:?set MAC_OUT}"
 MAC_KEY="${MAC_KEY:-$HOME/.ssh/openvnc_mac}"
 SSH=(ssh -i "$MAC_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$MAC_HOST")
 DMG="OpenVNC-$VER-macos-x86_64.dmg"
 DEST="${DEST:-$HOME/Downloads}"
 
-echo "==> enviando codigo para $MAC_HOST:$MAC_SRC"
+echo "==> sending source to $MAC_HOST:$MAC_SRC"
 cd "$ROOT"
-# arquivos versionados + nao versionados nao ignorados (respeita .gitignore)
+# tracked files + untracked files that are not ignored (honors .gitignore)
 git ls-files -z --cached --others --exclude-standard \
   | tar --null -T - -czf - \
   | "${SSH[@]}" "mkdir -p '$MAC_SRC' && cd '$MAC_SRC' && tar -xzf -"
 
-echo "==> compilando e empacotando $DMG no Mac"
+echo "==> building and packaging $DMG on the Mac"
 "${SSH[@]}" "bash \"$MAC_SCRIPT\" \"$VER\""
 
 mkdir -p "$DEST"
-echo "==> baixando $DMG para $DEST"
+echo "==> downloading $DMG to $DEST"
 scp -i "$MAC_KEY" -o BatchMode=yes "$MAC_HOST:$MAC_OUT/$DMG" "$DEST/$DMG"
 ls -la "$DEST/$DMG"
 
 if [ "$RELEASE" = "--release" ]; then
-  echo "==> anexando na release v$VER"
+  echo "==> attaching to release v$VER"
   gh release upload "v$VER" "$DEST/$DMG" --clobber
 fi
 echo "ok"

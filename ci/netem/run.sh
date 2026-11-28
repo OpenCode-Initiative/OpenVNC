@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# TCP, TCP+TLS e QUIC sob perda e latencia (netem no loopback).
-# Exige Linux com `tc` e CAP_NET_ADMIN (container com --cap-add NET_ADMIN).
+# TCP, TCP+TLS and QUIC under loss and latency (netem on loopback).
+# Requires Linux with `tc` and CAP_NET_ADMIN (container with --cap-add NET_ADMIN).
 #
-# MIB e PINGS podem ser ajustados por variavel de ambiente.
+# MIB and PINGS can be set via environment variables.
 set -euo pipefail
 MIB=${MIB:-32}
 PINGS=${PINGS:-200}
@@ -13,6 +13,6 @@ for cond in "delay 0ms" "delay 25ms" "delay 25ms loss 1%" "delay 50ms loss 3%"; 
   tc qdisc del dev lo root 2>/dev/null || true
   # shellcheck disable=SC2086
   tc qdisc add dev lo root netem $cond
-  echo "=== netem: $cond (por sentido; RTT = 2x) ==="
+  echo "=== netem: $cond (per direction; RTT = 2x) ==="
   "$BIN" "$MIB" "$PINGS"
 done

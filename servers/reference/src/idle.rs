@@ -1,8 +1,8 @@
-//! Encerramento por inatividade: sem acao do cliente (tecla, mouse,
-//! arquivos) por `idle_timeout_secs`, a sessao fecha.
+//! Idle timeout: with no client action (key, mouse, files) for
+//! `idle_timeout_secs`, the session closes.
 //!
-//! O cliente abre duas conexoes (RFB para a imagem e nativa para arquivos);
-//! a ultima acao e compartilhada por IP para uma nao derrubar a outra.
+//! The client opens two connections (RFB for the image and native for
+//! files); the last action is shared per IP so one does not drop the other.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 static LAST: Mutex<Option<HashMap<IpAddr, Instant>>> = Mutex::new(None);
 
-/// Relogio de inatividade de uma sessao.
+/// Idle clock of a session.
 pub struct Idle {
     ip: Option<IpAddr>,
     limit: Duration,
@@ -19,7 +19,7 @@ pub struct Idle {
 }
 
 impl Idle {
-    /// Comeca a contar agora.
+    /// Starts counting now.
     pub fn new(peer: &str, secs: u64) -> Self {
         let mut i = Idle {
             ip: crate::lockout::peer_ip(peer),
@@ -30,7 +30,7 @@ impl Idle {
         i
     }
 
-    /// Registra uma acao do cliente.
+    /// Records a client action.
     pub fn touch(&mut self) {
         self.own = Instant::now();
         if let (Some(ip), Ok(mut m)) = (self.ip, LAST.lock()) {
@@ -38,7 +38,7 @@ impl Idle {
         }
     }
 
-    /// Quando a sessao expira, se nada mais acontecer.
+    /// When the session expires, if nothing else happens.
     pub fn deadline(&self) -> Instant {
         let shared = self
             .ip
@@ -46,7 +46,7 @@ impl Idle {
         shared.map_or(self.own, |s| s.max(self.own)) + self.limit
     }
 
-    /// Ja passou do limite.
+    /// Already past the limit.
     pub fn expired(&self) -> bool {
         Instant::now() >= self.deadline()
     }

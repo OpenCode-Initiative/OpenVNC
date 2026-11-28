@@ -1,7 +1,7 @@
-//! Encoders RFB para o lado servidor: Raw, CopyRect, Hextile e ZRLE.
+//! Server-side RFB encoders: Raw, CopyRect, Hextile and ZRLE.
 //!
-//! O framebuffer de origem e sempre RGBA8 ([`Framebuffer`]); os pixels
-//! sao convertidos para o [`PixelFormat`] pedido pelo cliente.
+//! The source framebuffer is always RGBA8 ([`Framebuffer`]); pixels
+//! are converted to the [`PixelFormat`] requested by the client.
 
 use flate2::{Compress, Compression, FlushCompress};
 use openvnc_core::{Error, PixelFormat, Rect, Result};
@@ -9,7 +9,7 @@ use openvnc_framebuffer::Framebuffer;
 
 use crate::encoding;
 
-/// Estado de codificacao por conexao (o stream zlib do ZRLE e unico).
+/// Per-connection encoding state (the ZRLE zlib stream is unique).
 pub struct EncoderState {
     zrle: Compress,
     scratch: Vec<u8>,
@@ -30,7 +30,7 @@ impl std::fmt::Debug for EncoderState {
     }
 }
 
-/// Escreve o cabecalho de retangulo (x, y, w, h, encoding).
+/// Writes the rectangle header (x, y, w, h, encoding).
 pub fn write_rect_header(r: Rect, enc: i32, out: &mut Vec<u8>) {
     for v in [r.x, r.y, r.width, r.height] {
         out.extend_from_slice(&v.to_be_bytes());
@@ -38,7 +38,7 @@ pub fn write_rect_header(r: Rect, enc: i32, out: &mut Vec<u8>) {
     out.extend_from_slice(&enc.to_be_bytes());
 }
 
-/// Retangulo CopyRect completo (cabecalho + origem).
+/// Complete CopyRect rectangle (header + source).
 pub fn encode_copy_rect(dst: Rect, src_x: u16, src_y: u16, out: &mut Vec<u8>) {
     write_rect_header(dst, encoding::COPY_RECT, out);
     out.extend_from_slice(&src_x.to_be_bytes());
@@ -51,7 +51,7 @@ fn px(fb: &Framebuffer, x: u16, y: u16) -> [u8; 4] {
     [d[i], d[i + 1], d[i + 2], 255]
 }
 
-/// Pixels RGBA de uma area (que deve estar dentro do framebuffer).
+/// RGBA pixels of an area (which must be inside the framebuffer).
 fn area(fb: &Framebuffer, r: Rect, buf: &mut Vec<[u8; 4]>) {
     buf.clear();
     for y in r.y..r.y + r.height {
@@ -62,8 +62,8 @@ fn area(fb: &Framebuffer, r: Rect, buf: &mut Vec<[u8; 4]>) {
 }
 
 impl EncoderState {
-    /// Codifica `r` (cabecalho incluido) com `enc` no formato `pf`.
-    /// `r` precisa estar dentro do framebuffer.
+    /// Encodes `r` (header included) with `enc` in format `pf`.
+    /// `r` must be inside the framebuffer.
     pub fn encode_rect(
         &mut self,
         fb: &Framebuffer,
@@ -73,7 +73,7 @@ impl EncoderState {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         if r.clip_to(fb.width(), fb.height()) != r {
-            return Err(Error::Protocol("retangulo fora do framebuffer".into()));
+            return Err(Error::Protocol("rectangle outside the framebuffer".into()));
         }
         write_rect_header(r, enc, out);
         match enc {
@@ -120,7 +120,7 @@ impl EncoderState {
                 .map_err(|e| Error::Protocol(format!("zlib: {e}")))?;
             let used = (self.zrle.total_in() - before) as usize;
             input = &input[used..];
-            // terminado quando consumiu tudo e o flush coube no buffer
+            // done when everything was consumed and the flush fit in the buffer
             if input.is_empty() && out.len() < out.capacity() {
                 break;
             }
@@ -140,7 +140,7 @@ fn encode_raw(fb: &Framebuffer, r: Rect, pf: &PixelFormat, out: &mut Vec<u8>) {
     }
 }
 
-/// Paleta de ate `max` cores; `false` se houver mais.
+/// Palette of up to `max` colors; `false` if there are more.
 fn palette(pixels: &[[u8; 4]], max: usize, pal: &mut Vec<[u8; 4]>) -> bool {
     pal.clear();
     let mut last = None;
@@ -201,7 +201,7 @@ fn zrle_tile(
         }
         return;
     }
-    // plain RLE quando compensa (muitas sequencias repetidas), senao raw
+    // plain RLE when worth it (many repeated runs), otherwise raw
     let runs = 1 + tile.windows(2).filter(|w| w[0] != w[1]).count();
     if runs * 2 < tile.len() {
         out.push(128);
@@ -237,8 +237,8 @@ mod hextile_flags {
     pub const COLOURED: u8 = 16;
 }
 
-/// Sub-retangulos (x, y, w, h, cor) cobrindo os pixels != `bg`.
-/// Junta sequencias horizontais e as estende para baixo quando iguais.
+/// Subrectangles (x, y, w, h, color) covering the pixels != `bg`.
+/// Merges horizontal runs and extends them downward when equal.
 fn subrects(tile: &[[u8; 4]], tw: usize, th: usize, bg: [u8; 4]) -> Vec<(u8, u8, u8, u8, [u8; 4])> {
     let mut done = vec![false; tile.len()];
     let mut v = Vec::new();
@@ -295,7 +295,7 @@ fn encode_hextile(fb: &Framebuffer, r: Rect, pf: &PixelFormat, out: &mut Vec<u8>
             let (tw_, th_) = (usize::from(tw), usize::from(th));
             let raw_len = 1 + tile.len() * bpp;
             let mono = palette(&tile, 2, &mut pal);
-            // bg = cor mais frequente
+            // bg = most frequent color
             let bg = if mono && pal.len() == 2 {
                 let n0 = tile.iter().filter(|c| **c == pal[0]).count();
                 if n0 * 2 >= tile.len() {
@@ -337,7 +337,7 @@ fn encode_hextile(fb: &Framebuffer, r: Rect, pf: &PixelFormat, out: &mut Vec<u8>
                 for c in &tile {
                     pf.write_pixel(pf.from_rgba(*c), out);
                 }
-                // bg/fg ficam indefinidos apos um tile raw
+                // bg/fg are undefined after a raw tile
                 last_bg = None;
                 last_fg = None;
             } else {
@@ -357,7 +357,7 @@ fn encode_hextile(fb: &Framebuffer, r: Rect, pf: &PixelFormat, out: &mut Vec<u8>
                 if let Some(fg) = fg_set {
                     last_fg = Some(fg);
                 } else if flags & COLOURED != 0 {
-                    // subrects coloridos tornam o fg indefinido
+                    // colored subrects make fg undefined
                     last_fg = None;
                 }
             }
@@ -408,7 +408,7 @@ mod tests {
         let mut st = EncoderState::default();
         let mut wire = Vec::new();
         st.encode_rect(&src, r, enc, &pf, &mut wire).unwrap();
-        // segundo retangulo no mesmo stream (zlib persistente)
+        // second rectangle on the same stream (persistent zlib)
         let r2 = Rect::new(5, 5, 30, 30);
         st.encode_rect(&src, r2, enc, &pf, &mut wire).unwrap();
         let mut dst = Framebuffer::new(77, 50, DEFAULT_MAX_BYTES).unwrap();
@@ -464,7 +464,7 @@ mod tests {
             let mut cs = CodecState::default();
             let mut d = RectDecoder::new(Rect::new(0, 0, 20, 20), enc).unwrap();
             if enc == encoding::ZRLE {
-                // o stream zlib do encoder e reiniciado por teste
+                // the encoder zlib stream is reset per test
                 st = EncoderState::default();
                 wire.clear();
                 st.encode_rect(&src, Rect::new(0, 0, 20, 20), enc, &RGB565, &mut wire)
@@ -498,7 +498,7 @@ mod tests {
             &mut wire,
         )
         .unwrap();
-        // cabecalho + 1 tile com bg + 15 tiles com flags 0
+        // header + 1 tile with bg + 15 tiles with flags 0
         assert_eq!(wire.len(), 12 + 5 + 15);
     }
 

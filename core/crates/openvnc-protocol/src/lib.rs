@@ -1,12 +1,12 @@
-//! Protocolo nativo OpenVNC: framing, mensagens e capabilities.
+//! OpenVNC native protocol: framing, messages and capabilities.
 //!
-//! Implementa a especificacao `docs/RFC/0001-protocolo-nativo.md`
-//! (rascunho 0). O nucleo e **sans-IO**: [`encode`] serializa uma
-//! [`Message`] e o [`Decoder`] recebe bytes em qualquer quantidade e
-//! devolve mensagens completas, sempre validando limites antes de alocar.
-//! Os helpers de E/S assincrona ficam em [`io`].
+//! Implements the specification `docs/RFC/0001-native-protocol.md`
+//! (draft 0). The core is **sans-IO**: [`encode`] serializes a
+//! [`Message`] and the [`Decoder`] takes bytes in any amount and
+//! returns complete messages, always validating limits before allocating.
+//! The async I/O helpers live in [`io`].
 //!
-//! Formato de cada quadro (big-endian):
+//! Format of each frame (big endian):
 //!
 //! ```text
 //! Version u16 | Type u16 | Flags u16 | Length u32 | Payload[Length]
@@ -19,41 +19,41 @@ pub use fsops::{FsEntry, FsOp, FsReply, MAX_FS_ENTRIES, MAX_FS_ROOTS};
 
 use openvnc_core::{check_limit, Error, Result};
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Versao do protocolo implementada (rascunho 0, instavel).
+/// Implemented protocol version (draft 0, unstable).
 pub const PROTOCOL_VERSION: u16 = 0;
 
-/// Tamanho do cabecalho em bytes.
+/// Header size in bytes.
 pub const HEADER_LEN: usize = 10;
 
-/// Tamanho maximo padrao de payload (16 MiB).
+/// Default maximum payload size (16 MiB).
 pub const DEFAULT_MAX_PAYLOAD: u32 = 16 * 1024 * 1024;
 
-/// Tamanho maximo de qualquer string do protocolo (bytes UTF-8).
+/// Maximum size of any protocol string (UTF-8 bytes).
 pub const MAX_STRING: usize = 4096;
 
-/// Tamanho maximo do segredo de autenticacao (ID tokens OIDC com grupos
-/// passam de 4 KiB).
+/// Maximum size of the authentication secret (OIDC ID tokens with groups
+/// exceed 4 KiB).
 pub const MAX_SECRET: usize = 32 * 1024;
 
-/// Numero maximo de capabilities numa mensagem HELLO.
+/// Maximum number of capabilities in a HELLO message.
 pub const MAX_CAPABILITIES: usize = 64;
 
-/// Numero maximo de retangulos num FRAME_UPDATE.
+/// Maximum number of rectangles in a FRAME_UPDATE.
 pub const MAX_RECTS: usize = 4096;
 
-/// Tamanho maximo de texto de clipboard (1 MiB).
+/// Maximum clipboard text size (1 MiB).
 pub const MAX_CLIPBOARD: usize = 1024 * 1024;
 
-/// Tamanho maximo de um bloco de arquivo (1 MiB).
+/// Maximum size of a file chunk (1 MiB).
 pub const MAX_FILE_CHUNK: usize = 1024 * 1024;
 
-/// Flag: o payload foi comprimido com zlib (reservado, nao usado no v0).
+/// Flag: the payload was compressed with zlib (reserved, not used in v0).
 pub const FLAG_RESERVED_MASK: u16 = 0xffff;
 
-/// Codigos de tipo de mensagem.
+/// Message type codes.
 pub mod msg_type {
     #![allow(missing_docs)]
     pub const CLIENT_HELLO: u16 = 0x0001;
@@ -71,74 +71,74 @@ pub mod msg_type {
     pub const FILE_ACCEPT: u16 = 0x0041;
     pub const FILE_CHUNK: u16 = 0x0042;
     pub const FILE_END: u16 = 0x0043;
-    // explorador de arquivos e bloqueio de entrada (modulo fsops)
+    // file explorer and input lock (fsops module)
     pub const FS_REQUEST: u16 = 0x0050;
     pub const FS_RESPONSE: u16 = 0x0051;
     pub const INPUT_LOCK: u16 = 0x0060;
     pub const INPUT_LOCK_STATE: u16 = 0x0061;
-    // varios monitores no servidor
+    // multiple monitors on the server
     pub const SCREEN_SELECT: u16 = 0x0070;
     pub const SCREEN_INFO: u16 = 0x0071;
-    // aviso do servidor para o operador (ex.: Ctrl+Alt+Del recusado)
+    // server notice to the operator (e.g. Ctrl+Alt+Del refused)
     pub const NOTICE: u16 = 0x0080;
     pub const PING: u16 = 0x00F0;
     pub const PONG: u16 = 0x00F1;
     pub const CLOSE: u16 = 0x00FF;
 }
 
-/// Capabilities negociaveis. O servidor responde com a intersecao.
+/// Negotiable capabilities. The server replies with the intersection.
 pub mod capability {
     #![allow(missing_docs)]
-    /// Tiles sem compressao (obrigatoria).
+    /// Uncompressed tiles (mandatory).
     pub const TILE_RAW: u32 = 0x0001;
-    /// Tiles comprimidos com zlib (lossless, bom para texto).
+    /// Tiles compressed with zlib (lossless, good for text).
     pub const TILE_ZLIB: u32 = 0x0002;
-    /// Cursor separado da imagem.
+    /// Cursor separate from the image.
     pub const CURSOR: u32 = 0x0010;
-    /// Clipboard de texto.
+    /// Text clipboard.
     pub const CLIPBOARD_TEXT: u32 = 0x0020;
-    /// Transferencia de arquivos basica.
+    /// Basic file transfer.
     pub const FILE_TRANSFER: u32 = 0x0030;
-    /// Explorador de arquivos remoto (FS_REQUEST/FS_RESPONSE).
+    /// Remote file explorer (FS_REQUEST/FS_RESPONSE).
     pub const FS_EXPLORER: u32 = 0x0031;
-    /// Bloqueio do mouse e teclado locais do servidor (INPUT_LOCK).
+    /// Lock of the server's local mouse and keyboard (INPUT_LOCK).
     pub const INPUT_LOCK: u32 = 0x0040;
-    /// Escolha do monitor capturado (SCREEN_SELECT/SCREEN_INFO).
+    /// Choice of the captured monitor (SCREEN_SELECT/SCREEN_INFO).
     pub const SCREEN_SELECT: u32 = 0x0050;
-    /// Avisos do servidor para o operador ([`super::Message::Notice`]).
+    /// Server notices to the operator ([`super::Message::Notice`]).
     pub const NOTICE: u32 = 0x0060;
-    /// Video H.264: retangulos `encoding::H264` de tela inteira, fluxo continuo.
+    /// H.264 video: full screen `encoding::H264` rectangles, continuous stream.
     pub const VIDEO_H264: u32 = 0x0100;
-    /// Video AV1 (reservado; ainda nao implementado).
+    /// AV1 video (reserved; not implemented yet).
     pub const VIDEO_AV1: u32 = 0x0101;
-    /// Login SSO por OIDC: o servidor manda [`super::Message::OidcConfig`]
-    /// logo depois do `ServerHello`.
+    /// SSO login through OIDC: the server sends [`super::Message::OidcConfig`]
+    /// right after the `ServerHello`.
     pub const AUTH_OIDC: u32 = 0x0200;
 }
 
-/// Metodos de autenticacao.
+/// Authentication methods.
 pub mod auth_method {
     #![allow(missing_docs)]
-    /// Sem autenticacao (so com permissao explicita no servidor).
+    /// No authentication (only with explicit permission on the server).
     pub const NONE: u8 = 0;
-    /// Senha compartilhada.
+    /// Shared password.
     pub const PASSWORD: u8 = 1;
-    /// Dispositivo pareado (id + token).
+    /// Paired device (id + token).
     pub const DEVICE: u8 = 2;
-    /// SSO: `secret` e o ID token (JWT) emitido pelo provedor OIDC.
+    /// SSO: `secret` is the ID token (JWT) issued by the OIDC provider.
     pub const OIDC: u8 = 3;
 }
 
-/// Encodings de retangulo em FRAME_UPDATE.
+/// Rectangle encodings in FRAME_UPDATE.
 pub mod encoding {
     #![allow(missing_docs)]
     pub const RAW: u16 = 0;
     pub const ZLIB: u16 = 1;
-    /// Quadro H.264 (Annex B) de tela inteira; exige `capability::VIDEO_H264`.
+    /// Full screen H.264 frame (Annex B); requires `capability::VIDEO_H264`.
     pub const H264: u16 = 2;
 }
 
-/// Codigos de CLOSE.
+/// CLOSE codes.
 pub mod close_code {
     #![allow(missing_docs)]
     pub const NORMAL: u16 = 0;
@@ -149,236 +149,236 @@ pub mod close_code {
     pub const SERVER_SHUTDOWN: u16 = 5;
 }
 
-/// Um retangulo de imagem em FRAME_UPDATE. `data` esta no encoding
-/// indicado; pixels sempre RGBA8 depois de decodificados.
+/// An image rectangle in FRAME_UPDATE. `data` is in the given
+/// encoding; pixels are always RGBA8 after decoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameRect {
     /// X.
     pub x: u16,
     /// Y.
     pub y: u16,
-    /// Largura.
+    /// Width.
     pub width: u16,
-    /// Altura.
+    /// Height.
     pub height: u16,
     /// Encoding ([`encoding`]).
     pub encoding: u16,
-    /// Dados codificados.
+    /// Encoded data.
     pub data: Vec<u8>,
 }
 
-/// Evento de entrada.
+/// Input event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
-    /// Ponteiro: posicao e mascara de botoes.
+    /// Pointer: position and button mask.
     Pointer {
         /// X.
         x: u16,
         /// Y.
         y: u16,
-        /// Mascara de botoes (mesma convencao do RFB).
+        /// Button mask (same convention as RFB).
         buttons: u8,
     },
-    /// Tecla (keysym X11).
+    /// Key (X11 keysym).
     Key {
         /// Keysym.
         keysym: u32,
-        /// Pressionada.
+        /// Pressed.
         down: bool,
     },
 }
 
-/// Mensagens do protocolo.
+/// Protocol messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    /// Cliente inicia: faixa de versoes, capabilities e nome.
+    /// Client starts: version range, capabilities and name.
     ClientHello {
-        /// Menor versao aceita.
+        /// Lowest accepted version.
         min_version: u16,
-        /// Maior versao aceita.
+        /// Highest accepted version.
         max_version: u16,
-        /// Capabilities oferecidas.
+        /// Offered capabilities.
         capabilities: Vec<u32>,
-        /// Nome do cliente (informativo).
+        /// Client name (informational).
         name: String,
     },
-    /// Servidor responde: versao escolhida, capabilities aceitas e metodos
-    /// de autenticacao permitidos.
+    /// Server replies: chosen version, accepted capabilities and allowed
+    /// authentication methods.
     ServerHello {
-        /// Versao escolhida.
+        /// Chosen version.
         version: u16,
-        /// Intersecao de capabilities.
+        /// Intersection of capabilities.
         capabilities: Vec<u32>,
-        /// Metodos de autenticacao aceitos.
+        /// Accepted authentication methods.
         auth_methods: Vec<u8>,
-        /// Nome do servidor.
+        /// Server name.
         name: String,
     },
-    /// Credenciais.
+    /// Credentials.
     AuthRequest {
-        /// Metodo ([`auth_method`]).
+        /// Method ([`auth_method`]).
         method: u8,
-        /// Usuario ou id do dispositivo (vazio para senha).
+        /// User or device id (empty for password).
         user: String,
-        /// Segredo (senha ou token). Nunca registrar em log.
+        /// Secret (password or token). Never log it.
         secret: Vec<u8>,
     },
-    /// Dados do provedor OIDC para o cliente fazer o login por codigo de
-    /// dispositivo (RFC 8628). So enviado se `capability::AUTH_OIDC` foi
-    /// negociada.
+    /// OIDC provider data for the client to log in with the device
+    /// authorization grant (RFC 8628). Only sent if `capability::AUTH_OIDC` was
+    /// negotiated.
     OidcConfig {
-        /// Emissor (`iss`), base da descoberta `.well-known/openid-configuration`.
+        /// Issuer (`iss`), base of the `.well-known/openid-configuration` discovery.
         issuer: String,
-        /// Client id publico registrado no provedor.
+        /// Public client id registered with the provider.
         client_id: String,
-        /// Escopos pedidos (separados por espaco).
+        /// Requested scopes (space separated).
         scope: String,
     },
-    /// Resultado da autenticacao.
+    /// Authentication result.
     AuthResult {
-        /// Aceito.
+        /// Accepted.
         ok: bool,
-        /// Motivo em caso de falha.
+        /// Reason in case of failure.
         reason: String,
     },
-    /// Tamanho do display remoto (enviado no inicio e a cada mudanca).
+    /// Remote display size (sent at the start and on every change).
     DisplayInfo {
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
-        /// Nome do display.
+        /// Display name.
         name: String,
     },
-    /// Atualizacao de tela.
+    /// Screen update.
     FrameUpdate {
-        /// Sequencia crescente.
+        /// Increasing sequence.
         seq: u64,
-        /// Retangulos.
+        /// Rectangles.
         rects: Vec<FrameRect>,
     },
-    /// Confirmacao do cliente (controle de fluxo).
+    /// Client acknowledgment (flow control).
     FrameAck {
-        /// Ultima sequencia aplicada.
+        /// Last applied sequence.
         seq: u64,
     },
-    /// Entrada do cliente.
+    /// Client input.
     InputEvent(Input),
-    /// Cursor RGBA com hotspot.
+    /// RGBA cursor with hotspot.
     CursorUpdate {
         /// Hotspot X.
         hot_x: u16,
         /// Hotspot Y.
         hot_y: u16,
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
         /// Pixels RGBA8 (`width * height * 4`).
         rgba: Vec<u8>,
     },
-    /// Clipboard de texto (ambos os sentidos).
+    /// Text clipboard (both directions).
     Clipboard {
-        /// Texto UTF-8.
+        /// UTF-8 text.
         text: String,
     },
-    /// Oferta de arquivo.
+    /// File offer.
     FileOffer {
-        /// Id da transferencia, escolhido por quem envia.
+        /// Transfer id, chosen by the sender.
         id: u32,
-        /// Nome (sem diretorios).
+        /// Name (without directories).
         name: String,
-        /// Tamanho total.
+        /// Total size.
         size: u64,
     },
-    /// Aceite ou recusa da oferta.
+    /// Acceptance or refusal of the offer.
     FileAccept {
         /// Id.
         id: u32,
-        /// Aceito.
+        /// Accepted.
         accept: bool,
     },
-    /// Bloco de arquivo.
+    /// File chunk.
     FileChunk {
         /// Id.
         id: u32,
-        /// Deslocamento.
+        /// Offset.
         offset: u64,
-        /// Dados.
+        /// Data.
         data: Vec<u8>,
     },
-    /// Fim do arquivo com SHA-256 do conteudo.
+    /// End of file with the SHA-256 of the content.
     FileEnd {
         /// Id.
         id: u32,
         /// SHA-256.
         sha256: [u8; 32],
     },
-    /// Pedido ao explorador de arquivos.
+    /// Request to the file explorer.
     FsRequest {
-        /// Id ecoado na resposta.
+        /// Id echoed in the reply.
         id: u32,
-        /// Operacao.
+        /// Operation.
         op: FsOp,
     },
-    /// Resposta do explorador de arquivos.
+    /// File explorer reply.
     FsResponse {
-        /// Id do pedido.
+        /// Request id.
         id: u32,
-        /// Resultado.
+        /// Result.
         reply: FsReply,
     },
-    /// Cliente pede para bloquear (ou liberar) o mouse e teclado fisicos
-    /// do computador remoto.
+    /// Client asks to lock (or unlock) the physical mouse and keyboard
+    /// of the remote computer.
     InputLock {
-        /// Ligar o bloqueio.
+        /// Turn the lock on.
         on: bool,
     },
-    /// Estado do bloqueio informado pelo servidor.
+    /// Lock state reported by the server.
     InputLockState {
-        /// Bloqueio ativo.
+        /// Lock active.
         on: bool,
-        /// Motivo (erro ou observacao); vazio se nada a dizer.
+        /// Reason (error or remark); empty if there is nothing to say.
         reason: String,
     },
-    /// Cliente pede outro monitor do servidor. `index` 255 = o proximo.
+    /// Client asks for another server monitor. `index` 255 = the next one.
     ScreenSelect {
-        /// Monitor pedido (0 = primeiro) ou 255 para o proximo.
+        /// Requested monitor (0 = first) or 255 for the next one.
         index: u8,
     },
-    /// Monitor atual e quantos o servidor tem.
+    /// Current monitor and how many the server has.
     ScreenInfo {
-        /// Monitor capturado agora.
+        /// Monitor captured now.
         index: u8,
-        /// Total de monitores.
+        /// Total monitors.
         count: u8,
     },
-    /// Aviso do servidor para o operador (so com a capability `NOTICE`).
+    /// Server notice to the operator (only with the `NOTICE` capability).
     Notice {
-        /// Texto curto para mostrar ao usuario.
+        /// Short text to show the user.
         text: String,
     },
     /// Keepalive.
     Ping {
-        /// Valor ecoado.
+        /// Echoed value.
         nonce: u64,
     },
-    /// Resposta ao keepalive.
+    /// Keepalive reply.
     Pong {
-        /// Valor recebido.
+        /// Received value.
         nonce: u64,
     },
-    /// Encerramento.
+    /// Shutdown.
     Close {
-        /// Codigo ([`close_code`]).
+        /// Code ([`close_code`]).
         code: u16,
-        /// Motivo.
+        /// Reason.
         reason: String,
     },
 }
 
 impl Message {
-    /// Codigo de tipo.
+    /// Type code.
     pub fn type_code(&self) -> u16 {
         use msg_type::*;
         match self {
@@ -411,7 +411,7 @@ impl Message {
     }
 }
 
-// ---------------------------------------------------------------- escrita
+// ---------------------------------------------------------------- writing
 
 struct W(Vec<u8>);
 
@@ -556,7 +556,7 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
         } => {
             let need = u64::from(*width) * u64::from(*height) * 4;
             if rgba.len() as u64 != need {
-                return Err(Error::Protocol("cursor: tamanho do rgba".into()));
+                return Err(Error::Protocol("cursor: rgba size".into()));
             }
             w.u16(*hot_x);
             w.u16(*hot_y);
@@ -615,7 +615,7 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
     Ok(w.0)
 }
 
-/// Serializa uma mensagem com cabecalho, respeitando `max_payload`.
+/// Serializes a message with a header, honoring `max_payload`.
 pub fn encode_with_limit(m: &Message, max_payload: u32) -> Result<Vec<u8>> {
     let payload = encode_payload(m)?;
     check_limit("payload", payload.len() as u64, u64::from(max_payload))?;
@@ -628,19 +628,19 @@ pub fn encode_with_limit(m: &Message, max_payload: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Serializa uma mensagem com o limite padrao.
+/// Serializes a message with the default limit.
 pub fn encode(m: &Message) -> Result<Vec<u8>> {
     encode_with_limit(m, DEFAULT_MAX_PAYLOAD)
 }
 
-// ---------------------------------------------------------------- leitura
+// ---------------------------------------------------------------- reading
 
 struct R<'a> {
     b: &'a [u8],
 }
 
 fn short() -> Error {
-    Error::Protocol("payload curto".into())
+    Error::Protocol("short payload".into())
 }
 
 impl<'a> R<'a> {
@@ -673,7 +673,7 @@ impl<'a> R<'a> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
-            v => Err(Error::Protocol(format!("booleano invalido: {v}"))),
+            v => Err(Error::Protocol(format!("invalid boolean: {v}"))),
         }
     }
     fn bytes16(&mut self) -> Result<Vec<u8>> {
@@ -685,7 +685,7 @@ impl<'a> R<'a> {
         Ok(self.take(n)?.to_vec())
     }
     fn str(&mut self) -> Result<String> {
-        String::from_utf8(self.bytes16()?).map_err(|_| Error::Protocol("UTF-8 invalido".into()))
+        String::from_utf8(self.bytes16()?).map_err(|_| Error::Protocol("invalid UTF-8".into()))
     }
     fn bytes32(&mut self, max: usize) -> Result<Vec<u8>> {
         let n = self.u32()? as usize;
@@ -696,12 +696,12 @@ impl<'a> R<'a> {
         if self.b.is_empty() {
             Ok(())
         } else {
-            Err(Error::Protocol("bytes sobrando no payload".into()))
+            Err(Error::Protocol("trailing bytes in payload".into()))
         }
     }
 }
 
-/// Decodifica um payload ja separado do cabecalho.
+/// Decodes a payload already split from the header.
 pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
     use msg_type::*;
     let mut r = R { b: payload };
@@ -717,7 +717,7 @@ pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
             }
             let name = r.str()?;
             if min_version > max_version {
-                return Err(Error::Protocol("faixa de versao invertida".into()));
+                return Err(Error::Protocol("inverted version range".into()));
             }
             Message::ClientHello {
                 min_version,
@@ -798,11 +798,7 @@ pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
                 keysym: r.u32()?,
                 down: r.bool()?,
             }),
-            k => {
-                return Err(Error::Protocol(format!(
-                    "tipo de entrada desconhecido: {k}"
-                )))
-            }
+            k => return Err(Error::Protocol(format!("unknown input type: {k}"))),
         },
         CURSOR_UPDATE => {
             let hot_x = r.u16()?;
@@ -823,7 +819,7 @@ pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
             let b = r.bytes32(MAX_CLIPBOARD)?;
             Message::Clipboard {
                 text: String::from_utf8(b)
-                    .map_err(|_| Error::Protocol("clipboard: UTF-8 invalido".into()))?,
+                    .map_err(|_| Error::Protocol("clipboard: invalid UTF-8".into()))?,
             }
         }
         FILE_OFFER => {
@@ -876,20 +872,16 @@ pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
             code: r.u16()?,
             reason: r.str()?,
         },
-        t => {
-            return Err(Error::Protocol(format!(
-                "tipo de mensagem desconhecido: {t:#06x}"
-            )))
-        }
+        t => return Err(Error::Protocol(format!("unknown message type: {t:#06x}"))),
     };
     r.done()?;
     Ok(m)
 }
 
-/// Recusa nomes de arquivo com diretorios, `..`, vazios ou com controle.
-/// Tambem recusa, em qualquer plataforma, nomes que o Windows trata de forma
-/// especial: dispositivos reservados (`CON`, `NUL`, `COM1`, `LPT1`...,
-/// com ou sem extensao), nomes terminados em `.` ou espaco e os caracteres
+/// Rejects file names with directories, `..`, empty or with control characters.
+/// Also rejects, on any platform, names that Windows treats
+/// specially: reserved devices (`CON`, `NUL`, `COM1`, `LPT1`...,
+/// with or without an extension), names ending in `.` or a space and the characters
 /// `<>"|?*`.
 pub fn sanitize_file_name(name: &str) -> Result<String> {
     let bad = name.is_empty()
@@ -900,13 +892,13 @@ pub fn sanitize_file_name(name: &str) -> Result<String> {
         || name.ends_with(['.', ' '])
         || is_windows_reserved(name);
     if bad {
-        return Err(Error::Protocol("nome de arquivo invalido".into()));
+        return Err(Error::Protocol("invalid file name".into()));
     }
     Ok(name.to_string())
 }
 
-/// Nome de dispositivo reservado do Windows (ignora maiusculas, extensao e
-/// espacos antes do ponto, como o proprio Windows faz).
+/// Reserved Windows device name (ignores case, extension and
+/// spaces before the dot, as Windows itself does).
 fn is_windows_reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
     let up = stem.to_uppercase();
@@ -925,7 +917,7 @@ fn is_windows_reserved(name: &str) -> bool {
     matches!(rest.as_slice(), [c] if c.is_ascii_digit() || matches!(c, '\u{b9}' | '\u{b2}' | '\u{b3}'))
 }
 
-/// Decodificador incremental (sans-IO).
+/// Incremental decoder (sans-IO).
 #[derive(Debug)]
 pub struct Decoder {
     buf: Vec<u8>,
@@ -938,20 +930,20 @@ impl Default for Decoder {
     }
 }
 
-/// Cabecalho decodificado.
+/// Decoded header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
-    /// Versao.
+    /// Version.
     pub version: u16,
-    /// Tipo.
+    /// Type.
     pub ty: u16,
-    /// Flags (devem ser zero no v0).
+    /// Flags (must be zero in v0).
     pub flags: u16,
-    /// Tamanho do payload.
+    /// Payload size.
     pub length: u32,
 }
 
-/// Le e valida um cabecalho.
+/// Reads and validates a header.
 pub fn parse_header(b: &[u8; HEADER_LEN], max_payload: u32) -> Result<Header> {
     let h = Header {
         version: u16::from_be_bytes([b[0], b[1]]),
@@ -961,22 +953,19 @@ pub fn parse_header(b: &[u8; HEADER_LEN], max_payload: u32) -> Result<Header> {
     };
     if h.version != PROTOCOL_VERSION {
         return Err(Error::Unsupported(format!(
-            "versao de protocolo {} (esperada {PROTOCOL_VERSION})",
+            "protocol version {} (expected {PROTOCOL_VERSION})",
             h.version
         )));
     }
     if h.flags & FLAG_RESERVED_MASK != 0 {
-        return Err(Error::Protocol(format!(
-            "flags reservadas: {:#06x}",
-            h.flags
-        )));
+        return Err(Error::Protocol(format!("reserved flags: {:#06x}", h.flags)));
     }
     check_limit("payload", u64::from(h.length), u64::from(max_payload))?;
     Ok(h)
 }
 
 impl Decoder {
-    /// Cria com limite de payload.
+    /// Creates with a payload limit.
     pub fn new(max_payload: u32) -> Self {
         Decoder {
             buf: Vec::new(),
@@ -984,18 +973,18 @@ impl Decoder {
         }
     }
 
-    /// Acrescenta bytes recebidos.
+    /// Appends received bytes.
     pub fn feed(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
-    /// Bytes ainda nao consumidos.
+    /// Bytes not consumed yet.
     pub fn buffered(&self) -> usize {
         self.buf.len()
     }
 
-    /// Proxima mensagem completa, se houver. Erros sao fatais para a
-    /// conexao: o chamador deve enviar CLOSE e desconectar.
+    /// Next complete message, if any. Errors are fatal for the
+    /// connection: the caller must send CLOSE and disconnect.
     pub fn next_message(&mut self) -> Result<Option<Message>> {
         if self.buf.len() < HEADER_LEN {
             return Ok(None);
@@ -1013,7 +1002,7 @@ impl Decoder {
     }
 }
 
-/// Intersecao de capabilities preservando a ordem do cliente.
+/// Intersection of capabilities preserving the client's order.
 pub fn negotiate_capabilities(client: &[u32], server: &[u32]) -> Vec<u32> {
     let mut out: Vec<u32> = client
         .iter()
@@ -1024,7 +1013,7 @@ pub fn negotiate_capabilities(client: &[u32], server: &[u32]) -> Vec<u32> {
     out
 }
 
-/// Escolhe a versao: a maior comum, ou `None`.
+/// Chooses the version: the highest in common, or `None`.
 pub fn negotiate_version(min: u16, max: u16) -> Option<u16> {
     (min..=max)
         .contains(&PROTOCOL_VERSION)

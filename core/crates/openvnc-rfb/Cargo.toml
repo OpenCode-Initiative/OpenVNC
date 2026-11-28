@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-rfb"
-description = "Protocolo RFB 3.3/3.7/3.8 (RFC 6143), maquina de estados sans-IO."
+description = "RFB 3.3/3.7/3.8 protocol (RFC 6143), sans-IO state machine."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

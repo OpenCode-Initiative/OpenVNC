@@ -1,9 +1,9 @@
-//! Decoder Tight (encoding 7), com JPEG.
+//! Tight decoder (encoding 7), with JPEG.
 //!
-//! O subtipo JPEG e decodificado com `jpeg-decoder` (Rust puro), com
-//! limite de tamanho comprimido e checagem das dimensoes contra o retangulo.
-//! Suporta fill, basic (filtros copy, palette e gradient) e os 4 streams
-//! zlib com reset pelo byte de controle.
+//! The JPEG subtype is decoded with `jpeg-decoder` (pure Rust), with a
+//! compressed size limit and a check of the dimensions against the rectangle.
+//! Supports fill, basic (copy, palette and gradient filters) and the 4
+//! zlib streams with reset via the control byte.
 
 use flate2::Decompress;
 use openvnc_core::{check_limit, Error, PixelFormat, Rect, Result};
@@ -11,10 +11,10 @@ use openvnc_framebuffer::Framebuffer;
 
 use crate::{inflate, Progress};
 
-/// Limite de bytes comprimidos por retangulo Tight.
+/// Limit of compressed bytes per Tight rectangle.
 pub const MAX_TIGHT_COMPRESSED: u64 = 64 * 1024 * 1024;
 
-/// Os 4 streams zlib persistentes do Tight.
+/// The 4 persistent Tight zlib streams.
 pub struct TightState {
     z: [Decompress; 4],
 }
@@ -34,7 +34,7 @@ fn wait() -> Result<Progress> {
     })
 }
 
-/// Comprimento compacto (1 a 3 bytes); `None` se faltam bytes.
+/// Compact length (1 to 3 bytes); `None` if bytes are missing.
 fn compact_len(b: &[u8]) -> Option<(usize, usize)> {
     let mut n = 0usize;
     for i in 0..3 {
@@ -51,7 +51,7 @@ fn compact_len(b: &[u8]) -> Option<(usize, usize)> {
     unreachable!()
 }
 
-/// Maior bloco JPEG aceito.
+/// Largest JPEG block accepted.
 const MAX_JPEG: usize = 16 * 1024 * 1024;
 
 fn decode_jpeg(r: Rect, data: &[u8], fb: &mut Framebuffer) -> Result<()> {
@@ -60,10 +60,10 @@ fn decode_jpeg(r: Rect, data: &[u8], fb: &mut Framebuffer) -> Result<()> {
         .map_err(|e| Error::Protocol(format!("tight jpeg: {e}")))?;
     let info = d
         .info()
-        .ok_or_else(|| Error::Protocol("tight jpeg: sem info".into()))?;
+        .ok_or_else(|| Error::Protocol("tight jpeg: no info".into()))?;
     if info.width != r.width || info.height != r.height {
         return Err(Error::Protocol(
-            "tight jpeg: dimensoes divergem do retangulo".into(),
+            "tight jpeg: dimensions differ from the rectangle".into(),
         ));
     }
     let pix = d
@@ -78,12 +78,12 @@ fn decode_jpeg(r: Rect, data: &[u8], fb: &mut Framebuffer) -> Result<()> {
         jpeg_decoder::PixelFormat::L8 => pix.iter().map(|&v| [v, v, v, 255]).collect(),
         _ => {
             return Err(Error::Protocol(
-                "tight jpeg: formato de pixel nao suportado".into(),
+                "tight jpeg: unsupported pixel format".into(),
             ))
         }
     };
     if rgba.len() != w * usize::from(r.height) {
-        return Err(Error::Protocol("tight jpeg: tamanho incorreto".into()));
+        return Err(Error::Protocol("tight jpeg: wrong size".into()));
     }
     for (i, row) in rgba.chunks_exact(w.max(1)).enumerate() {
         fb.put_rgba_row(r.x, r.y.saturating_add(i as u16), row);
@@ -91,7 +91,7 @@ fn decode_jpeg(r: Rect, data: &[u8], fb: &mut Framebuffer) -> Result<()> {
     Ok(())
 }
 
-/// Decodifica um retangulo Tight inteiro (espera ate ter todos os bytes).
+/// Decodes a whole Tight rectangle (waits until all bytes are present).
 pub(crate) fn decode_tight(
     r: Rect,
     input: &[u8],
@@ -133,9 +133,7 @@ pub(crate) fn decode_tight(
         });
     }
     if kind > 0x9 {
-        return Err(Error::Protocol(format!(
-            "tight: controle invalido {ctl:#x}"
-        )));
+        return Err(Error::Protocol(format!("tight: invalid control {ctl:#x}")));
     }
     let stream = usize::from(kind & 3);
     let mut p = 1;
@@ -159,7 +157,7 @@ pub(crate) fn decode_tight(
             let n = usize::from(n) + 1;
             p += 1;
             if n < 2 {
-                return Err(Error::Protocol("tight: paleta com 1 cor".into()));
+                return Err(Error::Protocol("tight: palette with 1 color".into()));
             }
             if input.len() < p + n * cpx {
                 return wait();
@@ -172,11 +170,11 @@ pub(crate) fn decode_tight(
                 w * h
             }
         }
-        f => return Err(Error::Protocol(format!("tight: filtro desconhecido {f}"))),
+        f => return Err(Error::Protocol(format!("tight: unknown filter {f}"))),
     };
     if filter == 2 && cpx != 3 && pf.bits_per_pixel != 16 {
         return Err(Error::Protocol(
-            "tight: gradient so com pixel de 16 ou 24 bits".into(),
+            "tight: gradient only with 16 or 24 bit pixels".into(),
         ));
     }
     let data: std::borrow::Cow<[u8]> = if raw_len < 12 {
@@ -200,7 +198,7 @@ pub(crate) fn decode_tight(
         let out = inflate(&mut st.z[stream], src, raw_len as u64)?;
         if out.len() != raw_len {
             return Err(Error::Protocol(format!(
-                "tight: esperava {raw_len} bytes, veio {}",
+                "tight: expected {raw_len} bytes, got {}",
                 out.len()
             )));
         }
@@ -210,8 +208,8 @@ pub(crate) fn decode_tight(
         reset(st, ctl);
     }
     if w == 0 || h == 0 {
-        // Retangulo vazio: os bytes ja foram consumidos, nada a desenhar
-        // (evita `chunks_exact(0)`, que entra em panico).
+        // Empty rectangle: the bytes were already consumed, nothing to draw
+        // (avoids `chunks_exact(0)`, which panics).
         return Ok(Progress {
             consumed: p,
             done: true,
@@ -231,7 +229,7 @@ pub(crate) fn decode_tight(
                 palette
                     .get(usize::from(i))
                     .copied()
-                    .ok_or_else(|| Error::Protocol("tight: indice fora da paleta".into()))
+                    .ok_or_else(|| Error::Protocol("tight: index outside the palette".into()))
             };
             if palette.len() == 2 {
                 for (y, line) in data.chunks_exact(w.div_ceil(8)).enumerate() {
@@ -267,8 +265,8 @@ fn reset(st: &mut TightState, ctl: u8) {
     }
 }
 
-/// Filtro gradient: cada canal e previsto por `esq + cima - diagonal`
-/// (limitado a `[0, max]`) e o dado e somado modulo `max + 1`.
+/// Gradient filter: each channel is predicted by `left + up - diagonal`
+/// (clamped to `[0, max]`) and the data is added modulo `max + 1`.
 fn gradient(r: Rect, data: &[u8], pf: &PixelFormat, cpx: usize, fb: &mut Framebuffer) {
     let (w, h) = (usize::from(r.width), usize::from(r.height));
     let max = [pf.red_max, pf.green_max, pf.blue_max].map(i32::from);
@@ -334,7 +332,7 @@ mod tests {
 
     fn run(r: Rect, bytes: &[u8], f: &mut Framebuffer, st: &mut CodecState) {
         let mut d = RectDecoder::new(r, encoding::TIGHT).unwrap();
-        // incompleto: nao consome
+        // incomplete: does not consume
         if bytes.len() > 1 {
             let p = d.decode(&bytes[..bytes.len() - 1], &PF, f, st).unwrap();
             assert!(!p.done);
@@ -360,8 +358,8 @@ mod tests {
     }
 
     #[test]
-    fn retangulo_vazio_nao_entra_em_panico() {
-        // copy (0x00), paleta de 2 cores e paleta de 3 cores (0x40, filtro 1)
+    fn empty_rect_does_not_panic() {
+        // copy (0x00), 2-color palette and 3-color palette (0x40, filter 1)
         for (r, bytes) in [
             (Rect::new(0, 0, 0, 5), vec![0x00]),
             (Rect::new(0, 0, 5, 0), vec![0x00]),
@@ -394,7 +392,7 @@ mod tests {
     fn basic_copy_small_and_zlib_two_rects() {
         let mut f = fb();
         let mut st = CodecState::default();
-        // 3 pixels = 9 bytes < 12: sem zlib
+        // 3 pixels = 9 bytes < 12: no zlib
         run(
             Rect::new(0, 0, 3, 1),
             &[0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -402,7 +400,7 @@ mod tests {
             &mut st,
         );
         assert_eq!(f.pixel(2, 0), Some([7, 8, 9, 255]));
-        // 2 retangulos no mesmo stream 1 (o segundo depende do dicionario)
+        // 2 rectangles on the same stream 1 (the second depends on the dictionary)
         let mut z = Compress::new(Compression::default(), true);
         let px: Vec<u8> = (0..16 * 16 * 3).map(|i| (i % 251) as u8).collect();
         for (k, y) in [(0, 0u16), (1, 16)] {
@@ -421,7 +419,7 @@ mod tests {
     fn palette_mono_and_multi() {
         let mut f = fb();
         let mut st = CodecState::default();
-        // 2 cores, 10x2 -> 2 bytes por linha = 4 bytes (< 12)
+        // 2 colors, 10x2 -> 2 bytes per row = 4 bytes (< 12)
         let mut m = vec![0x40, 1, 1, 255, 0, 0, 0, 0, 255];
         m.extend([0b1010_0000, 0b0100_0000, 0b0000_0000, 0b1100_0000]);
         run(Rect::new(0, 0, 10, 2), &m, &mut f, &mut st);
@@ -431,7 +429,7 @@ mod tests {
         assert_eq!(f.pixel(8, 1), Some([0, 0, 255, 255]));
         assert_eq!(f.pixel(9, 1), Some([0, 0, 255, 255]));
         assert_eq!(f.pixel(0, 1), Some([255, 0, 0, 255]));
-        // 3 cores, 4x4 = 16 bytes: zlib no stream 2
+        // 3 colors, 4x4 = 16 bytes: zlib on stream 2
         let mut z = Compress::new(Compression::default(), true);
         let idx: Vec<u8> = (0..16).map(|i| i % 3).collect();
         let c = zlib(&mut z, &idx);
@@ -446,7 +444,7 @@ mod tests {
 
     #[test]
     fn gradient_filter() {
-        // imagem alvo e o residuo calculado como o encoder faria
+        // target image and the residual computed as the encoder would
         let (w, h) = (6usize, 5usize);
         let img: Vec<[i32; 3]> = (0..w * h)
             .map(|i| [(i * 7 % 256) as i32, (i * 13 % 256) as i32, 200])
@@ -495,15 +493,15 @@ mod tests {
             let mut d = RectDecoder::new(Rect::new(0, 0, 4, 4), encoding::TIGHT).unwrap();
             assert!(d.decode(&[ctl, 0, 0, 0, 0], &PF, &mut f, &mut st).is_err());
         }
-        // JPEG corrompido
+        // corrupted JPEG
         let mut d = RectDecoder::new(Rect::new(0, 0, 4, 4), encoding::TIGHT).unwrap();
         assert!(d
             .decode(&[0x90, 4, 1, 2, 3, 4], &PF, &mut f, &mut st)
             .is_err());
-        // filtro desconhecido
+        // unknown filter
         let mut d = RectDecoder::new(Rect::new(0, 0, 4, 4), encoding::TIGHT).unwrap();
         assert!(d.decode(&[0x40, 7, 0, 0], &PF, &mut f, &mut st).is_err());
-        // indice fora da paleta (3 cores, indice 5)
+        // index outside the palette (3 colors, index 5)
         let mut d = RectDecoder::new(Rect::new(0, 0, 2, 1), encoding::TIGHT).unwrap();
         let m = [0x40, 1, 2, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0, 5];
         assert!(d.decode(&m, &PF, &mut f, &mut st).is_err());

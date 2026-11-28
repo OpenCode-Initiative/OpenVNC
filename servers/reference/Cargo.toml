@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-server"
-description = "Servidor RFB 3.8 de referencia do OpenVNC."
+description = "OpenVNC reference RFB 3.8 server."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -57,7 +57,7 @@ windows-sys = { version = "0.59", features = [
 
 [features]
 default = ["h264"]
-# Codificacao de video H.264 no protocolo nativo
+# H.264 video encoding in the native protocol
 h264 = ["openvnc-codecs/h264"]
 wayland = ["openvnc-platform/wayland"]
 

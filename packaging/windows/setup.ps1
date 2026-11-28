@@ -1,14 +1,14 @@
-# Configuracao pos-instalacao do OpenVNC Server no Windows (roda elevado).
+# Post-install configuration of OpenVNC Server on Windows (runs elevated).
 #
-#   setup.ps1 -Install   -Dir <pasta de instalacao>
+#   setup.ps1 -Install   -Dir <install folder>
 #   setup.ps1 -Uninstall
 #
-# Na instalacao: gera a config base (so se nao existir, sem senha: quem define
-# e o assistente "OpenVNC Configuracoes"), restringe a pasta de dados a
-# Administradores e SYSTEM, gera o certificado TLS, libera as portas no
-# firewall e cria o servico OpenVNCServer (LocalSystem, inicio automatico).
-# O servico fica na sessao 0, sem tela: ele lanca um auxiliar na sessao do
-# console, que alcanca a area de trabalho, a tela de login e o UAC.
+# On install: writes the base config (only if missing, with no password: the
+# "OpenVNC Config" wizard sets it), restricts the data folder to
+# Administrators and SYSTEM, generates the TLS certificate, opens the ports in
+# the firewall and creates the OpenVNCServer service (LocalSystem, automatic start).
+# The service runs in session 0, with no screen: it launches a helper in the
+# console session, which reaches the desktop, the login screen and UAC.
 param(
     [switch]$Install,
     [switch]$Uninstall,
@@ -20,11 +20,11 @@ $Data = Join-Path $env:ProgramData 'OpenVNC'
 $State = Join-Path $Data 'state'
 $Config = Join-Path $Data 'openvnc.toml'
 $Cred = Join-Path $Data 'credenciais.txt'
-$Task = 'OpenVNC Server'   # tarefa agendada das versoes anteriores
+$Task = 'OpenVNC Server'   # scheduled task from previous versions
 $Svc = 'OpenVNCServer'
 $Rule = 'OpenVNC Server'
 
-# UTF-8 sem BOM (o Windows PowerShell 5.1 grava BOM, que o TOML rejeita)
+# UTF-8 without BOM (Windows PowerShell 5.1 writes a BOM, which TOML rejects)
 function Write-Utf8([string]$Path, [Parameter(ValueFromPipeline)][string]$Text) {
     process { [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false)) }
 }
@@ -39,19 +39,19 @@ if ($Uninstall) {
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     exit 0
 }
-if (-not $Install) { throw 'use -Install ou -Uninstall' }
+if (-not $Install) { throw 'use -Install or -Uninstall' }
 
 New-Item -ItemType Directory -Force $State | Out-Null
-# so Administradores e SYSTEM leem a pasta de dados (senha, chave TLS, tokens)
+# only Administrators and SYSTEM can read the data folder (password, TLS key, tokens)
 icacls $Data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 
 $server = Join-Path $Dir 'openvnc-server.exe'
 $Native = $Port + 1
-# versoes anteriores gravavam a senha em texto num arquivo a parte
+# previous versions stored the password in plain text in a separate file
 Remove-Item $Cred -Force -ErrorAction SilentlyContinue
 if (-not (Test-Path $Config)) {
     @"
-# OpenVNC Server. Use "OpenVNC Configuracoes" para ajustar.
+# OpenVNC Server. Use "OpenVNC Config" to adjust it.
 listen = "0.0.0.0:$Port"
 native_listen = "0.0.0.0:$Native"
 capture = "native"
@@ -61,22 +61,22 @@ view_only = false
 lan_only = true
 state_dir = '$State'
 name = "$env:COMPUTERNAME"
-# o servidor so e iniciado depois do assistente
+# the server only starts after the wizard
 setup_done = false
 "@ | Write-Utf8 $Config
 }
 
-# configs de versoes anteriores nao tinham view_only (padrao: so visualizacao)
+# configs from previous versions had no view_only (default: view only)
 if (-not (Select-String -Path $Config -Pattern '^\s*view_only\s*=' -Quiet)) {
-    Add-Content -Path $Config -Encoding ascii -Value "`n# Permite controlar mouse e teclado.`nview_only = false"
+    Add-Content -Path $Config -Encoding ascii -Value "`n# Allows controlling the mouse and keyboard.`nview_only = false"
 }
 
-# certificado TLS ja na instalacao (o assistente mostra a impressao digital)
+# TLS certificate created at install time (the wizard shows the fingerprint)
 $env:OPENVNC_SERVER_DIR = $State
 & $server --config $Config fingerprint | Out-Null
 
-# regras iniciais (so rede local) enquanto o assistente nao rodou; depois
-# dele, as regras escolhidas sao mantidas
+# initial rules (local network only) until the wizard has run; after
+# it, the chosen rules are kept
 $SetupDone = Select-String -Path $Config -Pattern '^\s*setup_done\s*=\s*true' -Quiet
 if (-not $SetupDone) {
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -88,10 +88,10 @@ if (-not $SetupDone) {
         -RemoteAddress LocalSubnet | Out-Null
 }
 
-# versoes anteriores iniciavam o servidor por tarefa agendada no logon
+# previous versions started the server through a scheduled task at logon
 Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
 
-# servico do sistema; o auxiliar na sessao do console mostra a bandeja
+# system service; the helper in the console session shows the tray icon
 $bin = "`"$server`" service --config `"$Config`""
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     sc.exe stop $Svc | Out-Null
@@ -99,17 +99,17 @@ if (Get-Service $Svc -ErrorAction SilentlyContinue) {
 } else {
     sc.exe create $Svc binPath= $bin start= auto DisplayName= 'OpenVNC Server' | Out-Null
 }
-if ($LASTEXITCODE -ne 0) { throw "sc.exe nao configurou o servico $Svc (codigo $LASTEXITCODE)" }
-sc.exe description $Svc 'Acesso remoto OpenVNC: tela, teclado e mouse desta maquina.' | Out-Null
-# reinicia sozinho em falha: 5 s, 30 s, 60 s; zera a contagem apos 1 dia
+if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure the $Svc service (code $LASTEXITCODE)" }
+sc.exe description $Svc 'OpenVNC remote access: screen, keyboard and mouse of this machine.' | Out-Null
+# restarts on its own after a failure: 5 s, 30 s, 60 s; resets the count after 1 day
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
 
-# permite que o servico gere Ctrl+Alt+Del (SendSAS): 1 = servicos
+# lets the service generate Ctrl+Alt+Del (SendSAS): 1 = services
 $Pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 New-ItemProperty -Path $Pol -Name SoftwareSASGeneration -PropertyType DWord -Value 1 -Force | Out-Null
 
 Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
-# o servico so sobe depois do assistente (setup_done = true)
+# the service only starts after the wizard (setup_done = true)
 if ($SetupDone) {
     sc.exe start $Svc | Out-Null
 }

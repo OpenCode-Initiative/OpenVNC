@@ -1,26 +1,27 @@
-//! Windows: servico do sistema (`openvnc-server service`) e caixa de erro.
+//! Windows: system service (`openvnc-server service`) and error box.
 //!
-//! O servico roda como LocalSystem na sessao 0, que nao tem tela. Ele so
-//! supervisiona: acompanha a sessao do console
-//! (`WTSGetActiveConsoleSessionId`) e lanca nela um auxiliar
-//! (`--session-helper`) com uma copia do proprio token SYSTEM
-//! (`DuplicateTokenEx` + `TokenSessionId` + `CreateProcessAsUserW` em
-//! `winsta0\default`). O auxiliar e quem captura, injeta e escuta; por
-//! ser SYSTEM na sessao do console ele alcanca a tela de login e o UAC
-//! (area de trabalho `Winlogon`) e pode chamar `SendSAS`.
+//! The service runs as LocalSystem in session 0, which has no screen. It
+//! only supervises: it follows the console session
+//! (`WTSGetActiveConsoleSessionId`) and launches a helper in it
+//! (`--session-helper`) with a copy of its own SYSTEM token
+//! (`DuplicateTokenEx` + `TokenSessionId` + `CreateProcessAsUserW` on
+//! `winsta0\default`). The helper is what captures, injects and listens;
+//! being SYSTEM in the console session it reaches the login screen and UAC
+//! (the `Winlogon` desktop) and can call `SendSAS`.
 //!
-//! Se o auxiliar morre, e relancado com espera crescente (1 s ate 60 s).
-//! Se a sessao do console muda (troca de usuario, logoff, RDP no
-//! console), o auxiliar e encerrado e outro sobe na sessao nova: as
-//! conexoes abertas caem e o cliente precisa reconectar.
+//! If the helper dies, it is relaunched with growing backoff (1 s to 60 s).
+//! If the console session changes (user switch, logoff, RDP on the
+//! console), the helper is terminated and another starts in the new
+//! session: open connections drop and the client must reconnect.
 //!
-//! O auxiliar SYSTEM nao tem nenhuma interface. A bandeja e outro processo
-//! (`--tray-agent`) lancado com o token do usuario logado no console
-//! (`WTSQueryUserToken` + `CreateEnvironmentBlock` + `CreateProcessAsUserW`
-//! em `winsta0\default`); sem usuario logado nao ha bandeja. O agente
-//! segue as mesmas regras do auxiliar (relancado com espera crescente,
-//! trocado junto com a sessao do console, sobe quando alguem faz logon)
-//! e fala com o auxiliar so pelo pipe de [`crate::trayipc`].
+//! The SYSTEM helper has no UI at all. The tray is another process
+//! (`--tray-agent`) launched with the token of the user logged on to the
+//! console (`WTSQueryUserToken` + `CreateEnvironmentBlock` +
+//! `CreateProcessAsUserW` on `winsta0\default`); with no logged-on user
+//! there is no tray. The agent follows the same rules as the helper
+//! (relaunched with growing backoff, replaced along with the console
+//! session, started when someone logs on) and talks to the helper only
+//! through the [`crate::trayipc`] pipe.
 #![allow(unsafe_code)]
 
 use std::ffi::OsStr;
@@ -61,31 +62,31 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
 };
 
-/// Nome do servico no SCM (o mesmo de `setup.ps1`).
+/// Service name in the SCM (the same as in `setup.ps1`).
 pub const SERVICE_NAME: &str = "OpenVNCServer";
 
-/// Sem sessao no console (`WTSGetActiveConsoleSessionId`).
+/// No session on the console (`WTSGetActiveConsoleSessionId`).
 const NO_SESSION: u32 = 0xFFFF_FFFF;
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
-/// Mostra o erro numa caixa quando o processo nao tem um console visivel
-/// para o usuario (duplo clique no Explorer, atalho, sem console).
+/// Shows the error in a box when the process has no console visible to
+/// the user (double click in Explorer, shortcut, no console).
 pub fn error_box(msg: &str) {
-    // SAFETY: sem pre-condicoes; nulo = sem console.
+    // SAFETY: no preconditions; null = no console.
     let has_console = !unsafe { GetConsoleWindow() }.is_null();
     let mut ids = [0u32; 2];
-    // SAFETY: buffer com o tamanho informado; so le a contagem.
+    // SAFETY: buffer with the given size; only reads the count.
     let n = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
-    // console proprio (so este processo nele) some ao sair: mostra a caixa
+    // own console (only this process in it) vanishes on exit: show the box
     if has_console && n > 1 {
         return;
     }
     let text = wide(msg);
     let title = wide("OpenVNC Server");
-    // SAFETY: textos terminados em zero que vivem ate o retorno.
+    // SAFETY: zero-terminated texts that live until the return.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -96,13 +97,13 @@ pub fn error_box(msg: &str) {
     };
 }
 
-/// Pedido do SCM para o laco do supervisor.
+/// SCM request for the supervisor loop.
 #[derive(Default)]
 struct Signal {
     stop: bool,
     session_changed: bool,
-    /// Logon ou logoff (mesmo que o numero da sessao se repita): a bandeja
-    /// e relancada com o token do usuario novo.
+    /// Logon or logoff (even if the session number repeats): the tray is
+    /// relaunched with the new user's token.
     relogon: bool,
 }
 
@@ -120,10 +121,10 @@ static CTL: Ctl = Ctl {
     cv: Condvar::new(),
 };
 
-/// Configuracao passada ao auxiliar (lida antes do dispatcher).
+/// Configuration passed to the helper (read before the dispatcher).
 static CONFIG: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-/// Handle de status (ponteiro opaco do SCM, guardado como usize).
+/// Status handle (opaque SCM pointer, stored as usize).
 static STATUS: OnceLock<usize> = OnceLock::new();
 
 fn notify(f: impl FnOnce(&mut Signal)) {
@@ -148,17 +149,17 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE, exit: u32, wait_ms: u32) {
         dwCheckPoint: 0,
         dwWaitHint: wait_ms,
     };
-    // SAFETY: `h` veio de RegisterServiceCtrlHandlerExW; `st` vive ate o
-    // retorno.
+    // SAFETY: `h` came from RegisterServiceCtrlHandlerExW; `st` lives until
+    // the return.
     unsafe { SetServiceStatus(h as SERVICE_STATUS_HANDLE, &st) };
 }
 
-/// `WTS_SESSION_LOGON` e `WTS_SESSION_LOGOFF` (eventos de
+/// `WTS_SESSION_LOGON` and `WTS_SESSION_LOGOFF` (events of
 /// `SERVICE_CONTROL_SESSIONCHANGE`).
 const WTS_SESSION_LOGON: u32 = 5;
 const WTS_SESSION_LOGOFF: u32 = 6;
 
-/// O evento de sessao troca o usuario (e a bandeja tem de ser refeita)?
+/// Does the session event change the user (so the tray must be redone)?
 pub(crate) fn is_relogon(event: u32) -> bool {
     matches!(event, WTS_SESSION_LOGON | WTS_SESSION_LOGOFF)
 }
@@ -190,24 +191,24 @@ unsafe extern "system" fn handler(
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR) {
     let name = wide(SERVICE_NAME);
-    // SAFETY: nome terminado em zero; `handler` vive o processo todo.
+    // SAFETY: zero-terminated name; `handler` lives for the whole process.
     let h =
         unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(handler), std::ptr::null()) };
     if h.is_null() {
-        tracing::error!("RegisterServiceCtrlHandlerExW falhou");
+        tracing::error!("RegisterServiceCtrlHandlerExW failed");
         return;
     }
     let _ = STATUS.set(h as usize);
     report(SERVICE_START_PENDING, NO_ERROR, 5_000);
     report(SERVICE_RUNNING, NO_ERROR, 0);
-    tracing::info!("servico iniciado");
+    tracing::info!("service started");
     let config = CONFIG.get().cloned().flatten();
     supervise(config.as_deref());
-    tracing::info!("servico parado");
+    tracing::info!("service stopped");
     report(SERVICE_STOPPED, NO_ERROR, 0);
 }
 
-/// Entra no dispatcher do SCM. So volta quando o servico para.
+/// Enters the SCM dispatcher. Only returns when the service stops.
 pub fn run_service(config: Option<PathBuf>) -> anyhow::Result<()> {
     let _ = CONFIG.set(config);
     let mut name = wide(SERVICE_NAME);
@@ -221,23 +222,23 @@ pub fn run_service(config: Option<PathBuf>) -> anyhow::Result<()> {
             lpServiceProc: None,
         },
     ];
-    // SAFETY: tabela terminada por entrada nula; `name` e `table` vivem
-    // ate o retorno (o dispatcher bloqueia ate o servico parar).
+    // SAFETY: table terminated by a null entry; `name` and `table` live
+    // until the return (the dispatcher blocks until the service stops).
     if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
-        // SAFETY: sem pre-condicoes.
+        // SAFETY: no preconditions.
         let e = unsafe { GetLastError() };
         if e == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
             anyhow::bail!(
-                "`service` so roda pelo Gerenciador de Servicos (sc.exe start {SERVICE_NAME}); \
-                 para testar no console, rode sem o subcomando"
+                "`service` only runs under the Service Control Manager (sc.exe start {SERVICE_NAME}); \
+                 to test on the console, run without the subcommand"
             );
         }
-        anyhow::bail!("StartServiceCtrlDispatcherW falhou (erro {e})");
+        anyhow::bail!("StartServiceCtrlDispatcherW failed (error {e})");
     }
     Ok(())
 }
 
-/// Processo auxiliar vivo.
+/// Live helper process.
 struct Helper {
     process: HANDLE,
     session: u32,
@@ -246,14 +247,14 @@ struct Helper {
 
 impl Helper {
     fn exited(&self) -> bool {
-        // SAFETY: handle de processo valido ate o drop.
+        // SAFETY: process handle valid until the drop.
         (unsafe { WaitForSingleObject(self.process, 0) }) != WAIT_TIMEOUT
     }
 }
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        // SAFETY: handle valido; encerrar um processo ja morto so falha.
+        // SAFETY: valid handle; terminating an already dead process just fails.
         unsafe {
             if WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT {
                 TerminateProcess(self.process, 1);
@@ -264,23 +265,23 @@ impl Drop for Helper {
     }
 }
 
-/// Espera crescente entre relancamentos: 1, 2, 4... ate 60 s.
+/// Growing backoff between relaunches: 1, 2, 4... up to 60 s.
 pub(crate) fn backoff(failures: u32) -> Duration {
     Duration::from_secs(1u64 << failures.min(6)).min(Duration::from_secs(60))
 }
 
-/// Linha de comando do auxiliar.
+/// Helper command line.
 pub(crate) fn helper_cmdline(exe: &Path, config: Option<&Path>) -> String {
     let mut s = format!("\"{}\"", exe.display());
     if let Some(c) = config {
         s.push_str(&format!(" --config \"{}\"", c.display()));
     }
-    // nunca --tray: o auxiliar SYSTEM nao mostra interface
+    // never --tray: the SYSTEM helper shows no UI
     s.push_str(" --session-helper");
     s
 }
 
-/// Um processo supervisionado (auxiliar ou bandeja) com espera crescente.
+/// A supervised process (helper or tray) with growing backoff.
 struct Slot {
     what: &'static str,
     proc: Option<Helper>,
@@ -298,9 +299,9 @@ impl Slot {
         }
     }
 
-    /// Recolhe o processo morto ou de outra sessao e relanca quando pode.
-    /// `spawn` devolve `Ok(None)` quando nao ha o que lancar agora (sem
-    /// usuario logado): tenta de novo em 2 s sem contar falha.
+    /// Reaps the dead or other-session process and relaunches when it can.
+    /// `spawn` returns `Ok(None)` when there is nothing to launch now (no
+    /// logged-on user): retries in 2 s without counting a failure.
     fn tick(&mut self, console: u32, spawn: impl FnOnce(u32) -> anyhow::Result<Option<Helper>>) {
         if let Some(h) = &self.proc {
             if h.exited() {
@@ -308,7 +309,7 @@ impl Slot {
                 tracing::warn!(
                     session = h.session,
                     secs = ran.as_secs(),
-                    "{} saiu",
+                    "{} exited",
                     self.what
                 );
                 self.proc = None;
@@ -322,7 +323,7 @@ impl Slot {
                 tracing::info!(
                     from = h.session,
                     to = console,
-                    "sessao do console mudou; relancando: {}",
+                    "console session changed; relaunching: {}",
                     self.what
                 );
                 self.proc = None;
@@ -333,31 +334,31 @@ impl Slot {
         if self.proc.is_none() && console != NO_SESSION && Instant::now() >= self.not_before {
             match spawn(console) {
                 Ok(Some(h)) => {
-                    tracing::info!(session = console, "{} iniciado", self.what);
+                    tracing::info!(session = console, "{} started", self.what);
                     self.proc = Some(h);
                 }
                 Ok(None) => self.not_before = Instant::now() + Duration::from_secs(2),
                 Err(e) => {
                     self.failures += 1;
                     self.not_before = Instant::now() + backoff(self.failures);
-                    tracing::error!(session = console, "{} nao iniciou: {e}", self.what);
+                    tracing::error!(session = console, "{} did not start: {e}", self.what);
                 }
             }
         }
     }
 }
 
-/// Laco do supervisor: um auxiliar na sessao do console, sempre.
+/// Supervisor loop: one helper in the console session, always.
 fn supervise(config: Option<&Path>) {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
-            tracing::error!("caminho do executavel: {e}");
+            tracing::error!("executable path: {e}");
             return;
         }
     };
-    let mut helper = Slot::new("auxiliar");
-    let mut agent = Slot::new("bandeja");
+    let mut helper = Slot::new("helper");
+    let mut agent = Slot::new("tray");
     loop {
         {
             let g = CTL.sig.lock().unwrap_or_else(|e| e.into_inner());
@@ -372,47 +373,47 @@ fn supervise(config: Option<&Path>) {
             }
             g.session_changed = false;
             if std::mem::take(&mut g.relogon) {
-                // o numero da sessao pode se repetir apos logoff e logon: a
-                // bandeja velha (token do usuario antigo) nao pode ficar
+                // the session number can repeat after logoff and logon: the
+                // old tray (token of the previous user) must not stay
                 if agent.proc.take().is_some() {
-                    tracing::info!("logon ou logoff na sessao; relancando a bandeja");
+                    tracing::info!("logon or logoff in the session; relaunching the tray");
                 }
                 agent.failures = 0;
                 agent.not_before = Instant::now();
             }
         }
-        // SAFETY: sem pre-condicoes.
+        // SAFETY: no preconditions.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         helper.tick(console, |s| spawn_helper(&exe, config, s).map(Some));
         agent.tick(console, |s| spawn_agent(&exe, s));
     }
-    // a bandeja cai antes do auxiliar
+    // the tray goes down before the helper
     drop(agent);
     drop(helper);
 }
 
-/// Fecha o handle no drop.
+/// Closes the handle on drop.
 struct Owned(HANDLE);
 
 impl Drop for Owned {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: handle aberto por nos e ainda nao fechado.
+            // SAFETY: handle opened by us and not yet closed.
             unsafe { CloseHandle(self.0) };
         }
     }
 }
 
 fn last_error(what: &str) -> anyhow::Error {
-    // SAFETY: sem pre-condicoes.
+    // SAFETY: no preconditions.
     let e = unsafe { GetLastError() };
-    anyhow::anyhow!("{what} falhou (erro {e})")
+    anyhow::anyhow!("{what} failed (error {e})")
 }
 
-/// Lanca o auxiliar na sessao `session` com uma copia do token SYSTEM.
+/// Launches the helper in session `session` with a copy of the SYSTEM token.
 fn spawn_helper(exe: &Path, config: Option<&Path>, session: u32) -> anyhow::Result<Helper> {
     let mut tok: HANDLE = std::ptr::null_mut();
-    // SAFETY: pseudo-handle do proprio processo; ponteiro de saida valido.
+    // SAFETY: pseudo-handle of the current process; valid output pointer.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut tok) }
         == 0
     {
@@ -420,7 +421,7 @@ fn spawn_helper(exe: &Path, config: Option<&Path>, session: u32) -> anyhow::Resu
     }
     let tok = Owned(tok);
     let mut dup: HANDLE = std::ptr::null_mut();
-    // SAFETY: token valido aberto com TOKEN_DUPLICATE; saida valida.
+    // SAFETY: valid token opened with TOKEN_DUPLICATE; valid output.
     if unsafe {
         DuplicateTokenEx(
             tok.0,
@@ -439,8 +440,8 @@ fn spawn_helper(exe: &Path, config: Option<&Path>, session: u32) -> anyhow::Resu
         return Err(last_error("DuplicateTokenEx"));
     }
     let dup = Owned(dup);
-    // SAFETY: token primario nosso; o valor e um u32 do tamanho informado.
-    // Mudar a sessao exige SeTcbPrivilege (LocalSystem tem).
+    // SAFETY: our primary token; the value is a u32 of the given size.
+    // Changing the session requires SeTcbPrivilege (LocalSystem has it).
     if unsafe {
         SetTokenInformation(
             dup.0,
@@ -457,14 +458,14 @@ fn spawn_helper(exe: &Path, config: Option<&Path>, session: u32) -> anyhow::Resu
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         lpDesktop: desktop.as_mut_ptr(),
-        // SAFETY: STARTUPINFOW e POD; zero e valido para os demais campos.
+        // SAFETY: STARTUPINFOW is POD; zero is valid for the other fields.
         ..unsafe { std::mem::zeroed() }
     };
-    // SAFETY: estrutura POD preenchida pela API.
+    // SAFETY: POD struct filled in by the API.
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: token primario valido; `cmd` e `desktop` sao buffers
-    // mutaveis terminados em zero que vivem ate o retorno; ambiente e
-    // diretorio herdados do servico.
+    // SAFETY: valid primary token; `cmd` and `desktop` are mutable
+    // zero-terminated buffers that live until the return; environment and
+    // directory inherited from the service.
     if unsafe {
         CreateProcessAsUserW(
             dup.0,
@@ -491,36 +492,36 @@ fn spawn_helper(exe: &Path, config: Option<&Path>, session: u32) -> anyhow::Resu
     })
 }
 
-/// Bloco de ambiente do usuario, destruido no drop.
+/// User environment block, destroyed on drop.
 struct Env(*mut core::ffi::c_void);
 
 impl Drop for Env {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: bloco criado por CreateEnvironmentBlock e nao liberado.
+            // SAFETY: block created by CreateEnvironmentBlock and not yet freed.
             unsafe { DestroyEnvironmentBlock(self.0) };
         }
     }
 }
 
-/// Lanca a bandeja na sessao `session` com o token do usuario logado.
-/// `Ok(None)` = ninguem logado (tela de login).
-/// DACL dos objetos da bandeja: SYSTEM tudo; o dono (o usuario) so
-/// sincroniza, consulta o basico e encerra. Sem `OW` o dono teria
-/// READ_CONTROL e WRITE_DAC implicitos e poderia reabrir a DACL. Assim
-/// outro processo do mesmo usuario nao abre a bandeja para ler a memoria,
-/// injetar codigo ou duplicar handles.
+/// Launches the tray in session `session` with the logged-on user's token.
+/// `Ok(None)` = nobody logged on (login screen).
+/// DACL of the tray objects: SYSTEM everything; the owner (the user) only
+/// synchronizes, queries basic info and terminates. Without `OW` the owner
+/// would have implicit READ_CONTROL and WRITE_DAC and could reopen the DACL.
+/// This way another process of the same user cannot open the tray to read
+/// its memory, inject code or duplicate handles.
 const AGENT_PROCESS_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x101001;;;OW)";
 const AGENT_THREAD_SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x100801;;;OW)";
 
-/// Descritor de seguranca vindo de SDDL (liberado no drop).
+/// Security descriptor built from SDDL (freed on drop).
 struct Sd(PSECURITY_DESCRIPTOR);
 
 impl Sd {
     fn from_sddl(sddl: &str) -> Option<Sd> {
         let w = wide(sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: texto terminado em zero; saida liberada no drop.
+        // SAFETY: zero-terminated text; output freed on drop.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 w.as_ptr(),
@@ -543,25 +544,25 @@ impl Sd {
 
 impl Drop for Sd {
     fn drop(&mut self) {
-        // SAFETY: alocado por ConvertStringSecurityDescriptor...; uma vez.
+        // SAFETY: allocated by ConvertStringSecurityDescriptor...; once.
         unsafe { LocalFree(self.0) };
     }
 }
 
 fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
     let mut tok: HANDLE = std::ptr::null_mut();
-    // SAFETY: ponteiro de saida valido; exige SeTcbPrivilege (LocalSystem).
+    // SAFETY: valid output pointer; requires SeTcbPrivilege (LocalSystem).
     if unsafe { WTSQueryUserToken(session, &mut tok) } == 0 {
-        // SAFETY: sem pre-condicoes.
+        // SAFETY: no preconditions.
         let e = unsafe { GetLastError() };
         if e == ERROR_NO_TOKEN {
             return Ok(None);
         }
-        anyhow::bail!("WTSQueryUserToken falhou (erro {e})");
+        anyhow::bail!("WTSQueryUserToken failed (error {e})");
     }
     let tok = Owned(tok);
     let mut env = Env(std::ptr::null_mut());
-    // SAFETY: token valido; saida valida; liberado pelo Env.
+    // SAFETY: valid token; valid output; freed by Env.
     if unsafe { CreateEnvironmentBlock(&mut env.0, tok.0, 0) } == 0 {
         return Err(last_error("CreateEnvironmentBlock"));
     }
@@ -570,23 +571,23 @@ fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         lpDesktop: desktop.as_mut_ptr(),
-        // SAFETY: STARTUPINFOW e POD; zero e valido para os demais campos.
+        // SAFETY: STARTUPINFOW is POD; zero is valid for the other fields.
         ..unsafe { std::mem::zeroed() }
     };
-    // SAFETY: estrutura POD preenchida pela API.
+    // SAFETY: POD struct filled in by the API.
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    // diretorio de trabalho: o do executavel (nao o do servico)
+    // working directory: the executable's (not the service's)
     let dir = exe.parent().map(wide);
     let psd = Sd::from_sddl(AGENT_PROCESS_SDDL);
     let tsd = Sd::from_sddl(AGENT_THREAD_SDDL);
     if psd.is_none() || tsd.is_none() {
-        tracing::warn!("DACL da bandeja nao montada; usando a padrao do usuario");
+        tracing::warn!("tray DACL not built; using the user's default");
     }
     let pa = psd.as_ref().map(Sd::attrs);
     let ta = tsd.as_ref().map(Sd::attrs);
-    // SAFETY: token primario do usuario; `cmd`, `desktop`, `env`, `dir`,
-    // `pa` e `ta` (e os descritores) vivem ate o retorno; sem heranca de
-    // handles (bInheritHandles = 0).
+    // SAFETY: the user's primary token; `cmd`, `desktop`, `env`, `dir`,
+    // `pa` and `ta` (and the descriptors) live until the return; no handle
+    // inheritance (bInheritHandles = 0).
     if unsafe {
         CreateProcessAsUserW(
             tok.0,
@@ -603,7 +604,7 @@ fn spawn_agent(exe: &Path, session: u32) -> anyhow::Result<Option<Helper>> {
         )
     } == 0
     {
-        return Err(last_error("CreateProcessAsUserW (bandeja)"));
+        return Err(last_error("CreateProcessAsUserW (tray)"));
     }
     drop(Owned(pi.hThread));
     Ok(Some(Helper {
@@ -618,17 +619,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logon_e_logoff_relancam_a_bandeja() {
+    fn logon_and_logoff_relaunch_the_tray() {
         assert!(is_relogon(5));
         assert!(is_relogon(6));
-        // conexao, desconexao, bloqueio: mesma pessoa, bandeja fica
+        // connect, disconnect, lock: same person, the tray stays
         for e in [1, 2, 3, 4, 7, 8] {
             assert!(!is_relogon(e), "{e}");
         }
     }
 
     #[test]
-    fn espera_cresce_e_satura() {
+    fn backoff_grows_and_saturates() {
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(1), Duration::from_secs(2));
         assert_eq!(backoff(5), Duration::from_secs(32));
@@ -637,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn linha_do_auxiliar() {
+    fn helper_command_line() {
         let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
         let cfg = Path::new(r"C:\ProgramData\OpenVNC\openvnc.toml");
         assert_eq!(

@@ -1,8 +1,8 @@
-//! Servidor central OpenVNC (on-premises).
+//! OpenVNC central server (on-premises).
 //!
-//! Guarda usuarios, grupos, maquinas e concessoes, autentica usuarios e
-//! emite tickets curtos (JWT ES256) que os servidores OpenVNC conferem como
-//! tokens OIDC. So fala HTTPS, com CA propria.
+//! Stores users, groups, machines and grants, authenticates users and
+//! issues short-lived tickets (JWT ES256) that OpenVNC servers verify as
+//! OIDC tokens. Speaks HTTPS only, with its own CA.
 
 mod ad;
 mod api;
@@ -29,15 +29,15 @@ use openvnc_security::passhash;
 use crate::config::Config;
 use crate::store::{parse_perms, sha256_hex, valid_name, Store, User};
 
-/// Variavel de ambiente com a senha (evita digitar; nunca use argv).
+/// Environment variable holding the password (avoids typing; never use argv).
 const PASSWORD_ENV: &str = "OPENVNC_CENTRAL_PASSWORD";
-/// Tamanho minimo de senha.
+/// Minimum password length.
 const MIN_PASSWORD: usize = 8;
 
 #[derive(Parser)]
-#[command(name = "openvnc-central", version, about = "Servidor central OpenVNC")]
+#[command(name = "openvnc-central", version, about = "OpenVNC central server")]
 struct Cli {
-    /// Arquivo de configuracao TOML.
+    /// TOML configuration file.
     #[arg(short, long, default_value = "central.toml")]
     config: PathBuf,
     #[command(subcommand)]
@@ -46,34 +46,34 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Cria CA, chaves e banco vazio.
+    /// Creates the CA, keys and an empty database.
     Init,
-    /// Sobe o servidor HTTPS.
+    /// Starts the HTTPS server.
     Serve,
-    /// Exporta a CA (PEM) para instalar nos clientes e servidores.
+    /// Exports the CA (PEM) to install on clients and servers.
     ExportCa {
-        /// Arquivo de saida (padrao: stdout).
+        /// Output file (default: stdout).
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Usuarios.
+    /// Users.
     #[command(subcommand)]
     User(UserCmd),
-    /// Grupos.
+    /// Groups.
     #[command(subcommand)]
     Group(GroupCmd),
-    /// Maquinas.
+    /// Machines.
     #[command(subcommand)]
     Machine(MachineCmd),
-    /// Concede acesso (substitui a concessao anterior do mesmo sujeito).
+    /// Grants access (replaces the previous grant for the same subject).
     Grant(GrantArgs),
-    /// Remove a concessao.
+    /// Removes the grant.
     Revoke(SubjectArgs),
-    /// Lista concessoes.
+    /// Lists grants.
     Grants,
-    /// Mostra o fim do log de auditoria.
+    /// Shows the tail of the audit log.
     Audit {
-        /// Linhas.
+        /// Lines.
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
@@ -81,98 +81,98 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum UserCmd {
-    /// Cria usuario (senha por OPENVNC_CENTRAL_PASSWORD ou stdin).
+    /// Creates a user (password from OPENVNC_CENTRAL_PASSWORD or stdin).
     Add {
-        /// Nome.
+        /// Name.
         name: String,
-        /// Administrador (le a auditoria central).
+        /// Administrator (reads the central audit log).
         #[arg(long)]
         admin: bool,
-        /// Grupos.
+        /// Groups.
         #[arg(long = "group")]
         groups: Vec<String>,
     },
-    /// Troca a senha.
+    /// Changes the password.
     Passwd {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Desativa.
+    /// Disables.
     Disable {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Reativa.
+    /// Re-enables.
     Enable {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Remove (e as concessoes dele).
+    /// Removes (along with its grants).
     Del {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Lista.
+    /// Lists.
     List,
 }
 
 #[derive(Subcommand)]
 enum GroupCmd {
-    /// Cria.
+    /// Creates.
     Add {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Remove (e as concessoes dele).
+    /// Removes (along with its grants).
     Del {
-        /// Nome.
+        /// Name.
         name: String,
     },
-    /// Lista.
+    /// Lists.
     List,
-    /// Poe usuario no grupo.
+    /// Adds a user to the group.
     AddUser {
-        /// Grupo.
+        /// Group.
         group: String,
-        /// Usuario.
+        /// User.
         user: String,
     },
-    /// Tira usuario do grupo.
+    /// Removes a user from the group.
     RemoveUser {
-        /// Grupo.
+        /// Group.
         group: String,
-        /// Usuario.
+        /// User.
         user: String,
     },
 }
 
 #[derive(Subcommand)]
 enum MachineCmd {
-    /// Cadastra e mostra o segredo (uma unica vez).
+    /// Registers and shows the secret (only once).
     Add {
-        /// Id (vai em `central_machine_id` do servidor).
+        /// Id (goes in the server's `central_machine_id`).
         id: String,
-        /// Nome para exibir.
+        /// Display name.
         #[arg(long)]
         name: Option<String>,
-        /// Host ou IP.
+        /// Host or IP.
         #[arg(long)]
         address: String,
-        /// Porta do protocolo nativo.
+        /// Native protocol port.
         #[arg(long, default_value_t = 5901)]
         port: u16,
-        /// Impressao digital do certificado do servidor.
+        /// Fingerprint of the server certificate.
         #[arg(long)]
         fingerprint: Option<String>,
     },
-    /// Remove (e as concessoes dela).
+    /// Removes (along with its grants).
     Del {
         /// Id.
         id: String,
     },
-    /// Lista.
+    /// Lists.
     List,
-    /// Gera novo segredo (o antigo deixa de valer).
+    /// Generates a new secret (the old one stops working).
     ResetSecret {
         /// Id.
         id: String,
@@ -181,13 +181,13 @@ enum MachineCmd {
 
 #[derive(Args)]
 struct SubjectArgs {
-    /// Usuario.
+    /// User.
     #[arg(long, conflicts_with = "group", required_unless_present = "group")]
     user: Option<String>,
-    /// Grupo.
+    /// Group.
     #[arg(long)]
     group: Option<String>,
-    /// Maquina.
+    /// Machine.
     #[arg(long)]
     machine: String,
 }
@@ -197,7 +197,7 @@ impl SubjectArgs {
         match (&self.user, &self.group) {
             (Some(u), _) => format!("user:{u}"),
             (_, Some(g)) => format!("group:{g}"),
-            _ => unreachable!("clap exige --user ou --group"),
+            _ => unreachable!("clap requires --user or --group"),
         }
     }
 }
@@ -206,10 +206,10 @@ impl SubjectArgs {
 struct GrantArgs {
     #[command(flatten)]
     who: SubjectArgs,
-    /// Permissoes: view,control,files,clipboard.
+    /// Permissions: view,control,files,clipboard.
     #[arg(long, default_value = "view")]
     perms: String,
-    /// Sobrepoe a aprovacao local (true exige, false dispensa).
+    /// Overrides local approval (true requires it, false waives it).
     #[arg(long)]
     ask: Option<bool>,
 }
@@ -225,28 +225,28 @@ fn read_password(prompt: &str) -> Result<String> {
     std::io::stdin().lock().read_line(&mut s)?;
     let p = s.trim_end_matches(['\r', '\n']).to_owned();
     if p.chars().count() < MIN_PASSWORD {
-        bail!("senha precisa ter ao menos {MIN_PASSWORD} caracteres");
+        bail!("password must be at least {MIN_PASSWORD} characters");
     }
     Ok(p)
 }
 
 fn check_pw(p: &str) -> Result<()> {
     if p.chars().count() < MIN_PASSWORD {
-        bail!("senha precisa ter ao menos {MIN_PASSWORD} caracteres");
+        bail!("password must be at least {MIN_PASSWORD} characters");
     }
     Ok(())
 }
 
 fn name_ok(kind: &str, n: &str) -> Result<()> {
     if !valid_name(n) {
-        bail!("{kind} invalido: use letras, numeros, - _ . @ (ate 64)");
+        bail!("invalid {kind}: use letters, digits, - _ . @ (up to 64)");
     }
     Ok(())
 }
 
 fn audit(cfg: &Config) -> AuditLog {
     AuditLog::open(&cfg.audit_path()).unwrap_or_else(|e| {
-        eprintln!("aviso: auditoria indisponivel: {e}");
+        eprintln!("warning: audit log unavailable: {e}");
         AuditLog::disabled()
     })
 }
@@ -271,10 +271,10 @@ fn main() -> Result<()> {
                 p.tls_chain_pem.as_bytes(),
                 p.tls_key_pem.as_bytes(),
             )?;
-            println!("estado em {}", cfg.state_dir.display());
-            println!("emissor: {}", cfg.issuer);
-            println!("certificado HTTPS: {}", id.fingerprint());
-            println!("exporte a CA com: openvnc-central export-ca --out central-ca.pem");
+            println!("state in {}", cfg.state_dir.display());
+            println!("issuer: {}", cfg.issuer);
+            println!("HTTPS certificate: {}", id.fingerprint());
+            println!("export the CA with: openvnc-central export-ca --out central-ca.pem");
         }
         Cmd::Serve => serve(cfg)?,
         Cmd::ExportCa { out } => {
@@ -282,7 +282,7 @@ fn main() -> Result<()> {
             match out {
                 Some(o) => {
                     std::fs::write(&o, &p.ca_pem)?;
-                    eprintln!("CA gravada em {}", o.display());
+                    eprintln!("CA written to {}", o.display());
                 }
                 None => print!("{}", p.ca_pem),
             }
@@ -307,7 +307,7 @@ fn main() -> Result<()> {
                     ("ask", &ask),
                 ],
             );
-            println!("concedido: {subj} -> {} [{ps}]", g.who.machine);
+            println!("granted: {subj} -> {} [{ps}]", g.who.machine);
         }
         Cmd::Revoke(s) => {
             let mut st = Store::load(&sp)?;
@@ -316,14 +316,14 @@ fn main() -> Result<()> {
             st.grants
                 .retain(|g| !(g.subject == subj && g.machine == s.machine));
             if st.grants.len() == n {
-                bail!("concessao inexistente");
+                bail!("grant not found");
             }
             st.save(&sp)?;
             audit(&cfg).record(
                 "admin_revoke",
                 &[("subject", &subj), ("machine", &s.machine)],
             );
-            println!("revogado: {subj} -> {}", s.machine);
+            println!("revoked: {subj} -> {}", s.machine);
         }
         Cmd::Grants => {
             for g in Store::load(&sp)?.grants {
@@ -356,16 +356,16 @@ fn user_cmd(cfg: &Config, sp: &Path, c: UserCmd) -> Result<()> {
             admin,
             groups,
         } => {
-            name_ok("usuario", &name)?;
+            name_ok("user", &name)?;
             if st.users.contains_key(&name) {
-                bail!("usuario ja existe");
+                bail!("user already exists");
             }
             for g in &groups {
                 if !st.groups.contains(g) {
-                    bail!("grupo inexistente: {g} (crie com: group add {g})");
+                    bail!("group not found: {g} (create it with: group add {g})");
                 }
             }
-            let pw = read_password("senha")?;
+            let pw = read_password("password")?;
             check_pw(&pw)?;
             st.users.insert(
                 name.clone(),
@@ -381,50 +381,44 @@ fn user_cmd(cfg: &Config, sp: &Path, c: UserCmd) -> Result<()> {
                 "admin_user_add",
                 &[("user", &name), ("admin", &admin.to_string())],
             );
-            println!("usuario criado: {name}");
+            println!("user created: {name}");
         }
         UserCmd::Passwd { name } => {
-            let pw = read_password("nova senha")?;
+            let pw = read_password("new password")?;
             check_pw(&pw)?;
-            let u = st.users.get_mut(&name).context("usuario inexistente")?;
+            let u = st.users.get_mut(&name).context("user not found")?;
             u.hash = passhash::hash(&pw).map_err(anyhow::Error::msg)?;
             st.save(sp)?;
             log.record("admin_user_passwd", &[("user", &name)]);
-            println!("senha trocada: {name}");
+            println!("password changed: {name}");
         }
         UserCmd::Disable { name } => {
-            st.users
-                .get_mut(&name)
-                .context("usuario inexistente")?
-                .disabled = true;
+            st.users.get_mut(&name).context("user not found")?.disabled = true;
             st.save(sp)?;
             log.record("admin_user_disable", &[("user", &name)]);
-            println!("usuario desativado: {name}");
+            println!("user disabled: {name}");
         }
         UserCmd::Enable { name } => {
-            st.users
-                .get_mut(&name)
-                .context("usuario inexistente")?
-                .disabled = false;
+            st.users.get_mut(&name).context("user not found")?.disabled = false;
             st.save(sp)?;
             log.record("admin_user_enable", &[("user", &name)]);
-            println!("usuario reativado: {name}");
+            println!("user re-enabled: {name}");
         }
         UserCmd::Del { name } => {
-            st.users.remove(&name).context("usuario inexistente")?;
+            st.users.remove(&name).context("user not found")?;
             let s = format!("user:{name}");
             st.grants.retain(|g| g.subject != s);
             st.save(sp)?;
             log.record("admin_user_del", &[("user", &name)]);
-            println!("usuario removido: {name}");
+            println!("user removed: {name}");
         }
         UserCmd::List => {
             for (n, u) in &st.users {
                 let g: Vec<_> = u.groups.iter().cloned().collect();
                 println!(
-                    "{n}{}{} grupos=[{}]",
+                    "{n}{}{} groups=[{}]",
                     if u.admin { " (admin)" } else { "" },
-                    if u.disabled { " (desativado)" } else { "" },
+                    if u.disabled { " (disabled)" } else { "" },
                     g.join(",")
                 );
             }
@@ -438,17 +432,17 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
     let log = audit(cfg);
     match c {
         GroupCmd::Add { name } => {
-            name_ok("grupo", &name)?;
+            name_ok("group", &name)?;
             if !st.groups.insert(name.clone()) {
-                bail!("grupo ja existe");
+                bail!("group already exists");
             }
             st.save(sp)?;
             log.record("admin_group_add", &[("group", &name)]);
-            println!("grupo criado: {name}");
+            println!("group created: {name}");
         }
         GroupCmd::Del { name } => {
             if !st.groups.remove(&name) {
-                bail!("grupo inexistente");
+                bail!("group not found");
             }
             for u in st.users.values_mut() {
                 u.groups.remove(&name);
@@ -457,7 +451,7 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
             st.grants.retain(|g| g.subject != s);
             st.save(sp)?;
             log.record("admin_group_del", &[("group", &name)]);
-            println!("grupo removido: {name}");
+            println!("group removed: {name}");
         }
         GroupCmd::List => {
             for g in &st.groups {
@@ -472,11 +466,11 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
         }
         GroupCmd::AddUser { group, user } => {
             if !st.groups.contains(&group) {
-                bail!("grupo inexistente");
+                bail!("group not found");
             }
             st.users
                 .get_mut(&user)
-                .context("usuario inexistente")?
+                .context("user not found")?
                 .groups
                 .insert(group.clone());
             st.save(sp)?;
@@ -484,12 +478,12 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
                 "admin_group_add_user",
                 &[("group", &group), ("user", &user)],
             );
-            println!("{user} entrou em {group}");
+            println!("{user} added to {group}");
         }
         GroupCmd::RemoveUser { group, user } => {
             st.users
                 .get_mut(&user)
-                .context("usuario inexistente")?
+                .context("user not found")?
                 .groups
                 .remove(&group);
             st.save(sp)?;
@@ -497,7 +491,7 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
                 "admin_group_remove_user",
                 &[("group", &group), ("user", &user)],
             );
-            println!("{user} saiu de {group}");
+            println!("{user} removed from {group}");
         }
     }
     Ok(())
@@ -518,17 +512,17 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
             port,
             fingerprint,
         } => {
-            name_ok("id de maquina", &id)?;
+            name_ok("machine id", &id)?;
             if st.machines.contains_key(&id) {
-                bail!("maquina ja existe");
+                bail!("machine already exists");
             }
             if address.is_empty() || address.len() > 253 || address.contains(char::is_whitespace) {
-                bail!("endereco invalido");
+                bail!("invalid address");
             }
             let fingerprint = match fingerprint {
                 Some(f) => Some(
                     openvnc_transport::tls::normalize_fingerprint(&f)
-                        .map_err(|e| anyhow::anyhow!("fingerprint invalida: {e}"))?,
+                        .map_err(|e| anyhow::anyhow!("invalid fingerprint: {e}"))?,
                 ),
                 None => None,
             };
@@ -552,16 +546,16 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
                     ("port", &port.to_string()),
                 ],
             );
-            println!("maquina cadastrada: {id}");
-            println!("segredo (mostrado uma unica vez, guarde em central_secret do servidor):");
+            println!("machine registered: {id}");
+            println!("secret (shown only once, store it in the server's central_secret):");
             println!("{secret}");
         }
         MachineCmd::Del { id } => {
-            st.machines.remove(&id).context("maquina inexistente")?;
+            st.machines.remove(&id).context("machine not found")?;
             st.grants.retain(|g| g.machine != id);
             st.save(sp)?;
             log.record("admin_machine_del", &[("machine", &id)]);
-            println!("maquina removida: {id}");
+            println!("machine removed: {id}");
         }
         MachineCmd::List => {
             for (id, m) in &st.machines {
@@ -570,7 +564,7 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
                     m.name,
                     m.address,
                     m.port,
-                    m.fingerprint.as_deref().unwrap_or("(sem fingerprint)")
+                    m.fingerprint.as_deref().unwrap_or("(no fingerprint)")
                 );
             }
         }
@@ -578,11 +572,11 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
             let secret = new_secret();
             st.machines
                 .get_mut(&id)
-                .context("maquina inexistente")?
+                .context("machine not found")?
                 .secret_sha256 = sha256_hex(secret.as_bytes());
             st.save(sp)?;
             log.record("admin_machine_reset_secret", &[("machine", &id)]);
-            println!("novo segredo de {id} (mostrado uma unica vez):");
+            println!("new secret for {id} (shown only once):");
             println!("{secret}");
         }
     }
@@ -596,7 +590,7 @@ fn serve(cfg: Config) -> Result<()> {
         p.tls_key_pem.as_bytes(),
     )?;
     let acceptor = ident.acceptor()?;
-    let addr: SocketAddr = cfg.listen.parse().context("listen invalido")?;
+    let addr: SocketAddr = cfg.listen.parse().context("invalid listen")?;
     let log = Arc::new(AuditLog::open(&cfg.audit_path())?);
     let max = cfg.max_connections;
     let app = Arc::new(api::App::new(cfg, &p.signing_pkcs8, p.ca_pem, log.clone())?);
@@ -606,7 +600,7 @@ fn serve(cfg: Config) -> Result<()> {
     rt.block_on(async move {
         let l = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(
-            "servidor central em https://{} (emissor {}, certificado {})",
+            "central server at https://{} (issuer {}, certificate {})",
             l.local_addr()?,
             app.cfg.issuer,
             ident.fingerprint()
@@ -624,7 +618,7 @@ fn serve(cfg: Config) -> Result<()> {
                     continue;
                 }
             };
-            // allowed_networks: antes do TLS (nem handshake para fora da faixa)
+            // allowed_networks: before TLS (no handshake at all outside the range)
             if !nets.allows(peer.ip()) {
                 drop(tcp);
                 let ip = net::canonical(peer.ip()).to_string();
@@ -652,8 +646,8 @@ fn serve(cfg: Config) -> Result<()> {
                 let _permit = permit;
                 let t = Duration::from_secs(10);
                 let fut = async {
-                    // handshake e leitura com teto proprio; o tratamento (que
-                    // pode consultar o AD) tem o limite do [ldap] timeout
+                    // handshake and read have their own cap; handling (which
+                    // may query AD) is bounded by the [ldap] timeout
                     let read = async {
                         let mut s = acceptor.accept(tcp).await.ok()?;
                         let r = http::read_request(&mut s, peer.ip()).await;
@@ -671,7 +665,7 @@ fn serve(cfg: Config) -> Result<()> {
                             .await
                             .ok()?
                         }
-                        Err(code) => http::Response::error(code, "requisicao invalida"),
+                        Err(code) => http::Response::error(code, "invalid request"),
                     };
                     tokio::time::timeout(t, http::write_response(&mut s, &resp))
                         .await

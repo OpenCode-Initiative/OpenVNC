@@ -1,20 +1,20 @@
-//! Avisos do servidor para o operador remoto e para a bandeja (por
-//! exemplo: Ctrl+Alt+Del recusado pelo Windows).
+//! Server notices for the remote operator and for the tray (for
+//! example: Ctrl+Alt+Del refused by Windows).
 //!
-//! [`publish`] registra no log, manda para as sessoes nativas que
-//! anunciaram a capability `NOTICE` e guarda o ultimo aviso com um numero
-//! crescente, que a bandeja le pelo pipe e mostra uma vez.
+//! [`publish`] logs it, sends it to the native sessions that announced
+//! the `NOTICE` capability and keeps the last notice with an increasing
+//! number, which the tray reads over the pipe and shows once.
 
 use std::sync::{Mutex, OnceLock};
 
 use tokio::sync::broadcast;
 
-/// Tamanho maximo do texto (o resto e cortado).
+/// Maximum text size (the rest is cut off).
 const MAX_TEXT: usize = 300;
 
 struct Hub {
     tx: broadcast::Sender<String>,
-    /// Ultimo aviso: (numero, texto). Numero 0 = nenhum.
+    /// Last notice: (number, text). Number 0 = none.
     last: Mutex<(u64, String)>,
 }
 
@@ -26,7 +26,7 @@ fn hub() -> &'static Hub {
     })
 }
 
-/// Corta em `MAX_TEXT` bytes sem quebrar caractere.
+/// Cuts to `MAX_TEXT` bytes without splitting a character.
 fn clip(text: &str) -> String {
     if text.len() <= MAX_TEXT {
         return text.to_owned();
@@ -38,26 +38,26 @@ fn clip(text: &str) -> String {
     text[..end].to_owned()
 }
 
-/// Publica um aviso (nunca coloque senhas ou tokens no texto).
+/// Publishes a notice (never put passwords or tokens in the text).
 pub fn publish(text: &str) {
     let text = clip(text);
-    tracing::warn!("aviso ao operador: {text}");
+    tracing::warn!("notice to the operator: {text}");
     let h = hub();
     {
         let mut l = h.last.lock().unwrap_or_else(|e| e.into_inner());
         l.0 += 1;
         l.1 = text.clone();
     }
-    // sem sessoes ouvindo: so log e bandeja
+    // no sessions listening: only log and tray
     let _ = h.tx.send(text);
 }
 
-/// Recebe os avisos publicados daqui em diante.
+/// Receives the notices published from now on.
 pub fn subscribe() -> broadcast::Receiver<String> {
     hub().tx.subscribe()
 }
 
-/// Ultimo aviso (numero, texto); numero 0 = nenhum ainda.
+/// Last notice (number, text); number 0 = none yet.
 pub fn last() -> (u64, String) {
     hub().last.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -67,18 +67,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aviso_chega_aos_inscritos_e_fica_como_ultimo() {
+    fn notice_reaches_subscribers_and_stays_as_last() {
         let mut rx = subscribe();
         let (n0, _) = last();
-        publish("Ctrl+Alt+Del nao enviado: teste");
-        assert_eq!(rx.try_recv().unwrap(), "Ctrl+Alt+Del nao enviado: teste");
+        publish("Ctrl+Alt+Del not sent: test");
+        assert_eq!(rx.try_recv().unwrap(), "Ctrl+Alt+Del not sent: test");
         let (n1, t) = last();
         assert!(n1 > n0);
-        assert_eq!(t, "Ctrl+Alt+Del nao enviado: teste");
+        assert_eq!(t, "Ctrl+Alt+Del not sent: test");
     }
 
     #[test]
-    fn texto_longo_e_cortado_sem_quebrar_caractere() {
+    fn long_text_is_cut_without_splitting_a_character() {
         let s = "\u{e7}".repeat(400);
         let c = clip(&s);
         assert!(c.len() <= MAX_TEXT);

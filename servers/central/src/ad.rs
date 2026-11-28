@@ -1,10 +1,10 @@
-//! Active Directory por LDAPS: login com bind da conta do usuario,
-//! revalidacao com conta de servico so leitura, grupos aninhados
-//! (regra 1.2.840.113556.1.4.1941) e status da conta.
+//! Active Directory over LDAPS: login with a bind as the user's account,
+//! revalidation with a read-only service account, nested groups
+//! (rule 1.2.840.113556.1.4.1941) and account status.
 //!
-//! So `ldaps://` (TLS desde o primeiro byte, sem StartTLS). Senha vazia e
-//! recusada antes do bind (bind simples com senha vazia e um bind anonimo
-//! que o AD aceita). Nenhuma senha vai para log, auditoria ou erro.
+//! Only `ldaps://` (TLS from the first byte, no StartTLS). An empty password is
+//! rejected before the bind (a simple bind with an empty password is an anonymous
+//! bind that AD accepts). No password ever goes to logs, audit or errors.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -18,22 +18,22 @@ use rustls::pki_types::CertificateDer;
 use crate::config::LdapConfig;
 use crate::store::valid_name;
 
-/// Regra de pertinencia transitiva do AD (grupos aninhados).
+/// AD transitive membership rule (nested groups).
 pub const OID_IN_CHAIN: &str = "1.2.840.113556.1.4.1941";
 
-/// `userAccountControl`: conta desabilitada.
+/// `userAccountControl`: account disabled.
 pub const UAC_ACCOUNTDISABLE: u32 = 0x2;
-/// `msDS-User-Account-Control-Computed`: conta bloqueada.
+/// `msDS-User-Account-Control-Computed`: account locked out.
 pub const UAC_LOCKOUT: u32 = 0x10;
-/// `msDS-User-Account-Control-Computed`: senha expirada.
+/// `msDS-User-Account-Control-Computed`: password expired.
 pub const UAC_PASSWORD_EXPIRED: u32 = 0x80_0000;
-/// `accountExpires` que significa "nunca".
+/// `accountExpires` value meaning "never".
 pub const NEVER: i64 = 0x7FFF_FFFF_FFFF_FFFF;
-/// Segundos entre 1601-01-01 (FILETIME) e 1970-01-01.
+/// Seconds between 1601-01-01 (FILETIME) and 1970-01-01.
 const FILETIME_UNIX_DIFF: i64 = 11_644_473_600;
 
-/// Escapa um valor para filtro LDAP (RFC 4515). Bytes fora do ASCII
-/// imprimivel tambem viram `\xx`.
+/// Escapes a value for an LDAP filter (RFC 4515). Bytes outside printable
+/// ASCII also become `\xx`.
 pub fn escape_filter(v: &str) -> String {
     let mut o = String::with_capacity(v.len());
     for b in v.bytes() {
@@ -46,7 +46,7 @@ pub fn escape_filter(v: &str) -> String {
     o
 }
 
-/// Escapa um valor de RDN (RFC 4514).
+/// Escapes an RDN value (RFC 4514).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn escape_dn(v: &str) -> String {
     let mut o = String::with_capacity(v.len());
@@ -72,7 +72,7 @@ pub fn escape_dn(v: &str) -> String {
     o
 }
 
-/// `sAMAccountName` aceito (sem caracteres especiais de LDAP ou de DN).
+/// Accepted `sAMAccountName` (no LDAP or DN special characters).
 fn valid_sam(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 20
@@ -81,9 +81,9 @@ fn valid_sam(s: &str) -> bool {
         && !s.ends_with('.')
 }
 
-/// Normaliza o que o usuario digitou (`maria`, `maria@empresa.local` ou
-/// `EMPRESA\maria`) para (`sAMAccountName`, identidade canonica
-/// `maria@empresa.local`). Dominio diferente do configurado: `None`.
+/// Normalizes what the user typed (`maria`, `maria@corp.local` or
+/// `CORP\maria`) into (`sAMAccountName`, canonical identity
+/// `maria@corp.local`). A domain other than the configured one: `None`.
 pub fn normalize(input: &str, domain: &str, netbios: &str) -> Option<(String, String)> {
     let input = input.trim();
     let sam = if let Some((d, u)) = input.split_once('\\') {
@@ -107,28 +107,28 @@ pub fn normalize(input: &str, domain: &str, netbios: &str) -> Option<(String, St
     valid_name(&id).then_some((sam, id))
 }
 
-/// Nome de login ja validado.
+/// Already validated login name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginName {
-    /// `sAMAccountName` conhecido (`maria`, `EMPRESA\maria`).
+    /// Known `sAMAccountName` (`maria`, `CORP\maria`).
     Sam {
-        /// `sAMAccountName` em minusculas.
+        /// Lowercase `sAMAccountName`.
         sam: String,
-        /// Identidade canonica (`maria@empresa.local`).
+        /// Canonical identity (`maria@corp.local`).
         id: String,
     },
-    /// UPN (`ana.silva@empresa.com`): o `sAMAccountName` real vem do AD.
+    /// UPN (`ana.silva@corp.com`): the real `sAMAccountName` comes from AD.
     Upn {
-        /// UPN em minusculas.
+        /// Lowercase UPN.
         upn: String,
-        /// Sem conta de servico: (sam, id) pela parte antes do `@`, so
-        /// quando o sufixo e o proprio `domain`.
+        /// Without a service account: (sam, id) from the part before `@`, only
+        /// when the suffix is `domain` itself.
         fallback: Option<(String, String)>,
     },
 }
 
 impl LoginName {
-    /// Chave do bloqueio progressivo antes de resolver o `sAMAccountName`.
+    /// Progressive lockout key before the `sAMAccountName` is resolved.
     pub fn key(&self) -> &str {
         match self {
             LoginName::Sam { id, .. } => id,
@@ -137,7 +137,7 @@ impl LoginName {
     }
 }
 
-/// Parte local de um UPN aceita (sem caracteres especiais de LDAP).
+/// Accepted UPN local part (no LDAP special characters).
 fn valid_upn_local(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -147,7 +147,7 @@ fn valid_upn_local(s: &str) -> bool {
         && !s.ends_with('.')
 }
 
-/// UPN `local@sufixo` com sufixo igual ao `domain` ou em `suffixes`.
+/// UPN `local@suffix` with the suffix equal to `domain` or in `suffixes`.
 fn parse_upn(
     local: &str,
     suffix: &str,
@@ -172,9 +172,9 @@ fn parse_upn(
     Some(LoginName::Upn { upn, fallback })
 }
 
-/// Interpreta o que o usuario digitou: `maria` e `EMPRESA\maria` viram
-/// `Sam`; `algo@sufixo` (sufixo = `domain` ou um de `upn_suffixes`) vira
-/// `Upn`. Outro dominio ou caractere invalido: `None`.
+/// Parses what the user typed: `maria` and `CORP\maria` become
+/// `Sam`; `name@suffix` (suffix = `domain` or one of `upn_suffixes`) becomes
+/// `Upn`. Another domain or an invalid character: `None`.
 pub fn parse_login(
     input: &str,
     domain: &str,
@@ -193,10 +193,10 @@ pub fn parse_login(
     parse_upn(local, suffix, domain, suffixes, true)
 }
 
-/// Principal Kerberos para o nome de login. `maria@EMPRESA.LOCAL` vira
-/// `Sam`; principal empresarial (`ana.silva\@empresa.com@EMPRESA.LOCAL`)
-/// vira `Upn` sem fallback. Realm diferente ou principal com instancia
-/// (`a/b@R`): `None`.
+/// Kerberos principal to login name. `maria@CORP.LOCAL` becomes
+/// `Sam`; an enterprise principal (`ana.silva\@corp.com@CORP.LOCAL`)
+/// becomes `Upn` without fallback. A different realm or a principal with an
+/// instance (`a/b@R`): `None`.
 pub fn from_principal(
     p: &str,
     realm: &str,
@@ -213,8 +213,8 @@ pub fn from_principal(
         }
         return parse_upn(local, suffix, domain, suffixes, false);
     }
-    // so o nome simples: `\` ou `@` no nome nao passam pelo `normalize`,
-    // que aceitaria `\x` com netbios vazio
+    // plain name only: `\` or `@` in the name do not go through `normalize`,
+    // which would accept `\x` with an empty netbios
     if u.contains(['\\', '@']) {
         return None;
     }
@@ -222,7 +222,7 @@ pub fn from_principal(
     Some(LoginName::Sam { sam, id })
 }
 
-/// Filtro de busca por UPN (valor escapado, RFC 4515).
+/// Search filter by UPN (escaped value, RFC 4515).
 pub fn upn_filter(upn: &str) -> String {
     format!(
         "(&(objectCategory=person)(objectClass=user)(userPrincipalName={}))",
@@ -230,7 +230,7 @@ pub fn upn_filter(upn: &str) -> String {
     )
 }
 
-/// Filtro de busca por `sAMAccountName` (valor escapado, RFC 4515).
+/// Search filter by `sAMAccountName` (escaped value, RFC 4515).
 pub fn sam_filter(sam: &str) -> String {
     format!(
         "(&(objectCategory=person)(objectClass=user)(sAMAccountName={}))",
@@ -238,12 +238,12 @@ pub fn sam_filter(sam: &str) -> String {
     )
 }
 
-/// `DOMINIO\usuario` para exibir.
+/// `DOMAIN\user` for display.
 pub fn display(sam: &str, netbios: &str) -> String {
     format!("{netbios}\\{sam}")
 }
 
-/// Instante atual em FILETIME (100 ns desde 1601).
+/// Current instant as FILETIME (100 ns since 1601).
 pub fn filetime_now() -> i64 {
     let s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -252,7 +252,7 @@ pub fn filetime_now() -> i64 {
     (s + FILETIME_UNIX_DIFF) * 10_000_000
 }
 
-/// Status da conta. `Err(motivo)` para conta que nao pode entrar.
+/// Account status. `Err(reason)` for an account that cannot sign in.
 pub fn account_status(
     uac: u32,
     computed: u32,
@@ -261,34 +261,34 @@ pub fn account_status(
     now: i64,
 ) -> Result<(), &'static str> {
     if uac & UAC_ACCOUNTDISABLE != 0 {
-        return Err("desabilitada");
+        return Err("disabled");
     }
     if computed & UAC_LOCKOUT != 0 {
-        return Err("bloqueada");
+        return Err("locked");
     }
     if account_expires != 0 && account_expires != NEVER && account_expires <= now {
-        return Err("expirada");
+        return Err("expired");
     }
     if computed & UAC_PASSWORD_EXPIRED != 0 {
-        return Err("senha_expirada");
+        return Err("password_expired");
     }
     if pwd_last_set == 0 {
-        // "o usuario deve trocar a senha no proximo logon"
-        return Err("senha_expirada");
+        // "user must change password at next logon"
+        return Err("password_expired");
     }
     Ok(())
 }
 
-/// Resultado de um bind recusado (rc 49) pelo codigo `data xxx` do AD.
+/// Outcome of a rejected bind (rc 49) from the AD `data xxx` code.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BindFail {
-    /// Usuario ou senha errados.
+    /// Wrong username or password.
     Invalid,
-    /// Credencial certa, conta sem permissao de entrar (motivo).
+    /// Correct credential, account not allowed to sign in (reason).
     Denied(&'static str),
 }
 
-/// Interpreta o texto de diagnostico do AD (`... data 52e, v4563`).
+/// Parses the AD diagnostic text (`... data 52e, v4563`).
 pub fn bind_fail(text: &str) -> BindFail {
     let lower = text.to_ascii_lowercase();
     let code = lower
@@ -301,51 +301,51 @@ pub fn bind_fail(text: &str) -> BindFail {
         })
         .unwrap_or_default();
     match code.as_str() {
-        "532" | "773" => BindFail::Denied("senha_expirada"),
-        "533" => BindFail::Denied("desabilitada"),
-        "701" => BindFail::Denied("expirada"),
-        "775" => BindFail::Denied("bloqueada"),
-        "530" | "531" => BindFail::Denied("restrita"),
+        "532" | "773" => BindFail::Denied("password_expired"),
+        "533" => BindFail::Denied("disabled"),
+        "701" => BindFail::Denied("expired"),
+        "775" => BindFail::Denied("locked"),
+        "530" | "531" => BindFail::Denied("restricted"),
         _ => BindFail::Invalid,
     }
 }
 
-/// Erro do AD.
+/// AD error.
 #[derive(Debug)]
 pub enum AdError {
-    /// Usuario ou senha invalidos (conta para o bloqueio progressivo).
+    /// Invalid username or password (counts toward the progressive lockout).
     BadCredentials,
-    /// Conta recusada (motivo para a auditoria).
+    /// Account rejected (reason for the audit log).
     Denied(&'static str),
-    /// AD fora do ar ou erro de rede/TLS (detalhe so para o log).
+    /// AD down or a network/TLS error (detail only for the log).
     Unavailable(String),
 }
 
 impl AdError {
-    /// Motivo para a auditoria.
+    /// Reason for the audit log.
     pub fn reason(&self) -> &'static str {
         match self {
-            AdError::BadCredentials => "credencial_invalida",
+            AdError::BadCredentials => "invalid_credentials",
             AdError::Denied(m) => m,
-            AdError::Unavailable(_) => "ad_indisponivel",
+            AdError::Unavailable(_) => "ad_unavailable",
         }
     }
 }
 
-/// Usuario do AD autenticado ou revalidado.
+/// Authenticated or revalidated AD user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdUser {
-    /// Identidade canonica (`maria@empresa.local`).
+    /// Canonical identity (`maria@corp.local`).
     pub id: String,
-    /// `EMPRESA\maria`.
+    /// `CORP\maria`.
     pub display: String,
-    /// Grupos do central (do `group_map`).
+    /// Central server groups (from `group_map`).
     pub groups: Vec<String>,
-    /// Algum grupo mapeado da administrador.
+    /// Some mapped group grants administrator.
     pub admin: bool,
 }
 
-/// Grupos do central para os DNs de grupos do AD (sem diferenca de caixa).
+/// Central server groups for the AD group DNs (case-insensitive).
 pub fn map_groups(cfg: &LdapConfig, ad_dns: &[String]) -> (Vec<String>, bool) {
     let mut out: Vec<String> = Vec::new();
     let mut admin = false;
@@ -377,7 +377,7 @@ fn unavailable(e: LdapError) -> AdError {
     AdError::Unavailable(e.to_string())
 }
 
-/// Cliente do AD.
+/// AD client.
 pub struct Ad {
     cfg: LdapConfig,
     tls: Arc<rustls::ClientConfig>,
@@ -386,7 +386,7 @@ pub struct Ad {
 }
 
 impl Ad {
-    /// Monta o cliente (le a CA; nao conecta).
+    /// Builds the client (reads the CA; does not connect).
     pub fn new(cfg: LdapConfig) -> Result<Self> {
         let mut roots = rustls::RootCertStore::empty();
         match &cfg.ca_file {
@@ -395,8 +395,8 @@ impl Ad {
                     .with_context(|| format!("[ldap] ca_file {}", f.display()))?
                 {
                     roots
-                        .add(c.context("[ldap] ca_file com PEM invalido")?)
-                        .context("[ldap] certificado da CA invalido")?;
+                        .add(c.context("[ldap] ca_file with invalid PEM")?)
+                        .context("[ldap] invalid CA certificate")?;
                 }
             }
             None => {
@@ -406,7 +406,7 @@ impl Ad {
             }
         }
         if roots.is_empty() {
-            bail!("[ldap] nenhuma CA confiavel para o LDAPS");
+            bail!("[ldap] no trusted CA for LDAPS");
         }
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -427,7 +427,7 @@ impl Ad {
         })
     }
 
-    /// Configuracao.
+    /// Configuration.
     pub fn cfg(&self) -> &LdapConfig {
         &self.cfg
     }
@@ -436,7 +436,7 @@ impl Ad {
         Duration::from_secs(self.cfg.timeout)
     }
 
-    /// Roda `f` no runtime do LDAP com teto de tempo total.
+    /// Runs `f` on the LDAP runtime with a total time cap.
     fn run<T>(
         &self,
         f: impl std::future::Future<Output = Result<T, AdError>> + Send,
@@ -448,7 +448,7 @@ impl Ad {
         self.rt.block_on(async move {
             tokio::time::timeout(t, f)
                 .await
-                .unwrap_or_else(|_| Err(AdError::Unavailable("tempo esgotado".into())))
+                .unwrap_or_else(|_| Err(AdError::Unavailable("timed out".into())))
         })
     }
 
@@ -466,7 +466,7 @@ impl Ad {
     async fn service(&self) -> Result<Ldap, AdError> {
         let Some(pw) = self.cfg.bind_password() else {
             return Err(AdError::Unavailable(format!(
-                "variavel {} da conta de servico vazia",
+                "service account variable {} is empty",
                 self.cfg.bind_password_env
             )));
         };
@@ -478,14 +478,14 @@ impl Ad {
             .map_err(unavailable)?;
         if r.rc != 0 {
             return Err(AdError::Unavailable(format!(
-                "bind da conta de servico recusado (rc {})",
+                "service account bind rejected (rc {})",
                 r.rc
             )));
         }
         Ok(l)
     }
 
-    /// Busca de usuarios na base (so entradas com DN; sem referrals).
+    /// User search in the base (only entries with a DN; no referrals).
     async fn find(
         &self,
         l: &mut Ldap,
@@ -505,7 +505,7 @@ impl Ad {
             .collect())
     }
 
-    /// `sAMAccountName` da conta com esse UPN: `Ok(None)` se nao existe.
+    /// `sAMAccountName` of the account with this UPN: `Ok(None)` if none exists.
     async fn sam_of_upn(&self, upn: &str) -> Result<Option<String>, AdError> {
         let mut l = self.service().await?;
         let found = self
@@ -518,15 +518,15 @@ impl Ad {
             1 => {
                 let sam = attr(&found[0], "sAMAccountName").unwrap_or("");
                 if !valid_sam(sam) {
-                    return Err(AdError::Denied("sam_invalido"));
+                    return Err(AdError::Denied("invalid_sam"));
                 }
                 Ok(Some(sam.to_ascii_lowercase()))
             }
-            _ => Err(AdError::Denied("upn_ambiguo")),
+            _ => Err(AdError::Denied("ambiguous_upn")),
         }
     }
 
-    /// Le status e grupos com a conta de servico.
+    /// Reads status and groups with the service account.
     async fn lookup_async(&self, sam: &str, id: &str) -> Result<AdUser, AdError> {
         let mut l = self.service().await?;
         let t = self.timeout();
@@ -542,10 +542,10 @@ impl Ad {
         };
         if found.len() != 1 {
             let _ = l.unbind().await;
-            return Err(AdError::Denied("nao_encontrada"));
+            return Err(AdError::Denied("not_found"));
         }
         let dn = found[0].dn.clone();
-        // atributo construido: so vem em busca de escopo base
+        // constructed attribute: only returned by a base-scope search
         let (rs, _) = l
             .with_timeout(t)
             .search(
@@ -564,13 +564,13 @@ impl Ad {
             .map_err(unavailable)?;
         let Some(e) = rs.into_iter().map(SearchEntry::construct).next() else {
             let _ = l.unbind().await;
-            return Err(AdError::Denied("nao_encontrada"));
+            return Err(AdError::Denied("not_found"));
         };
         if let Err(m) = account_status(
             num(&e, "userAccountControl") as u32,
             num(&e, "msDS-User-Account-Control-Computed") as u32,
             num(&e, "accountExpires"),
-            // sem o atributo: trata como senha definida
+            // attribute missing: treat as password set
             attr(&e, "pwdLastSet")
                 .map(|_| num(&e, "pwdLastSet"))
                 .unwrap_or(1),
@@ -609,7 +609,7 @@ impl Ad {
             .collect();
         let (groups, admin) = map_groups(&self.cfg, &dns);
         if groups.is_empty() {
-            return Err(AdError::Denied("sem_grupo"));
+            return Err(AdError::Denied("no_group"));
         }
         Ok(AdUser {
             id: id.to_owned(),
@@ -635,7 +635,7 @@ impl Ad {
         self.cache.lock().unwrap().remove(id);
     }
 
-    /// Nome de login a partir do que o usuario digitou.
+    /// Login name from what the user typed.
     pub fn parse(&self, input: &str) -> Option<LoginName> {
         parse_login(
             input,
@@ -645,9 +645,9 @@ impl Ad {
         )
     }
 
-    /// (`sAMAccountName`, identidade canonica). UPN e resolvido pela conta
-    /// de servico (`userPrincipalName`); sem a senha da conta de servico,
-    /// usa a parte antes do `@` quando o sufixo e o `domain`.
+    /// (`sAMAccountName`, canonical identity). A UPN is resolved by the service
+    /// account (`userPrincipalName`); without the service account password,
+    /// uses the part before `@` when the suffix is `domain`.
     pub fn resolve(&self, name: &LoginName) -> Result<(String, String), AdError> {
         let (upn, fallback) = match name {
             LoginName::Sam { sam, id } => return Ok((sam.clone(), id.clone())),
@@ -655,22 +655,22 @@ impl Ad {
         };
         if self.cfg.bind_password().is_none() {
             return fallback.clone().ok_or_else(|| {
-                AdError::Unavailable("UPN sem conta de servico para resolver".into())
+                AdError::Unavailable("UPN with no service account to resolve it".into())
             });
         }
         match self.run(self.sam_of_upn(upn))? {
             Some(sam) => {
                 let id = format!("{sam}@{}", self.cfg.domain);
                 if !valid_name(&id) {
-                    return Err(AdError::Denied("sam_invalido"));
+                    return Err(AdError::Denied("invalid_sam"));
                 }
                 Ok((sam, id))
             }
-            None => Err(AdError::Denied("nao_encontrada")),
+            None => Err(AdError::Denied("not_found")),
         }
     }
 
-    /// A conta existe no AD? (para `user_precedence`; conta de servico).
+    /// Does the account exist in AD? (for `user_precedence`; service account).
     pub fn exists(&self, name: &LoginName) -> Result<bool, AdError> {
         match name {
             LoginName::Sam { sam, .. } => self.run(async {
@@ -683,10 +683,10 @@ impl Ad {
         }
     }
 
-    /// Login com usuario e senha: bind da propria conta e depois status e
-    /// grupos pela conta de servico (sempre consulta o AD, sem cache).
+    /// Login with username and password: bind as the account itself, then status
+    /// and groups via the service account (always queries AD, no cache).
     pub fn login_as(&self, sam: &str, id: &str, password: &str) -> Result<AdUser, AdError> {
-        // senha vazia vira bind anonimo no AD: recusa antes de conectar
+        // an empty password becomes an anonymous bind in AD: reject before connecting
         if password.is_empty() {
             return Err(AdError::BadCredentials);
         }
@@ -705,7 +705,7 @@ impl Ad {
                     BindFail::Invalid => Err(AdError::BadCredentials),
                     BindFail::Denied(m) => Err(AdError::Denied(m)),
                 },
-                rc => Err(AdError::Unavailable(format!("bind recusado (rc {rc})"))),
+                rc => Err(AdError::Unavailable(format!("bind rejected (rc {rc})"))),
             }
         });
         if let Err(e) = r {
@@ -728,10 +728,10 @@ impl Ad {
         }
     }
 
-    /// Revalida uma identidade canonica (usa o cache de `group_cache_ttl`).
+    /// Revalidates a canonical identity (uses the `group_cache_ttl` cache).
     pub fn revalidate(&self, id: &str) -> Result<AdUser, AdError> {
         let Some((sam, id)) = normalize(id, &self.cfg.domain, &self.cfg.netbios) else {
-            return Err(AdError::Denied("nao_encontrada"));
+            return Err(AdError::Denied("not_found"));
         };
         if self.cfg.group_cache_ttl > 0 {
             let ttl = Duration::from_secs(self.cfg.group_cache_ttl);
@@ -744,7 +744,7 @@ impl Ad {
         self.fresh(&sam, &id)
     }
 
-    /// Usuario ja autenticado por Kerberos: status e grupos frescos.
+    /// User already authenticated by Kerberos: fresh status and groups.
     pub fn after_kerberos(&self, sam: &str, id: &str) -> Result<AdUser, AdError> {
         self.fresh(sam, id)
     }
@@ -756,20 +756,20 @@ mod tests {
     use crate::config::GroupMap;
 
     #[test]
-    fn escape_de_filtro_rfc4515() {
+    fn filter_escape_rfc4515() {
         assert_eq!(escape_filter("maria"), "maria");
         assert_eq!(escape_filter("*)(uid=*"), "\\2a\\29\\28uid=\\2a");
         assert_eq!(escape_filter("a\\b"), "a\\5cb");
         assert_eq!(escape_filter("a\0b"), "a\\00b");
         assert_eq!(escape_filter("jo\u{e3}o"), "jo\\c3\\a3o");
         assert_eq!(
-            escape_filter("CN=Silva\\, Ana (TI),DC=x"),
-            "CN=Silva\\5c, Ana \\28TI\\29,DC=x"
+            escape_filter("CN=Silva\\, Ana (IT),DC=x"),
+            "CN=Silva\\5c, Ana \\28IT\\29,DC=x"
         );
     }
 
     #[test]
-    fn escape_de_dn_rfc4514() {
+    fn dn_escape_rfc4514() {
         assert_eq!(escape_dn("Silva, Ana"), "Silva\\, Ana");
         assert_eq!(escape_dn("#x"), "\\#x");
         assert_eq!(escape_dn(" a "), "\\ a\\ ");
@@ -782,21 +782,21 @@ mod tests {
     }
 
     #[test]
-    fn normaliza_identidade() {
-        let n = |s| normalize(s, "empresa.local", "EMPRESA");
-        let ok = Some(("maria".to_string(), "maria@empresa.local".to_string()));
+    fn normalizes_identity() {
+        let n = |s| normalize(s, "corp.local", "CORP");
+        let ok = Some(("maria".to_string(), "maria@corp.local".to_string()));
         assert_eq!(n("maria"), ok);
         assert_eq!(n(" Maria "), ok);
-        assert_eq!(n("MARIA@Empresa.Local"), ok);
-        assert_eq!(n("empresa\\maria"), ok);
-        assert_eq!(n("OUTRO\\maria"), None);
-        assert_eq!(n("maria@outro.local"), None);
+        assert_eq!(n("MARIA@Corp.Local"), ok);
+        assert_eq!(n("corp\\maria"), ok);
+        assert_eq!(n("OTHER\\maria"), None);
+        assert_eq!(n("maria@other.local"), None);
         for bad in [
             "",
             "a*",
             "a(b",
             "a b",
-            "a@b@empresa.local",
+            "a@b@corp.local",
             "x\\y\\z",
             "a,b",
             "abc.",
@@ -804,93 +804,93 @@ mod tests {
             assert_eq!(n(bad), None, "{bad}");
         }
         assert_eq!(n(&"a".repeat(21)), None);
-        assert_eq!(display("maria", "EMPRESA"), "EMPRESA\\maria");
-        let sufs = vec!["empresa.com".to_string()];
-        let fp = |p| from_principal(p, "EMPRESA.LOCAL", "empresa.local", &sufs);
+        assert_eq!(display("maria", "CORP"), "CORP\\maria");
+        let sufs = vec!["corp.com".to_string()];
+        let fp = |p| from_principal(p, "CORP.LOCAL", "corp.local", &sufs);
         let sam = Some(LoginName::Sam {
             sam: "maria".into(),
-            id: "maria@empresa.local".into(),
+            id: "maria@corp.local".into(),
         });
-        assert_eq!(fp("Maria@EMPRESA.LOCAL"), sam);
-        assert_eq!(fp("maria@OUTRO"), None);
-        // principal empresarial: UPN resolvido no AD, sem fallback
+        assert_eq!(fp("Maria@CORP.LOCAL"), sam);
+        assert_eq!(fp("maria@OTHER"), None);
+        // enterprise principal: UPN resolved in AD, no fallback
         assert_eq!(
-            fp("Ana.Silva\\@Empresa.com@EMPRESA.LOCAL"),
+            fp("Ana.Silva\\@Corp.com@CORP.LOCAL"),
             Some(LoginName::Upn {
-                upn: "ana.silva@empresa.com".into(),
+                upn: "ana.silva@corp.com".into(),
                 fallback: None,
             })
         );
         assert_eq!(
-            fp("ana\\@empresa.local@EMPRESA.LOCAL"),
+            fp("ana\\@corp.local@CORP.LOCAL"),
             Some(LoginName::Upn {
-                upn: "ana@empresa.local".into(),
+                upn: "ana@corp.local".into(),
                 fallback: None,
             })
         );
         for p in [
-            "HTTP/x@EMPRESA.LOCAL",
-            "\\maria@EMPRESA.LOCAL",
-            "maria@empresa.local@EMPRESA.LOCAL",
-            "ana\\@outro.com@EMPRESA.LOCAL",
-            "a\\@b\\@empresa.com@EMPRESA.LOCAL",
-            "\\@empresa.com@EMPRESA.LOCAL",
+            "HTTP/x@CORP.LOCAL",
+            "\\maria@CORP.LOCAL",
+            "maria@corp.local@CORP.LOCAL",
+            "ana\\@other.com@CORP.LOCAL",
+            "a\\@b\\@corp.com@CORP.LOCAL",
+            "\\@corp.com@CORP.LOCAL",
         ] {
             assert_eq!(fp(p), None, "{p}");
         }
     }
 
     #[test]
-    fn login_por_upn() {
-        let sufs = vec!["empresa.com".to_string()];
-        let pl = |s| parse_login(s, "empresa.local", "EMPRESA", &sufs);
+    fn upn_login() {
+        let sufs = vec!["corp.com".to_string()];
+        let pl = |s| parse_login(s, "corp.local", "CORP", &sufs);
         let sam = Some(LoginName::Sam {
             sam: "maria".into(),
-            id: "maria@empresa.local".into(),
+            id: "maria@corp.local".into(),
         });
         assert_eq!(pl("Maria"), sam);
-        assert_eq!(pl("EMPRESA\\maria"), sam);
-        // sufixo do dominio: busca pelo UPN, fallback pela parte local
-        let n = pl("Maria@Empresa.Local").unwrap();
+        assert_eq!(pl("CORP\\maria"), sam);
+        // domain suffix: lookup by UPN, fallback from the local part
+        let n = pl("Maria@Corp.Local").unwrap();
         assert_eq!(
             n,
             LoginName::Upn {
-                upn: "maria@empresa.local".into(),
-                fallback: Some(("maria".into(), "maria@empresa.local".into())),
+                upn: "maria@corp.local".into(),
+                fallback: Some(("maria".into(), "maria@corp.local".into())),
             }
         );
-        assert_eq!(n.key(), "maria@empresa.local");
-        // parte local maior que um sAMAccountName: UPN sem fallback
-        let longo = format!("{}@empresa.local", "a".repeat(30));
+        assert_eq!(n.key(), "maria@corp.local");
+        // local part longer than a sAMAccountName: UPN without fallback
+        let long_upn = format!("{}@corp.local", "a".repeat(30));
         assert_eq!(
-            pl(&longo),
+            pl(&long_upn),
             Some(LoginName::Upn {
-                upn: longo.clone(),
+                upn: long_upn.clone(),
                 fallback: None,
             })
         );
-        // sufixo alternativo: so pela busca no AD
+        // alternative suffix: only via the AD lookup
         assert_eq!(
-            pl(" Ana.Silva@EMPRESA.COM "),
+            pl(" Ana.Silva@CORP.COM "),
             Some(LoginName::Upn {
-                upn: "ana.silva@empresa.com".into(),
+                upn: "ana.silva@corp.com".into(),
                 fallback: None,
             })
         );
         for bad in [
-            "ana@outro.com",
-            "a@b@empresa.com",
-            "a*@empresa.com",
-            "a)(x@empresa.com",
-            "@empresa.com",
-            ".a@empresa.com",
-            "OUTRO\\maria",
+            "ana@other.com",
+            "a@b@corp.com",
+            "a*@corp.com",
+            "a)(x@corp.com",
+            "@corp.com",
+            ".a@corp.com",
+            "OTHER\\maria",
         ] {
             assert_eq!(pl(bad), None, "{bad}");
         }
         assert_eq!(
-            upn_filter("ana.silva@empresa.com"),
-            "(&(objectCategory=person)(objectClass=user)(userPrincipalName=ana.silva@empresa.com))"
+            upn_filter("ana.silva@corp.com"),
+            "(&(objectCategory=person)(objectClass=user)(userPrincipalName=ana.silva@corp.com))"
         );
         assert_eq!(
             upn_filter("a*)(x@y"),
@@ -903,47 +903,47 @@ mod tests {
     }
 
     #[test]
-    fn status_da_conta() {
+    fn account_status_reasons() {
         let now = filetime_now();
         assert_eq!(account_status(0x200, 0, 0, 1, now), Ok(()));
         assert_eq!(account_status(0x200, 0, NEVER, 1, now), Ok(()));
         assert_eq!(account_status(0x200, 0, now + 10_000_000, 1, now), Ok(()));
-        assert_eq!(account_status(0x202, 0, 0, 1, now), Err("desabilitada"));
-        assert_eq!(account_status(0x200, 0x10, 0, 1, now), Err("bloqueada"));
+        assert_eq!(account_status(0x202, 0, 0, 1, now), Err("disabled"));
+        assert_eq!(account_status(0x200, 0x10, 0, 1, now), Err("locked"));
         assert_eq!(
             account_status(0x200, 0x80_0000, 0, 1, now),
-            Err("senha_expirada")
+            Err("password_expired")
         );
-        assert_eq!(account_status(0x200, 0, now - 1, 1, now), Err("expirada"));
-        assert_eq!(account_status(0x200, 0, 0, 0, now), Err("senha_expirada"));
-        // 2020-01-01 em FILETIME
+        assert_eq!(account_status(0x200, 0, now - 1, 1, now), Err("expired"));
+        assert_eq!(account_status(0x200, 0, 0, 0, now), Err("password_expired"));
+        // 2020-01-01 as FILETIME
         let t2020 = (1_577_836_800 + FILETIME_UNIX_DIFF) * 10_000_000;
         assert!(now > t2020);
     }
 
     #[test]
-    fn codigos_do_bind() {
+    fn bind_codes() {
         let t = |c: &str| {
             bind_fail(&format!(
                 "80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data {c}, v4563"
             ))
         };
         assert_eq!(t("52e"), BindFail::Invalid);
-        assert_eq!(t("775"), BindFail::Denied("bloqueada"));
-        assert_eq!(t("533"), BindFail::Denied("desabilitada"));
-        assert_eq!(t("532"), BindFail::Denied("senha_expirada"));
-        assert_eq!(t("773"), BindFail::Denied("senha_expirada"));
-        assert_eq!(t("701"), BindFail::Denied("expirada"));
+        assert_eq!(t("775"), BindFail::Denied("locked"));
+        assert_eq!(t("533"), BindFail::Denied("disabled"));
+        assert_eq!(t("532"), BindFail::Denied("password_expired"));
+        assert_eq!(t("773"), BindFail::Denied("password_expired"));
+        assert_eq!(t("701"), BindFail::Denied("expired"));
         assert_eq!(bind_fail(""), BindFail::Invalid);
     }
 
     #[test]
-    fn mapeia_grupos_sem_caixa() {
+    fn maps_groups_case_insensitively() {
         let cfg = LdapConfig {
             url: "ldaps://dc".into(),
-            domain: "empresa.local".into(),
-            netbios: "EMPRESA".into(),
-            base_dn: "DC=empresa,DC=local".into(),
+            domain: "corp.local".into(),
+            netbios: "CORP".into(),
+            base_dn: "DC=corp,DC=local".into(),
             ca_file: None,
             bind_dn: "svc".into(),
             bind_password_env: "X".into(),
@@ -952,45 +952,45 @@ mod tests {
             upn_suffixes: vec![],
             group_map: vec![
                 GroupMap {
-                    ad_group: "CN=Suporte,OU=G,DC=empresa,DC=local".into(),
-                    group: "suporte".into(),
+                    ad_group: "CN=Support,OU=G,DC=corp,DC=local".into(),
+                    group: "support".into(),
                     admin: false,
                 },
                 GroupMap {
-                    ad_group: "CN=TI-Admins,OU=G,DC=empresa,DC=local".into(),
+                    ad_group: "CN=IT-Admins,OU=G,DC=corp,DC=local".into(),
                     group: "admins".into(),
                     admin: true,
                 },
             ],
         };
-        let (g, a) = map_groups(&cfg, &["cn=suporte,ou=g,dc=EMPRESA,dc=local".into()]);
-        assert_eq!(g, vec!["suporte"]);
+        let (g, a) = map_groups(&cfg, &["cn=support,ou=g,dc=CORP,dc=local".into()]);
+        assert_eq!(g, vec!["support"]);
         assert!(!a);
         let (g, a) = map_groups(
             &cfg,
             &[
-                "CN=TI-Admins,OU=G,DC=empresa,DC=local".into(),
-                "CN=Suporte,OU=G,DC=empresa,DC=local".into(),
+                "CN=IT-Admins,OU=G,DC=corp,DC=local".into(),
+                "CN=Support,OU=G,DC=corp,DC=local".into(),
             ],
         );
-        assert_eq!(g, vec!["admins", "suporte"]);
+        assert_eq!(g, vec!["admins", "support"]);
         assert!(a);
-        assert!(map_groups(&cfg, &["CN=Outro,DC=x".into()]).0.is_empty());
-        // senha vazia e identidade de outro dominio nao conectam
+        assert!(map_groups(&cfg, &["CN=Other,DC=x".into()]).0.is_empty());
+        // an empty password and an identity from another domain do not connect
         let ad = Ad::new(LdapConfig {
             ca_file: None,
             ..cfg
         });
         if let Ok(ad) = ad {
             assert!(matches!(
-                ad.login_as("maria", "maria@empresa.local", ""),
+                ad.login_as("maria", "maria@corp.local", ""),
                 Err(AdError::BadCredentials)
             ));
-            assert_eq!(ad.parse("OUTRO\\maria"), None);
+            assert_eq!(ad.parse("OTHER\\maria"), None);
             let n = ad.parse("maria").unwrap();
             assert_eq!(
                 ad.resolve(&n).unwrap(),
-                ("maria".into(), "maria@empresa.local".into())
+                ("maria".into(), "maria@corp.local".into())
             );
         }
     }

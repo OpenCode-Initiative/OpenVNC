@@ -1,7 +1,7 @@
-//! Barra de teclas extras no estilo do RDP (celular e tela de toque): o
-//! teclado do sistema nao tem Ctrl, Alt, Win, Tab, setas nem F1 a F12.
-//! Os modificadores ficam presos ate a proxima tecla (da barra ou do
-//! teclado do celular), como no RDP; um segundo toque solta.
+//! RDP-style extra key bar (phone and touch screen): the system keyboard
+//! has no Ctrl, Alt, Win, Tab, arrows or F1 to F12.
+//! Modifiers stay latched until the next key (from the bar or the phone
+//! keyboard), as in RDP; a second tap releases them.
 
 use eframe::egui;
 use openvnc_core::input::keysym::*;
@@ -39,12 +39,12 @@ fn ev(down: bool, keysym: u32) -> KeyEvent {
     KeyEvent { down, keysym }
 }
 
-/// Solta os modificadores presos (depois de uma tecla comum).
+/// Releases latched modifiers (after a regular key).
 pub fn release(latch: &mut Vec<u32>) -> Vec<KeyEvent> {
     latch.drain(..).rev().map(|k| ev(false, k)).collect()
 }
 
-/// Desenha a barra no topo; devolve as teclas a enviar ao servidor.
+/// Draws the bar at the top; returns the keys to send to the server.
 pub fn show(ctx: &egui::Context, latch: &mut Vec<u32>) -> Vec<KeyEvent> {
     let mut out = Vec::new();
     egui::TopBottomPanel::top("openvnc_keybar")
@@ -98,7 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_solta_em_ordem_inversa() {
+    fn release_in_reverse_order() {
         let mut l = vec![CONTROL_L, ALT_L];
         let r = release(&mut l);
         assert!(l.is_empty());

@@ -1,95 +1,95 @@
-Como funciona o protocolo VNC? Ele é aberto? Daria pra eu reimplementar ele, criando tipo o VNC2 mais seguro, rápido e fluido para os dias atuais dando 100% de suporte ao antigo?
+How does the VNC protocol work? Is it open? Could I reimplement it, creating something like a VNC2 that is more secure, faster and smoother for today, while giving 100% support to the old one?
 
-Andréa, vou te dizer uma coisa: **sim, é perfeitamente viável criar um sucessor do VNC, mantendo compatibilidade com os clientes e servidores antigos.** E acho que existe uma oportunidade técnica muito interessante nisso.
+Andréa, let me tell you something: **yes, it is perfectly feasible to build a successor to VNC while keeping compatibility with the old clients and servers.** And I think there is a very interesting technical opportunity in it.
 
-Eu chamaria provisoriamente de **VNC2**: um protocolo moderno de acesso remoto, com criptografia nativa, baixa latência, compressão inteligente, suporte a múltiplos monitores e compatibilidade retroativa com o ecossistema VNC.
+I would tentatively call it **VNC2**: a modern remote access protocol with native encryption, low latency, smart compression, multi-monitor support and backward compatibility with the VNC ecosystem.
 
-Mas existe uma distinção importante: não seria necessário reinventar tudo. O VNC já tem uma arquitetura relativamente simples, e podemos aproveitar boa parte dela.
+But there is an important distinction: there would be no need to reinvent everything. VNC already has a relatively simple architecture, and we can reuse a good part of it.
 
-## **1. Como funciona o protocolo VNC?**
+## **1. How does the VNC protocol work?**
 
-VNC significa _Virtual Network Computing_. Ele permite visualizar e controlar remotamente a interface gráfica de outro computador.
+VNC stands for _Virtual Network Computing_. It lets you view and remotely control the graphical interface of another computer.
 
-Sua arquitetura utiliza três componentes:
+Its architecture uses three components:
 
 **VNC Viewer**
 
-Cliente — recebe a imagem e envia comandos
+Client: receives the image and sends commands
 
-Protocolo RFB
+RFB protocol
 
-TCP / normalmente porta 5900
+TCP / usually port 5900
 
 **VNC Server**
 
-Servidor — captura a tela e executa os comandos
+Server: captures the screen and executes the commands
 
-O protocolo utilizado é chamado **RFB (Remote Framebuffer Protocol)**.
+The protocol used is called **RFB (Remote Framebuffer Protocol)**.
 
-O funcionamento básico é:
+The basic flow is:
 
-1. O cliente conecta ao servidor.
-2. Os dois negociam a versão do protocolo e a autenticação.
-3. O servidor informa a resolução e o formato de pixels.
-4. O servidor envia atualizações da tela.
-5. O cliente envia eventos de teclado e mouse.
-6. O servidor executa os comandos e envia novas atualizações.
+1. The client connects to the server.
+2. The two negotiate the protocol version and authentication.
+3. The server reports the resolution and pixel format.
+4. The server sends screen updates.
+5. The client sends keyboard and mouse events.
+6. The server executes the commands and sends new updates.
 
-A grande sacada é que o servidor não transmite necessariamente um vídeo contínuo da tela. Ele pode transmitir apenas as regiões que foram modificadas.
+The key insight is that the server does not necessarily transmit a continuous video of the screen. It can transmit only the regions that changed.
 
-Isso reduz bastante o tráfego.
+This greatly reduces traffic.
 
-## **2. O VNC é aberto? Posso reimplementá-lo?**
+## **2. Is VNC open? Can I reimplement it?**
 
-**Sim. O protocolo RFB é publicamente documentado e pode ser implementado por terceiros.**
+**Yes. The RFB protocol is publicly documented and can be implemented by third parties.**
 
-A especificação oficial é a RFC 6143, publicada em março de 2011.
+The official specification is RFC 6143, published in March 2011.
 
-Referências:
+References:
 
-- [RFC 6143 — The Remote Framebuffer Protocol](https://www.rfc-editor.org/info/rfc6143/?utm_source=chatgpt.com).
-- [IANA — Registro oficial de extensões RFB](https://www.iana.org/assignments/rfb?utm_source=chatgpt.com).
-- [Repositório de especificação RFB](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst?utm_source=chatgpt.com).
+- [RFC 6143: The Remote Framebuffer Protocol](https://www.rfc-editor.org/info/rfc6143/?utm_source=chatgpt.com).
+- [IANA: official registry of RFB extensions](https://www.iana.org/assignments/rfb?utm_source=chatgpt.com).
+- [RFB specification repository](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst?utm_source=chatgpt.com).
 
-Você pode desenvolver sua própria implementação, inclusive um servidor e um cliente próprios.
+You can develop your own implementation, including your own server and client.
 
-Há uma ressalva jurídica: o protocolo ser aberto não significa que todas as implementações, marcas, bibliotecas e extensões de terceiros tenham licenças livres. É importante verificar as licenças de cada componente e evitar utilizar marcas registradas de maneira indevida.
+There is a legal caveat: the protocol being open does not mean that every implementation, trademark, library and third-party extension has a free license. It is important to check the license of each component and avoid misusing registered trademarks.
 
-### **Uma limitação importante do protocolo antigo**
+### **An important limitation of the old protocol**
 
-O RFB 3.8 tem limitações que justificam uma nova arquitetura:
+RFB 3.8 has limitations that justify a new architecture:
 
-| Característica                  | VNC tradicional          |
+| Feature                         | Traditional VNC          |
 | ------------------------------- | ------------------------ |
-| Comunicação                     | TCP                      |
-| Atualização de tela             | Retângulos modificados   |
-| Compressão                      | Zlib, ZRLE, Hextile etc. |
-| Autenticação clássica           | DES                      |
-| Criptografia nativa obrigatória | Não                      |
-| Áudio                           | Não padronizado          |
-| Vídeo otimizado                 | Não                      |
-| Múltiplos monitores             | Dependente de extensões  |
-| Streaming adaptativo            | Limitado                 |
+| Communication                   | TCP                      |
+| Screen updates                  | Modified rectangles      |
+| Compression                     | Zlib, ZRLE, Hextile etc. |
+| Classic authentication          | DES                      |
+| Mandatory native encryption     | No                       |
+| Audio                           | Not standardized         |
+| Optimized video                 | No                       |
+| Multiple monitors               | Depends on extensions    |
+| Adaptive streaming              | Limited                  |
 
-A própria RFC 6143 alerta que a autenticação VNC clássica é criptograficamente fraca e não protege o tráfego contra interceptação ou adulteração.&#x20;
+RFC 6143 itself warns that classic VNC authentication is cryptographically weak and does not protect traffic against interception or tampering.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://www.rfc-editor.org&sz=32)
 
 RFC Editor+1
 
-Isso é uma oportunidade para fazer algo realmente melhor.
+This is an opportunity to build something truly better.
 
-## **3. Como eu projetaria o VNC2**
+## **3. How I would design VNC2**
 
-Eu não faria simplesmente uma versão mais rápida do RFB.
+I would not simply make a faster version of RFB.
 
-Criaria uma arquitetura híbrida:
+I would create a hybrid architecture:
 
-- **RFB Legacy:** compatibilidade com VNC 3.3, 3.7 e 3.8.
-- **VNC2 Native:** protocolo moderno, com transporte e codificação próprios.
-- **Gateway:** traduz comunicação entre os dois mundos.
+- **RFB Legacy:** compatibility with VNC 3.3, 3.7 and 3.8.
+- **VNC2 Native:** modern protocol, with its own transport and encoding.
+- **Gateway:** translates communication between the two worlds.
 
-## **Arquitetura VNC2**
+## **VNC2 Architecture**
 
 **Legacy Viewer**
 
@@ -97,11 +97,11 @@ RFB 3.3 / 3.7 / 3.8
 
 **VNC2 Viewer**
 
-Protocolo nativo
+Native protocol
 
 **VNC2 Connection Gateway**
 
-Negociação, autenticação e compatibilidade
+Negotiation, authentication and compatibility
 
 **VNC2 Core**
 
@@ -117,215 +117,215 @@ Input Engine
 
 Media Engine
 
-**Sistema operacional**
+**Operating system**
 
 Windows / Linux / macOS
 
-O ponto principal é que o mecanismo de captura, codificação e transporte seria independente do protocolo utilizado.
+The main point is that the capture, encoding and transport machinery would be independent of the protocol in use.
 
-Assim, você não precisaria manter dois servidores diferentes.
+That way you would not need to maintain two different servers.
 
-## **4. O que eu mudaria para torná-lo superior**
+## **4. What I would change to make it superior**
 
-Aqui está onde o projeto começa a ficar interessante.
+This is where the project starts to get interesting.
 
-### **A. Transporte: abandonar a dependência exclusiva do TCP**
+### **A. Transport: drop the exclusive dependency on TCP**
 
-Eu utilizaria:
+I would use:
 
-- **QUIC:** transporte moderno sobre UDP, com criptografia e streams independentes.
-- **TCP + TLS 1.3:** fallback para redes restritivas.
-- **WebRTC:** opcional para conexões P2P, especialmente quando o cliente estiver em navegadores.
+- **QUIC:** modern transport over UDP, with encryption and independent streams.
+- **TCP + TLS 1.3:** fallback for restrictive networks.
+- **WebRTC:** optional for P2P connections, especially when the client runs in a browser.
 
-Isso permite trabalhar com conexões de diferentes qualidades sem ficar preso a uma única tecnologia.
+This makes it possible to work with connections of different quality without being locked into a single technology.
 
-### **B. Codificação inteligente de imagem**
+### **B. Smart image encoding**
 
-Não usaria apenas uma técnica de compressão.
+I would not use just one compression technique.
 
-O VNC2 poderia escolher automaticamente o melhor mecanismo:
+VNC2 could automatically pick the best mechanism:
 
-| Situação                | Codificação                       |
+| Situation               | Encoding                          |
 | ----------------------- | --------------------------------- |
-| Texto e planilhas       | Tiles lossless                    |
-| Janelas e menus         | Delta encoding                    |
-| Movimentação de janelas | CopyRect otimizado                |
-| Vídeos                  | H.264 / AV1                       |
-| Jogos e animações       | Codec de vídeo com baixa latência |
-| Imagens estáticas       | AVIF ou WebP, conforme desempenho |
+| Text and spreadsheets   | Lossless tiles                    |
+| Windows and menus       | Delta encoding                    |
+| Moving windows          | Optimized CopyRect                |
+| Videos                  | H.264 / AV1                       |
+| Games and animations    | Low-latency video codec           |
+| Static images           | AVIF or WebP, depending on performance |
 
-A ideia é identificar o conteúdo da tela e decidir como transmitir cada região.
+The idea is to identify the screen content and decide how to transmit each region.
 
-Por exemplo: uma tela SAP com tabelas, campos e textos não precisa ser transmitida como vídeo. Já um vídeo reproduzido remotamente merece tratamento diferente.
+For example: a SAP screen with tables, fields and text does not need to be transmitted as video. A video played remotely, on the other hand, deserves different handling.
 
-### **C. Segurança nativa**
+### **C. Native security**
 
-Eu estabeleceria os seguintes requisitos:
+I would set the following requirements:
 
-- TLS 1.3 obrigatório no transporte TCP.
-- Criptografia nativa no QUIC.
-- Autenticação por certificados.
-- Pareamento de dispositivos.
-- Autenticação multifator opcional.
-- Proteção contra replay.
-- Rotação de chaves.
-- Controle de sessões e permissões.
-- Logs de auditoria.
-- Revogação de dispositivos autorizados.
+- Mandatory TLS 1.3 on TCP transport.
+- Native encryption in QUIC.
+- Certificate-based authentication.
+- Device pairing.
+- Optional multi-factor authentication.
+- Replay protection.
+- Key rotation.
+- Session and permission control.
+- Audit logs.
+- Revocation of authorized devices.
 
-Nada de depender de senha de oito caracteres e DES.
+No more relying on an eight-character password and DES.
 
-### **D. Recursos modernos**
+### **D. Modern features**
 
 [Swiftpro for remote desktop software](https://images.openai.com/static-rsc-4/gguEI_bxWy1IVI3ra_bygCaio4JZvFe_Igj5LPydo1S7XPLwu7P6i_XgoRAAXTkjzPqdfKbx3hEZVEFNSLio8aZEOPe94GJlSHKU2fNSY8DIBAtRG2iVw_gM_BavOgnMkiWj3th2AUDkkg-ntYrlK6k8YC-maI_y9ThC70xC2XU?purpose=inline)
 
 **Multi-monitor**
 
-Múltiplos monitores, resoluções e escalas independentes.
+Multiple monitors, with independent resolutions and scaling.
 
 [The delivered user experience of thin clients, the good, the bad and the ugly | GO-EUC](https://images.openai.com/static-rsc-4/K-9pH9UZc9UxhJDyg-L76jXUGK0DaRegHcBfegYDfY1GjvYX_9gznwVZkh1NJ8zmO16R0253R7JZjwheZ7Ony_6MBALyEz1WfuIesBG8lzYE23mGiKTfwZ8bI-TL_CIc-f4t_4wdoSmgRDPZIBaX9437uIXMD-w0kXZGp6sXIgY?purpose=inline)
 
 **60/120 FPS**
 
-Atualização fluida, com adaptação à capacidade da rede.
+Smooth updates, adapting to network capacity.
 
 [ToDesk远程桌面软件-免费安全流畅的远程连接电脑手机](https://images.openai.com/static-rsc-4/xJtyxvJ-57oDkPm0_qcG0M_9DieeiZlgNofLAlItHYL9iZxZDcnVoU6XNJ3nj8cnjqp2kLNTf9oKxAZIP-S3w7QBmuvW6xB6Qa3a_RI7H5D_KC5F1sRqjCI-rZsp8UApfdhWjadoBT2ga4ypNAy_WEbGhgpggcp1dihejlmk-O8?purpose=inline)
 
-**Transferência de arquivos**
+**File transfer**
 
-Arquivos, clipboard e sincronização.
+Files, clipboard and synchronization.
 
 [AnyViewer | Seamless Cross-Platform Remote Access](https://images.openai.com/static-rsc-4/N7l49l9UTOKOLjW0YO2MqLmEo-ZDqv4PpdhVIKPAUd73tM9m2ybUv5SKX81IIMkTeZx4-ltbKWc-LXFYn_uMlTRG9lV21yL_hJNGKbgdQcv6oPFkNfW-1MAtu2fx12C8oqpJoo01IW07stIFXEPgphNwViUs6pQA_MCSw7XBxlc?purpose=inline)
 
-**Multiplataforma**
+**Cross-platform**
 
-Windows, Linux, macOS, Android e Web.
+Windows, Linux, macOS, Android and Web.
 
-## **5. Como garantir compatibilidade com o VNC antigo?**
+## **5. How to guarantee compatibility with the old VNC?**
 
-Aqui precisamos ser bastante rigorosos.
+Here we need to be quite rigorous.
 
-Eu separaria a compatibilidade em três níveis:
+I would split compatibility into three levels:
 
-| Cenário                   | Resultado desejado    |
+| Scenario                  | Desired outcome       |
 | ------------------------- | --------------------- |
-| VNC2 Viewer → VNC antigo  | Conectar usando RFB   |
-| VNC2 Server → VNC antigo  | Oferecer RFB 3.8      |
-| VNC2 Viewer → VNC2 Server | Usar protocolo nativo |
+| VNC2 Viewer → old VNC     | Connect using RFB     |
+| VNC2 Server → old VNC     | Offer RFB 3.8         |
+| VNC2 Viewer → VNC2 Server | Use native protocol   |
 
-Isso permitiria que o VNC2 funcionasse com TightVNC, TigerVNC, RealVNC e outros clientes compatíveis com os recursos RFB implementados.
+This would let VNC2 work with TightVNC, TigerVNC, RealVNC and other clients compatible with the implemented RFB features.
 
-**Uma ressalva:** não podemos prometer 100% de compatibilidade com todas as implementações existentes sem testar suas extensões proprietárias, autenticações, formatos e particularidades. O objetivo pode ser 100% de compatibilidade com a especificação RFB 3.8 e uma matriz explícita de interoperabilidade com os principais produtos.
+**One caveat:** we cannot promise 100% compatibility with every existing implementation without testing their proprietary extensions, authentication methods, formats and quirks. The goal can be 100% compatibility with the RFB 3.8 specification plus an explicit interoperability matrix with the main products.
 
-## **6. Qual tecnologia utilizaria?**
+## **6. Which technology would I use?**
 
-Considerando uma arquitetura de alto desempenho, minha escolha seria:
+Considering a high-performance architecture, my choice would be:
 
-| Componente        | Tecnologia         |
+| Component         | Technology         |
 | ----------------- | ------------------ |
-| Core do protocolo | Rust               |
-| Servidor          | Rust               |
-| Cliente desktop   | Rust + Tauri       |
+| Protocol core     | Rust               |
+| Server            | Rust               |
+| Desktop client    | Rust + Tauri       |
 | Interface         | React + TypeScript |
-| Transporte        | QUIC + TCP/TLS     |
-| Criptografia      | Rustls             |
-| Compressão        | Zstandard          |
-| Vídeo             | H.264 / AV1        |
-| Comunicação P2P   | WebRTC             |
-| Cliente Web       | WebAssembly        |
+| Transport         | QUIC + TCP/TLS     |
+| Cryptography      | Rustls             |
+| Compression       | Zstandard          |
+| Video             | H.264 / AV1        |
+| P2P communication | WebRTC             |
+| Web client        | WebAssembly        |
 
-Rust seria especialmente interessante para o núcleo por oferecer controle de memória, concorrência e desempenho sem depender de um runtime de coleta de lixo.
+Rust would be especially interesting for the core because it offers memory control, concurrency and performance without depending on a garbage-collected runtime.
 
-## **7. Roadmap de desenvolvimento**
+## **7. Development roadmap**
 
-Eu dividiria o projeto em seis etapas:
+I would split the project into six stages:
 
 1. **VNC2 Core**
 
-   Implementar o RFB 3.8, parser, handshake, servidor e cliente. Construir os testes de interoperabilidade.
+   Implement RFB 3.8, parser, handshake, server and client. Build the interoperability tests.
 
 2. **VNC2 Security**
 
-   TLS 1.3, autenticação moderna, certificados e gerenciamento de sessões.
+   TLS 1.3, modern authentication, certificates and session management.
 
 3. **VNC2 Transport**
 
-   Implementar QUIC, fallback TCP e reconexão automática.
+   Implement QUIC, TCP fallback and automatic reconnection.
 
 4. **VNC2 Graphics**
 
-   Captura otimizada, transmissão incremental, codecs e adaptação de qualidade.
+   Optimized capture, incremental transmission, codecs and quality adaptation.
 
 5. **VNC2 Desktop**
 
-   Cliente Windows/Linux/macOS, múltiplos monitores, áudio e transferência de arquivos.
+   Windows/Linux/macOS client, multiple monitors, audio and file transfer.
 
 6. **VNC2 Ecosystem**
 
-   Cliente Web, Android, gerenciamento centralizado e infraestrutura de conexões remotas.
+   Web client, Android, centralized management and remote connection infrastructure.
 
-## **8. Minha visão: não criar apenas outro VNC**
+## **8. My vision: not just another VNC**
 
-Eu pensaria em construir uma tecnologia que pudesse competir com soluções como:
+I would think about building a technology that could compete with solutions such as:
 
 - RustDesk.
 - AnyDesk.
 - TeamViewer.
 - TigerVNC.
 
-Mas com um diferencial: **compatibilidade com o ecossistema VNC existente e uma arquitetura inteiramente moderna.**
+But with a differentiator: **compatibility with the existing VNC ecosystem and an entirely modern architecture.**
 
-## **9. Três decisões importantes para começar**
+## **9. Three important decisions to get started**
 
-Quero definir três características antes de desenharmos a especificação técnica do VNC2.
+I want to settle three characteristics before we design the VNC2 technical specification.
 
-**1. Compatibilidade**
+**1. Compatibility**
 
-Servidor e cliente compatíveis com VNC antigo
+Server and client compatible with old VNC
 
-Somente o cliente VNC2 conecta aos servidores antigos
+Only the VNC2 client connects to old servers
 
-Somente o servidor VNC2 aceita clientes antigos
+Only the VNC2 server accepts old clients
 
-**2. Arquitetura de comunicação**
+**2. Communication architecture**
 
-Híbrida: QUIC + TCP/TLS + P2P
+Hybrid: QUIC + TCP/TLS + P2P
 
-QUIC como transporte principal
+QUIC as the main transport
 
-TCP/TLS como transporte principal
+TCP/TLS as the main transport
 
-**3. Ambição do projeto**
+**3. Project ambition**
 
-Plataforma completa para competir com AnyDesk e RustDesk
+Complete platform to compete with AnyDesk and RustDesk
 
-Novo protocolo e implementação de referência
+New protocol and reference implementation
 
-Substituto leve e extremamente rápido do VNC
+Lightweight, extremely fast VNC replacement
 
-Definir arquitetura do VNC2&#x20;
+Define the VNC2 architecture&#x20;
 
-Minha preferência seria **compatibilidade nos dois sentidos, arquitetura híbrida e plataforma completa**.
+My preference would be **compatibility in both directions, hybrid architecture and a complete platform**.
 
-Eu gostaria de ver esse projeto nascer com uma especificação própria, documentação pública, protocolo versionado e implementação em Rust. Assim não seria apenas um fork do VNC: seria uma evolução real da tecnologia.
+I would like to see this project born with its own specification, public documentation, a versioned protocol and an implementation in Rust. That way it would not be just a VNC fork: it would be a real evolution of the technology.
 
-Vamos projetar o VNC2 com estas decisões: compatibilidade: client; arquitetura de transporte: hybrid; escopo: light. Elabore a arquitetura técnica e a especificação inicial.
+Let's design VNC2 with these decisions: compatibility: client; transport architecture: hybrid; scope: light. Write up the technical architecture and the initial specification.
 
-# **VNC2 — Arquitetura técnica e especificação inicial**
+# **VNC2: technical architecture and initial specification**
 
-Projeto iniciado
+Project started
 
-Versão 0.1 — Draft
+Version 0.1 (draft)
 
 Rust
 
-Minha proposta é desenvolver o VNC2 como um cliente remoto leve, de alto desempenho e compatível com o ecossistema VNC existente.
+My proposal is to develop VNC2 as a lightweight, high-performance remote client compatible with the existing VNC ecosystem.
 
-Uma decisão importante: **não vamos criar um novo servidor remoto nem um serviço de infraestrutura obrigatório.** O VNC2 será inicialmente um cliente que se conecta tanto a servidores VNC tradicionais quanto a servidores que futuramente ofereçam extensões VNC2.
+One important decision: **we will not create a new remote server or a mandatory infrastructure service.** VNC2 will initially be a client that connects both to traditional VNC servers and to servers that may offer VNC2 extensions in the future.
 
-Isso reduz bastante o escopo e permite entregar valor mais rapidamente.
+This greatly reduces the scope and makes it possible to deliver value faster.
 
-## **1. Definição do produto**
+## **1. Product definition**
 
 # **VNC2**
 
@@ -335,104 +335,104 @@ Modern Remote Desktop Client
 
 [blog.csdn.net](https://blog.csdn.net/qq_25601345/article/details/147920448?utm_source=chatgpt.com)
 
-**Objetivo**
+**Goal**
 
-Desenvolver um cliente de acesso remoto com baixa latência, consumo reduzido de recursos, segurança moderna e compatibilidade com servidores VNC tradicionais.
+Develop a remote access client with low latency, reduced resource usage, modern security and compatibility with traditional VNC servers.
 
-**Princípios do projeto**
+**Project principles**
 
-- Compatibilidade antes de inovação.
-- Segurança sem comprometer interoperabilidade.
-- Baixo consumo de CPU e memória.
-- Renderização fluida.
-- Arquitetura modular e extensível.
-- Nenhuma dependência obrigatória de nuvem.
+- Compatibility before innovation.
+- Security without compromising interoperability.
+- Low CPU and memory usage.
+- Smooth rendering.
+- Modular, extensible architecture.
+- No mandatory cloud dependency.
 
-### **Decisões consolidadas**
+### **Consolidated decisions**
 
-| Decisão                | Definição                     |
+| Decision               | Definition                    |
 | ---------------------- | ----------------------------- |
-| Compatibilidade        | Cliente VNC antigo e moderno  |
-| Transporte             | QUIC + TCP/TLS + P2P opcional |
-| Produto                | Cliente leve                  |
-| Linguagem principal    | Rust                          |
-| Interface              | Desktop nativa                |
-| Protocolo legado       | RFB 3.3 / 3.7 / 3.8           |
-| Protocolo moderno      | VNC2 Native, futuro           |
-| Infraestrutura central | Não obrigatória               |
+| Compatibility          | Old and modern VNC client     |
+| Transport              | QUIC + TCP/TLS + optional P2P |
+| Product                | Lightweight client            |
+| Main language          | Rust                          |
+| Interface              | Native desktop                |
+| Legacy protocol        | RFB 3.3 / 3.7 / 3.8           |
+| Modern protocol        | VNC2 Native, future           |
+| Central infrastructure | Not mandatory                 |
 
-## **2. Arquitetura geral**
+## **2. Overall architecture**
 
-A arquitetura será dividida em quatro camadas independentes.
+The architecture will be split into four independent layers.
 
 **VNC2 Desktop**
 
-Interface, gerenciamento de conexões, configurações e visualização remota
+Interface, connection management, settings and remote viewing
 
 **Presentation Engine**
 
-Renderização, framebuffer, atualização incremental, cursor e entrada de teclado/mouse
+Rendering, framebuffer, incremental updates, cursor and keyboard/mouse input
 
 **Protocol Engine**
 
-RFB Client, VNC2 Native Client, handshake, autenticação e negociação de recursos
+RFB Client, VNC2 Native Client, handshake, authentication and feature negotiation
 
 **Transport Engine**
 
-TCP, TLS 1.3, QUIC, gerenciamento de pacotes e reconexão
+TCP, TLS 1.3, QUIC, packet management and reconnection
 
-**Rede remota**
+**Remote network**
 
-VNC Server / futuro VNC2 Server / gateway compatível
+VNC Server / future VNC2 Server / compatible gateway
 
-A vantagem dessa arquitetura é que o motor gráfico não precisa conhecer os detalhes de comunicação do RFB ou do QUIC.
+The advantage of this architecture is that the graphics engine does not need to know the communication details of RFB or QUIC.
 
-O protocolo entrega atualizações de framebuffer. O motor gráfico decide como exibi-las.
+The protocol delivers framebuffer updates. The graphics engine decides how to display them.
 
-## **3. Compatibilidade com VNC tradicional**
+## **3. Compatibility with traditional VNC**
 
-Esta será a primeira grande funcionalidade do produto.
+This will be the first major feature of the product.
 
-O VNC2 será capaz de identificar automaticamente o protocolo oferecido pelo servidor e negociar a melhor opção disponível.
+VNC2 will be able to automatically identify the protocol offered by the server and negotiate the best available option.
 
-### **Fluxo de conexão**
+### **Connection flow**
 
-\#chatgpt-mermaid-\_r_23c\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_23c\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23c\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23c\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_23c\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_23c\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_23c\_ p{margin:0;}#chatgpt-mermaid-\_r_23c\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_23c\_ .label text,#chatgpt-mermaid-\_r_23c\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .node rect,#chatgpt-mermaid-\_r_23c\_ .node circle,#chatgpt-mermaid-\_r_23c\_ .node ellipse,#chatgpt-mermaid-\_r_23c\_ .node polygon,#chatgpt-mermaid-\_r_23c\_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .rough-node .label text,#chatgpt-mermaid-\_r_23c\_ .node .label text,#chatgpt-mermaid-\_r_23c\_ .image-shape .label,#chatgpt-mermaid-\_r_23c\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_23c\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .rough-node .label,#chatgpt-mermaid-\_r_23c\_ .node .label,#chatgpt-mermaid-\_r_23c\_ .image-shape .label,#chatgpt-mermaid-\_r_23c\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_23c\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_23c\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-\_r_23c\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_23c\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_23c\_ .icon-shape,#chatgpt-mermaid-\_r_23c\_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23c\_ .icon-shape p,#chatgpt-mermaid-\_r_23c\_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-\_r_23c\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_23c\_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_23c\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_23c\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23c\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23c\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_23c\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .node rect,#chatgpt-mermaid-\_r_23c\_ .node circle,#chatgpt-mermaid-\_r_23c\_ .node ellipse,#chatgpt-mermaid-\_r_23c\_ .node polygon,#chatgpt-mermaid-\_r_23c\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_23c\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_23c\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_23c\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Usuário informa IP e portaVNC2 inicia conexãoRecebe banner RFBVersão reconhecida?Handshake RFB 3.3Handshake RFB 3.7Handshake RFB 3.8Negociação VNC2Compatibilidade conservadoraNegociação de autenticaçãoQUIC ou TCP/TLSServerInitFramebuffer e eventosRenderização3.33.73.8Protocolo nativo futuroDesconhecida
+\#chatgpt-mermaid-\_r_23c\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_23c\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23c\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23c\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_23c\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_23c\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_23c\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_23c\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_23c\_ p{margin:0;}#chatgpt-mermaid-\_r_23c\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_23c\_ .label text,#chatgpt-mermaid-\_r_23c\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .node rect,#chatgpt-mermaid-\_r_23c\_ .node circle,#chatgpt-mermaid-\_r_23c\_ .node ellipse,#chatgpt-mermaid-\_r_23c\_ .node polygon,#chatgpt-mermaid-\_r_23c\_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .rough-node .label text,#chatgpt-mermaid-\_r_23c\_ .node .label text,#chatgpt-mermaid-\_r_23c\_ .image-shape .label,#chatgpt-mermaid-\_r_23c\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_23c\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .rough-node .label,#chatgpt-mermaid-\_r_23c\_ .node .label,#chatgpt-mermaid-\_r_23c\_ .image-shape .label,#chatgpt-mermaid-\_r_23c\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_23c\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_23c\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-\_r_23c\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_23c\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23c\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_23c\_ .icon-shape,#chatgpt-mermaid-\_r_23c\_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23c\_ .icon-shape p,#chatgpt-mermaid-\_r_23c\_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-\_r_23c\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_23c\_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23c\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_23c\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_23c\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_23c\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23c\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23c\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23c\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_23c\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_23c\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .node rect,#chatgpt-mermaid-\_r_23c\_ .node circle,#chatgpt-mermaid-\_r_23c\_ .node ellipse,#chatgpt-mermaid-\_r_23c\_ .node polygon,#chatgpt-mermaid-\_r_23c\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_23c\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_23c\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_23c\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_23c\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23c\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}User enters IP and portVNC2 starts connectionReceives RFB bannerVersion recognized?Handshake RFB 3.3Handshake RFB 3.7Handshake RFB 3.8VNC2 negotiationConservative compatibilityAuthentication negotiationQUIC or TCP/TLSServerInitFramebuffer and eventsRendering3.33.73.8Future native protocolUnknown
 
-O cliente deve implementar corretamente as diferenças de handshake entre RFB 3.3, 3.7 e 3.8.
+The client must correctly implement the handshake differences between RFB 3.3, 3.7 and 3.8.
 
-Não devemos inventar uma versão RFB 3.9. A própria RFC 6143 explica que versões desconhecidas podem ser interpretadas como 3.3 e recomenda utilizar extensões negociáveis para evolução do protocolo.&#x20;
+We must not invent an RFB 3.9 version. RFC 6143 itself explains that unknown versions may be interpreted as 3.3 and recommends using negotiable extensions to evolve the protocol.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://www.rfc-editor.org&sz=32)
 
 RFC Editor+1
 
-### **Encodings suportados**
+### **Supported encodings**
 
-Eu implementaria inicialmente:
+I would implement initially:
 
-| Encoding               | Finalidade                                      | Prioridade |
+| Encoding               | Purpose                                         | Priority   |
 | ---------------------- | ----------------------------------------------- | ---------- |
-| Raw                    | Compatibilidade universal                       | P0         |
-| CopyRect               | Reaproveitamento de regiões da tela             | P0         |
-| Hextile                | Compressão por blocos                           | P0         |
-| ZRLE                   | Compressão eficiente                            | P0         |
-| Tight                  | Melhor compressão em implementações compatíveis | P1         |
-| Cursor pseudo-encoding | Cursor independente                             | P1         |
-| DesktopSize            | Mudança de resolução                            | P1         |
-| ExtendedDesktopSize    | Layout de monitores                             | P2         |
+| Raw                    | Universal compatibility                         | P0         |
+| CopyRect               | Reuse of screen regions                         | P0         |
+| Hextile                | Block-based compression                         | P0         |
+| ZRLE                   | Efficient compression                           | P0         |
+| Tight                  | Better compression on compatible implementations | P1        |
+| Cursor pseudo-encoding | Independent cursor                              | P1         |
+| DesktopSize            | Resolution change                               | P1         |
+| ExtendedDesktopSize    | Monitor layout                                  | P2         |
 
-A prioridade P0 representa o conjunto inicial para obter um cliente funcional. P1 e P2 entram após a estabilização do núcleo.
+Priority P0 is the initial set needed for a working client. P1 and P2 come after the core stabilizes.
 
-**Importante:** o cliente não deve anunciar suporte a um encoding ou pseudo-encoding antes de implementar integralmente seu tratamento. Isso evita incompatibilidades silenciosas.
+**Important:** the client must not advertise support for an encoding or pseudo-encoding before fully implementing its handling. This avoids silent incompatibilities.
 
-## **4. Arquitetura de transporte híbrida**
+## **4. Hybrid transport architecture**
 
-Aqui está uma das decisões mais importantes.
+This is one of the most important decisions.
 
-Não devemos tentar utilizar QUIC para conectar diretamente a servidores VNC antigos. Eles não sabem falar QUIC.
+We should not try to use QUIC to connect directly to old VNC servers. They do not speak QUIC.
 
-O transporte será selecionado de acordo com a capacidade do destino.
+The transport will be selected according to the capability of the destination.
 
 ## **Transport Engine**
 
@@ -440,185 +440,185 @@ O transporte será selecionado de acordo com a capacidade do destino.
 
 TCP
 
-Conexões com TightVNC, TigerVNC e demais servidores tradicionais.
+Connections to TightVNC, TigerVNC and other traditional servers.
 
 **VNC2 Native**
 
 QUIC / UDP
 
-Conexões com servidores futuros que implementem o protocolo VNC2.
+Connections to future servers that implement the VNC2 protocol.
 
 **Fallback**
 
 TCP + TLS 1.3
 
-Transporte moderno alternativo quando QUIC estiver bloqueado, desde que o servidor suporte TLS.
+Alternative modern transport when QUIC is blocked, provided the server supports TLS.
 
-### **Por que QUIC?**
+### **Why QUIC?**
 
-O QUIC oferece:
+QUIC offers:
 
-- Streams independentes.
-- Criptografia integrada.
-- Controle de congestionamento.
-- Recuperação de perdas.
-- Migração de conexão entre redes.
+- Independent streams.
+- Built-in encryption.
+- Congestion control.
+- Loss recovery.
+- Connection migration across networks.
 
-Isso é especialmente interessante quando o usuário troca de Wi-Fi para outra rede sem querer perder a sessão.&#x20;
+This is especially interesting when the user switches from Wi-Fi to another network without wanting to lose the session.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://www.rfc-editor.org&sz=32)
 
 RFC Editor+1
 
-Para o VNC2, eu utilizaria:
+For VNC2, I would use:
 
-- Stream de controle.
-- Stream de entrada (mouse e teclado).
-- Stream de atualizações gráficas.
-- Stream de metadados.
+- Control stream.
+- Input stream (mouse and keyboard).
+- Graphics update stream.
+- Metadata stream.
 
-Uma observação de engenharia: QUIC não garante automaticamente menor latência que TCP. A vantagem está principalmente na multiplexação, estabelecimento de conexão, migração e isolamento de perdas entre streams. Precisaremos medir.
+An engineering note: QUIC does not automatically guarantee lower latency than TCP. The advantage lies mainly in multiplexing, connection establishment, migration and loss isolation between streams. We will need to measure.
 
-### **E quanto à segurança dos servidores antigos?**
+### **What about the security of old servers?**
 
-Precisamos ser transparentes aqui.
+We need to be transparent here.
 
-O cliente VNC2 não consegue adicionar criptografia automaticamente a uma conexão RFB tradicional sem algum mecanismo compatível no servidor ou um túnel intermediário.
+The VNC2 client cannot automatically add encryption to a traditional RFB connection without some compatible mechanism on the server or an intermediate tunnel.
 
-Por isso, para servidores antigos, ofereceremos:
+That is why, for old servers, we will offer:
 
-1. Conexão RFB direta, com alerta de segurança.
-2. RFB encapsulado em túnel SSH.
-3. RFB através de VPN.
-4. TLS quando houver suporte compatível do servidor.
+1. Direct RFB connection, with a security warning.
+2. RFB wrapped in an SSH tunnel.
+3. RFB over a VPN.
+4. TLS when the server has compatible support.
 
-A conexão direta não será apresentada como segura apenas porque o cliente é moderno.
+The direct connection will not be presented as secure just because the client is modern.
 
-## **5. Motor gráfico: onde vamos ganhar desempenho**
+## **5. Graphics engine: where we gain performance**
 
-Este é provavelmente o componente mais importante para a experiência do usuário.
+This is probably the most important component for the user experience.
 
-Eu evitaria transformar tudo em vídeo.
+I would avoid turning everything into video.
 
-O VNC2 deve trabalhar com framebuffer incremental, aproveitando o que o protocolo já oferece de melhor.
+VNC2 should work with an incremental framebuffer, taking advantage of the best the protocol already offers.
 
-### **Pipeline gráfico**
+### **Graphics pipeline**
 
 \#chatgpt-mermaid-\_r_23p\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_23p\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23p\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23p\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_23p\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_23p\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_23p\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_23p\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_23p\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_23p\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23p\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23p\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_23p\_ p{margin:0;}#chatgpt-mermaid-\_r_23p\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_23p\_ .label text,#chatgpt-mermaid-\_r_23p\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .node rect,#chatgpt-mermaid-\_r_23p\_ .node circle,#chatgpt-mermaid-\_r_23p\_ .node ellipse,#chatgpt-mermaid-\_r_23p\_ .node polygon,#chatgpt-mermaid-\_r_23p\_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .rough-node .label text,#chatgpt-mermaid-\_r_23p\_ .node .label text,#chatgpt-mermaid-\_r_23p\_ .image-shape .label,#chatgpt-mermaid-\_r_23p\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_23p\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .rough-node .label,#chatgpt-mermaid-\_r_23p\_ .node .label,#chatgpt-mermaid-\_r_23p\_ .image-shape .label,#chatgpt-mermaid-\_r_23p\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_23p\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_23p\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23p\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23p\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_23p\_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23p\_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23p\_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23p\_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-\_r_23p\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_23p\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23p\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_23p\_ .icon-shape,#chatgpt-mermaid-\_r_23p\_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_23p\_ .icon-shape p,#chatgpt-mermaid-\_r_23p\_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-\_r_23p\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_23p\_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_23p\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_23p\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_23p\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_23p\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_23p\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_23p\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_23p\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23p\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_23p\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23p\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23p\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23p\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_23p\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_23p\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .node rect,#chatgpt-mermaid-\_r_23p\_ .node circle,#chatgpt-mermaid-\_r_23p\_ .node ellipse,#chatgpt-mermaid-\_r_23p\_ .node polygon,#chatgpt-mermaid-\_r_23p\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_23p\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_23p\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_23p\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_23p\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23p\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Network PacketsProtocol DecoderRectangle DecoderFramebufferDirty Region TrackerGPU RendererDisplay
 
-O funcionamento será:
+It will work like this:
 
-1. Receber os retângulos modificados.
-2. Decodificar os dados.
-3. Atualizar apenas as regiões correspondentes.
-4. Marcar as regiões como alteradas.
-5. Atualizar as texturas da GPU.
-6. Renderizar somente quando necessário.
+1. Receive the modified rectangles.
+2. Decode the data.
+3. Update only the corresponding regions.
+4. Mark the regions as changed.
+5. Update the GPU textures.
+6. Render only when necessary.
 
-### **Estratégia de renderização**
+### **Rendering strategy**
 
-Minha recomendação:
+My recommendation:
 
 - GPU via wgpu.
-- Renderização por textura.
-- Atualização parcial das texturas.
-- Buffer de pixels reutilizável.
-- Conversão de formatos otimizada.
-- Redução de cópias entre memória e GPU.
-- VSync configurável.
+- Texture-based rendering.
+- Partial texture updates.
+- Reusable pixel buffer.
+- Optimized format conversion.
+- Fewer copies between memory and GPU.
+- Configurable VSync.
 
-Também implementaria um sistema de FPS adaptativo.
+I would also implement an adaptive FPS system.
 
-| Condição               | Comportamento                        |
+| Condition              | Behavior                             |
 | ---------------------- | ------------------------------------ |
-| Tela parada            | Não renderizar frames desnecessários |
-| Texto sendo atualizado | Atualizar regiões modificadas        |
-| Movimento intenso      | Agrupar atualizações                 |
-| Rede congestionada     | Reduzir frequência de atualização    |
-| Rede estável           | Aproveitar a capacidade disponível   |
+| Idle screen            | Do not render unnecessary frames     |
+| Text being updated     | Update modified regions              |
+| Heavy motion           | Batch updates                        |
+| Congested network      | Reduce update frequency              |
+| Stable network         | Use the available capacity           |
 
-Uma ressalva: servidores RFB tradicionais podem enviar atualizações em ritmos diferentes. Portanto, 60 FPS será uma capacidade do renderizador, não uma promessa de que qualquer servidor entregará 60 atualizações por segundo.
+One caveat: traditional RFB servers may send updates at different rates. So 60 FPS will be a capability of the renderer, not a promise that any server will deliver 60 updates per second.
 
-## **6. Especificação do VNC2 Native**
+## **6. VNC2 Native specification**
 
-Mesmo que a primeira versão seja focada em RFB, já devemos reservar uma arquitetura para o protocolo moderno.
+Even if the first version focuses on RFB, we should already reserve an architecture for the modern protocol.
 
-Proponho a seguinte identificação:
+I propose the following identification:
 
-**Identificação do protocolo**
+**Protocol identification**
 
 # **VNC2**
 
-Protocolo nativo — versão 1.0
+Native protocol, version 1.0
 
 **Magic bytes**
 
 # **VNC2**
 
-Assinatura lógica de identificação. A negociação deverá ocorrer por endpoint e transporte próprios, não tentando interpretar um banner RFB como VNC2.
+Logical identification signature. Negotiation should happen over its own endpoint and transport, not by trying to interpret an RFB banner as VNC2.
 
-### **Modelo de mensagens**
+### **Message model**
 
-Todas as mensagens nativas terão:
+All native messages will have:
 
-| Campo   | Tamanho  | Descrição           |
+| Field   | Size     | Description         |
 | ------- | -------- | ------------------- |
-| Version | 2 bytes  | Versão do protocolo |
-| Type    | 2 bytes  | Tipo de mensagem    |
-| Flags   | 2 bytes  | Flags de controle   |
-| Length  | 4 bytes  | Tamanho do payload  |
-| Payload | Variável | Dados da mensagem   |
+| Version | 2 bytes  | Protocol version    |
+| Type    | 2 bytes  | Message type        |
+| Flags   | 2 bytes  | Control flags       |
+| Length  | 4 bytes  | Payload size        |
+| Payload | Variable | Message data        |
 
-Todos os campos numéricos utilizarão Big Endian.
+All numeric fields will use Big Endian.
 
-### **Tipos de mensagem iniciais**
+### **Initial message types**
 
-| Código | Mensagem      | Direção            |
+| Code   | Message       | Direction          |
 | ------ | ------------- | ------------------ |
-| 0x0001 | CLIENT_HELLO  | Cliente → servidor |
-| 0x0002 | SERVER_HELLO  | Servidor → cliente |
-| 0x0003 | AUTH_REQUEST  | Cliente → servidor |
-| 0x0004 | AUTH_RESULT   | Servidor → cliente |
-| 0x0010 | DISPLAY_INFO  | Servidor → cliente |
-| 0x0011 | FRAME_UPDATE  | Servidor → cliente |
-| 0x0012 | FRAME_ACK     | Cliente → servidor |
-| 0x0020 | INPUT_EVENT   | Cliente → servidor |
-| 0x0021 | CURSOR_UPDATE | Servidor → cliente |
-| 0x00FF | CLOSE         | Ambos              |
+| 0x0001 | CLIENT_HELLO  | Client → server    |
+| 0x0002 | SERVER_HELLO  | Server → client    |
+| 0x0003 | AUTH_REQUEST  | Client → server    |
+| 0x0004 | AUTH_RESULT   | Server → client    |
+| 0x0010 | DISPLAY_INFO  | Server → client    |
+| 0x0011 | FRAME_UPDATE  | Server → client    |
+| 0x0012 | FRAME_ACK     | Client → server    |
+| 0x0020 | INPUT_EVENT   | Client → server    |
+| 0x0021 | CURSOR_UPDATE | Server → client    |
+| 0x00FF | CLOSE         | Both               |
 
-Esta é uma proposta inicial, ainda não uma especificação definitiva de wire protocol.
+This is an initial proposal, not yet a final wire protocol specification.
 
-**Uma regra importante:** não desenvolveremos criptografia própria. No QUIC, a proteção será fornecida pelo próprio transporte. No TCP, utilizaremos TLS moderno.
+**An important rule:** we will not develop our own cryptography. With QUIC, protection will be provided by the transport itself. With TCP, we will use modern TLS.
 
-O protocolo nativo também terá limites de tamanho, validação de mensagens, negociação explícita de capacidades e proteção contra mensagens malformadas.
+The native protocol will also have size limits, message validation, explicit capability negotiation and protection against malformed messages.
 
-## **7. Stack tecnológico definitivo**
+## **7. Final technology stack**
 
-Para manter o produto realmente leve, eu faria uma escolha um pouco diferente de uma aplicação convencional React + Electron.
+To keep the product truly lightweight, I would make a choice a bit different from a conventional React + Electron application.
 
-**Minha recomendação é Rust nativo com egui e wgpu.**
+**My recommendation is native Rust with egui and wgpu.**
 
-| Componente        | Tecnologia            |
+| Component         | Technology            |
 | ----------------- | --------------------- |
-| Linguagem         | Rust                  |
-| Interface desktop | egui                  |
-| Renderização      | wgpu                  |
-| Janela e eventos  | winit                 |
-| Comunicação TCP   | Tokio                 |
+| Language          | Rust                  |
+| Desktop UI        | egui                  |
+| Rendering         | wgpu                  |
+| Window and events | winit                 |
+| TCP communication | Tokio                 |
 | TLS               | Rustls                |
 | QUIC              | Quinn                 |
-| Protocolo RFB     | Implementação própria |
-| Compressão        | flate2 / ZRLE         |
-| Buffer gráfico    | Bytes / Vec           |
-| Configurações     | TOML                  |
+| RFB protocol      | Own implementation    |
+| Compression       | flate2 / ZRLE         |
+| Graphics buffer   | Bytes / Vec           |
+| Configuration     | TOML                  |
 | Logs              | tracing               |
-| Testes            | cargo test            |
+| Tests             | cargo test            |
 
-Essa combinação evita depender de um navegador embutido para renderizar a interface e mantém o controle do processamento gráfico no Rust.
+This combination avoids depending on an embedded browser to render the interface and keeps control of graphics processing in Rust.
 
-### **Organização do repositório**
+### **Repository layout**
 
-Eu utilizaria um workspace Cargo:
+I would use a Cargo workspace:
 
 ```
 vnc2/
@@ -676,217 +676,217 @@ vnc2/
     └── security/
 ```
 
-A separação é intencional: futuramente poderemos reutilizar o `vnc2-rfb` em outras interfaces, sem reescrever o protocolo.
+The separation is intentional: in the future we can reuse `vnc2-rfb` in other interfaces without rewriting the protocol.
 
-## **8. Segurança e proteção contra falhas**
+## **8. Security and protection against failures**
 
-O cliente estará processando dados recebidos de máquinas remotas. Portanto, precisamos tratar o parser como uma superfície de ataque.
+The client will be processing data received from remote machines. So we need to treat the parser as an attack surface.
 
-Estabeleceria estas regras desde o primeiro commit:
+I would establish these rules from the first commit:
 
-| Controle            | Requisito                                              |
+| Control             | Requirement                                            |
 | ------------------- | ------------------------------------------------------ |
-| Buffer overflow     | Evitar por construção, usando Rust                     |
-| Mensagens inválidas | Rejeitar                                               |
-| Payload gigante     | Limites configuráveis e obrigatórios                   |
-| Descompressão       | Limite de saída e proteção contra bombas de compressão |
-| Inteiros            | Verificação de overflow                                |
-| Certificados TLS    | Validar identidade e cadeia                            |
-| Autenticação        | Nunca registrar senhas                                 |
-| Logs                | Não registrar conteúdo sensível                        |
-| Dependências        | Auditoria de vulnerabilidades                          |
-| Reconexão           | Limite de tentativas e backoff                         |
+| Buffer overflow     | Avoid by construction, using Rust                      |
+| Invalid messages    | Reject                                                 |
+| Huge payload        | Configurable and mandatory limits                      |
+| Decompression       | Output limit and protection against compression bombs  |
+| Integers            | Overflow checking                                      |
+| TLS certificates    | Validate identity and chain                            |
+| Authentication      | Never log passwords                                    |
+| Logs                | Do not log sensitive content                           |
+| Dependencies        | Vulnerability auditing                                 |
+| Reconnection        | Retry limit and backoff                                |
 
-Também adotaria:
+I would also adopt:
 
-- `cargo audit` para vulnerabilidades conhecidas.
-- `cargo deny` para políticas de dependências e licenças.
-- Fuzzing dos parsers RFB.
-- Testes com mensagens truncadas, corrompidas e malformadas.
-- Testes de memória e concorrência.
+- `cargo audit` for known vulnerabilities.
+- `cargo deny` for dependency and license policies.
+- Fuzzing of the RFB parsers.
+- Tests with truncated, corrupted and malformed messages.
+- Memory and concurrency tests.
 
-Um detalhe importante: o cliente não deve aceitar silenciosamente certificados inválidos, nem permitir downgrade de uma conexão moderna para uma conexão insegura.
+An important detail: the client must not silently accept invalid certificates, nor allow downgrading a modern connection to an insecure one.
 
-## **9. Escopo da primeira versão — VNC2 0.1**
+## **9. Scope of the first version: VNC2 0.1**
 
-Não começaria por QUIC, vídeo ou recursos sofisticados.
+I would not start with QUIC, video or sophisticated features.
 
-Primeiro precisamos provar que o núcleo funciona.
+First we need to prove that the core works.
 
-**VNC2 0.1 — MVP**
+**VNC2 0.1: MVP**
 
-Escopo proposto
+Proposed scope
 
-Objetivo: conectar a servidores VNC tradicionais e oferecer uma experiência desktop estável.
+Goal: connect to traditional VNC servers and offer a stable desktop experience.
 
-0 de 14 tarefas
+0 of 14 tasks
 
 **0%**
 
-**Infraestrutura**
+**Infrastructure**
 
-Workspace Rust e crates
+Rust workspace and crates
 
-Configuração de logs e erros
+Logging and error setup
 
-CI e testes automatizados
+CI and automated tests
 
-**Protocolo**
+**Protocol**
 
-Handshake RFB 3.3 / 3.7 / 3.8
+RFB 3.3 / 3.7 / 3.8 handshake
 
-Autenticação e negociação de segurança
+Authentication and security negotiation
 
-Raw, CopyRect e Hextile
+Raw, CopyRect and Hextile
 
-ZRLE e formatos de pixel
+ZRLE and pixel formats
 
-**Experiência**
+**Experience**
 
-Janela de conexão por IP e porta
+Connection window by IP and port
 
-Visualização do framebuffer
+Framebuffer display
 
-Mouse e teclado
+Mouse and keyboard
 
-Redimensionamento e escala
+Resizing and scaling
 
-**Qualidade**
+**Quality**
 
-Testes com TigerVNC e TightVNC
+Tests with TigerVNC and TightVNC
 
-Tratamento de desconexões
+Disconnection handling
 
-Medição de CPU, RAM e latência
+CPU, RAM and latency measurement
 
-### **O que ficará fora da 0.1**
+### **What will be left out of 0.1**
 
-- Servidor VNC2 próprio.
-- QUIC funcional.
-- Codec H.264/AV1.
-- Áudio remoto.
-- Transferência de arquivos.
-- Cliente Android.
-- Infraestrutura de relay.
-- Gerenciamento empresarial.
+- Own VNC2 server.
+- Working QUIC.
+- H.264/AV1 codec.
+- Remote audio.
+- File transfer.
+- Android client.
+- Relay infrastructure.
+- Enterprise management.
 
-Não é porque não são importantes. É porque o núcleo precisa ser confiável primeiro.
+Not because they are unimportant. It is because the core has to be reliable first.
 
-## **10. Critérios de aceitação e desempenho**
+## **10. Acceptance and performance criteria**
 
-Precisamos de metas mensuráveis, não apenas a sensação de que ficou rápido.
+We need measurable goals, not just the feeling that it got fast.
 
-Proponho estes objetivos iniciais para o MVP:
+I propose these initial goals for the MVP:
 
-| Indicador                   | Meta inicial                   |
+| Indicator                   | Initial goal                   |
 | --------------------------- | ------------------------------ |
-| Inicialização do aplicativo | Até 2 segundos                 |
-| Memória em idle             | Até 100 MB                     |
-| CPU em tela estática        | Próxima de 0%                  |
-| Renderização                | Até 60 FPS, conforme servidor  |
-| Atualização gráfica         | Incremental                    |
-| Vazamento de memória        | Zero                           |
-| Travamento de interface     | Zero durante operações de rede |
-| Compatibilidade             | RFB 3.3, 3.7 e 3.8             |
+| Application startup         | Up to 2 seconds                |
+| Idle memory                 | Up to 100 MB                   |
+| CPU on a static screen      | Close to 0%                    |
+| Rendering                   | Up to 60 FPS, server permitting |
+| Graphics updates            | Incremental                    |
+| Memory leaks                | Zero                           |
+| UI freezes                  | Zero during network operations |
+| Compatibility               | RFB 3.3, 3.7 and 3.8           |
 
-São metas de engenharia, ainda não resultados medidos. Precisaremos estabelecer máquinas e condições de benchmark.
+These are engineering goals, not yet measured results. We will need to define benchmark machines and conditions.
 
-### **Matriz de testes**
+### **Test matrix**
 
-Eu utilizaria pelo menos estes servidores:
+I would use at least these servers:
 
 [File:TigerVNC logo.svg - Wikimedia Commons](https://images.openai.com/static-rsc-4/TA49zUQseXUGsaNJT1buWuz9AzXek29n77sagdF0L1CYsM32RPjEU3DRFzMN5xvzUrZ_tCDblrr8eVeqindhTkr4j7g96w-D2yLH5jQjPcrI8HJg63eLMC0jcyOnQkqFNm7Xmwf2u8uYobK1LT9-_5ScDCePU4WmvEzeEl_eE9g?purpose=inline)
 
 **TigerVNC**
 
-Compatibilidade RFB e testes de desempenho.
+RFB compatibility and performance tests.
 
-Prioridade
+Priority
 
 [File:Tightvnc-logo-new.svg - Wikimedia Commons](https://images.openai.com/static-rsc-4/Y0pNnh30k1GhQ7yDPPgALaLF7GGRI6BokmCPZxwNfMmQl9rVB-oXpZw4hxFFEwuFKHQzCHTvqA53tSOqi45Oqtc_LsmbB3DscKpBVlJhUECwPlPjrwf5rnhh6uAnLMzXgtuAkirQ46-9nBaUPZmahu8P8SPor7plFdOwKh7RPbI?purpose=inline)
 
 **TightVNC**
 
-Autenticação e encodings adicionais.
+Authentication and additional encodings.
 
-Prioridade
+Priority
 
 [RealVNC Connect 2026 Pricing, Features, Reviews & Alternatives | GetApp](https://images.openai.com/static-rsc-4/DSJLe2o2cLPrBJV_wyoJWNKaurEjkVMoIpdHSxF8LjMWIZ0hW6qVY-YUL9YWpTRoDmwjYnXiD2pi8BcxoANW0baHk8isEEJCXp4jM4J13QdanxA-qDjpOvDKahbPZhKMu-5f4wik2CmJZoxwkvQVmwLJHoipgBQws27DmkMxQ7A?purpose=inline)
 
 **RealVNC**
 
-Interoperabilidade e particularidades de implementação.
+Interoperability and implementation quirks.
 
-Posterior
+Later
 
-## **11. Roadmap evolutivo**
+## **11. Evolution roadmap**
 
-1.  Fase 1
+1.  Phase 1
 
-    **VNC2 0.1 — Legacy Client**
+    **VNC2 0.1: Legacy Client**
 
-    Cliente RFB funcional, interface, teclado, mouse e framebuffer.
+    Working RFB client, interface, keyboard, mouse and framebuffer.
 
-2.  **VNC2 0.2 — Graphics Optimization**
+2.  **VNC2 0.2: Graphics Optimization**
 
-    Otimização de CPU, memória, GPU, renderização e compressão.
+    CPU, memory, GPU, rendering and compression optimization.
 
-3.  **VNC2 0.3 — Security & Transport**
+3.  **VNC2 0.3: Security & Transport**
 
-    TLS, QUIC, certificados e conexões modernas com endpoints compatíveis.
+    TLS, QUIC, certificates and modern connections with compatible endpoints.
 
-4.  **VNC2 0.4 — Native Protocol**
+4.  **VNC2 0.4: Native Protocol**
 
-    Cliente VNC2 Native e implementação final da especificação de mensagens.
+    VNC2 Native client and final implementation of the message specification.
 
-5.  **VNC2 1.0 — Stable Release**
+5.  **VNC2 1.0: Stable Release**
 
-    Estabilidade, documentação, interoperabilidade e distribuição multiplataforma.
+    Stability, documentation, interoperability and cross-platform distribution.
 
-## **12. Minha recomendação final**
+## **12. My final recommendation**
 
-Eu faria três escolhas que considero fundamentais:
+I would make three choices that I consider fundamental:
 
-1. **Não reinventar o RFB:** implementar corretamente o padrão existente e aproveitar o ecossistema.
-2. **Não desenvolver codec próprio:** usar tecnologias consolidadas e concentrar nossa engenharia no transporte, framebuffer e renderização.
-3. **Não colocar dependência de nuvem:** o VNC2 deve funcionar diretamente por IP, sem cadastro, conta ou servidor central obrigatório.
+1. **Do not reinvent RFB:** implement the existing standard correctly and take advantage of the ecosystem.
+2. **Do not develop our own codec:** use established technologies and focus our engineering on transport, framebuffer and rendering.
+3. **Do not add a cloud dependency:** VNC2 must work directly over IP, with no mandatory sign-up, account or central server.
 
-O QUIC e o TLS devem ser implementados usando bibliotecas consolidadas, e a especificação nativa deve ser revisada antes de congelarmos seus códigos e estruturas.&#x20;
+QUIC and TLS should be implemented using established libraries, and the native specification should be reviewed before we freeze its codes and structures.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://www.rfc-editor.org&sz=32)
 
 RFC Editor+2
 
-**Minha visão é construir um software pequeno, rápido e tecnicamente muito bem feito.** Não precisamos competir com todas as funcionalidades do AnyDesk. Precisamos fazer acesso remoto excepcionalmente bem.
+**My vision is to build small, fast and technically very well made software.** We do not need to compete with every AnyDesk feature. We need to do remote access exceptionally well.
 
-### **Próximo passo: transformar a arquitetura em código**
+### **Next step: turning the architecture into code**
 
-Eu começaria pelo `vnc2-rfb`, porque ele é o coração da compatibilidade.
+I would start with `vnc2-rfb`, because it is the heart of compatibility.
 
-A primeira entrega de engenharia seria:
+The first engineering deliverable would be:
 
-- Workspace Cargo compilável.
-- Parser do handshake RFB.
-- Máquina de estados da conexão.
-- Negociação das versões 3.3, 3.7 e 3.8.
-- Parser das mensagens ServerInit.
-- Testes automatizados com fixtures de protocolo.
+- A Cargo workspace that compiles.
+- RFB handshake parser.
+- Connection state machine.
+- Negotiation of versions 3.3, 3.7 and 3.8.
+- ServerInit message parser.
+- Automated tests with protocol fixtures.
 
-Depois disso, conectamos o framebuffer e começamos a visualizar uma máquina remota.
+After that, we hook up the framebuffer and start viewing a remote machine.
 
-**Uma última decisão de produto:** eu manteria o nome VNC2 provisoriamente, até verificarmos disponibilidade de marca e domínio. O nome técnico do protocolo pode ser independente da marca comercial.
+**One last product decision:** I would keep the name VNC2 provisionally, until we check trademark and domain availability. The technical name of the protocol can be independent of the commercial brand.
 
-Eu vou fazer um projeto (OpenVNC) re-implementar o VNC do 0.
-Código aberto, mais rápido e mais seguro! sustentado pela comunidade.
-Qual a melhor licença para usar no repo? MIT mesmo?
-E a tecnologia? GO? RUST?
-Tem que ser portável para todas as linguagens!
+I am going to start a project (OpenVNC) to reimplement VNC from scratch.
+Open source, faster and more secure! Backed by the community.
+What is the best license to use in the repo? MIT after all?
+And the technology? GO? RUST?
+It has to be portable to every language!
 
-Andréa, agora o projeto ganhou uma identidade muito melhor: **OpenVNC**.
+Andréa, now the project has a much better identity: **OpenVNC**.
 
-E vou fazer uma recomendação importante: se a intenção é criar um projeto aberto, mantido pela comunidade, que possa ser incorporado em produtos comerciais, sistemas operacionais, aplicações e outras linguagens, eu escolheria uma arquitetura diferente daquela de um simples cliente VNC.
+And I will make an important recommendation: if the intent is to create an open project, maintained by the community, that can be embedded in commercial products, operating systems, applications and other languages, I would choose an architecture different from that of a simple VNC client.
 
-Minha recomendação é:
+My recommendation is:
 
 # **OpenVNC**
 
@@ -898,143 +898,143 @@ Cross-platform
 
 Community-driven
 
-**Licença:** Apache License 2.0
+**License:** Apache License 2.0
 
-**Implementação de referência:** Rust
+**Reference implementation:** Rust
 
-**Interface universal:** C ABI + protocolo documentado
+**Universal interface:** C ABI + documented protocol
 
-**Linguagens:** Rust, Go, C, C++, Python, Java, C#, JavaScript e outras.
+**Languages:** Rust, Go, C, C++, Python, Java, C#, JavaScript and others.
 
-Vamos separar três coisas que são frequentemente confundidas:
+Let us separate three things that are often confused:
 
-1. A linguagem utilizada para implementar o OpenVNC.
-2. O protocolo de comunicação entre computadores.
-3. A API que permite outras linguagens integrarem o OpenVNC.
+1. The language used to implement OpenVNC.
+2. The communication protocol between computers.
+3. The API that lets other languages integrate OpenVNC.
 
-O protocolo não deve depender de Rust, Go ou qualquer outra linguagem.
+The protocol must not depend on Rust, Go or any other language.
 
-# **1. Qual licença escolher?**
+# **1. Which license to choose?**
 
-Eu escolheria **Apache License 2.0**, em vez de MIT.
+I would choose the **Apache License 2.0** instead of MIT.
 
-As duas são permissivas e permitem utilização comercial, modificações, distribuição e integração em produtos proprietários.
+Both are permissive and allow commercial use, modification, distribution and integration into proprietary products.
 
-Mas existe uma diferença importante para um projeto de infraestrutura de software.
+But there is an important difference for a software infrastructure project.
 
-| Critério                       | MIT         | Apache 2.0                                        |
+| Criterion                      | MIT         | Apache 2.0                                        |
 | ------------------------------ | ----------- | ------------------------------------------------- |
-| Código aberto                  | Sim         | Sim                                               |
-| Uso comercial                  | Sim         | Sim                                               |
-| Modificação                    | Sim         | Sim                                               |
-| Redistribuição                 | Sim         | Sim                                               |
-| Integração em software fechado | Sim         | Sim                                               |
-| Aviso de copyright             | Sim         | Sim                                               |
-| Concessão expressa de patentes | Não         | Sim                                               |
-| Regras sobre alterações        | Não exige   | Exige informar alterações em arquivos modificados |
-| Complexidade                   | Muito baixa | Moderada                                          |
+| Open source                    | Yes         | Yes                                               |
+| Commercial use                 | Yes         | Yes                                               |
+| Modification                   | Yes         | Yes                                               |
+| Redistribution                 | Yes         | Yes                                               |
+| Integration in closed software | Yes         | Yes                                               |
+| Copyright notice               | Yes         | Yes                                               |
+| Express patent grant           | No          | Yes                                               |
+| Rules about changes            | Not required | Requires stating changes in modified files       |
+| Complexity                     | Very low    | Moderate                                          |
 
-A Apache 2.0 inclui concessão expressa de direitos de patente pelos contribuidores, além de regras relacionadas à revogação dessa concessão em determinadas disputas judiciais.&#x20;
+Apache 2.0 includes an express grant of patent rights by contributors, plus rules on revoking that grant in certain lawsuits.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://apache.org&sz=32)
 
 Apache Software Foundation+2
 
-**Por que isso importa?**
+**Why does this matter?**
 
-Imagine que uma empresa utilize o OpenVNC dentro de seu produto comercial. Ela precisa ter clareza sobre os direitos de uso, inclusive em relação às patentes cobertas pela licença.
+Imagine a company uses OpenVNC inside its commercial product. It needs clarity about its usage rights, including with respect to the patents covered by the license.
 
-A MIT não oferece a mesma concessão expressa.
+MIT does not offer the same express grant.
 
-### **Minha recomendação**
+### **My recommendation**
 
-Escolha recomendada
+Recommended choice
 
-**Apache-2.0 para todo o código do OpenVNC.**
+**Apache-2.0 for all OpenVNC code.**
 
-Eu também adotaria:
+I would also adopt:
 
-- Documentação: CC BY 4.0.
-- Exemplos de configuração: Apache-2.0.
-- Especificação do protocolo: Apache-2.0.
-- Marca OpenVNC: política de marca própria, independente da licença de código.
+- Documentation: CC BY 4.0.
+- Configuration examples: Apache-2.0.
+- Protocol specification: Apache-2.0.
+- OpenVNC brand: its own trademark policy, independent of the code license.
 
-Não criaria uma licença personalizada.
+I would not create a custom license.
 
-Referência: [Texto oficial da Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0?utm_source=chatgpt.com).
+Reference: [Official text of the Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0?utm_source=chatgpt.com).
 
-# **2. Go ou Rust?**
+# **2. Go or Rust?**
 
-Aqui temos uma decisão arquitetural importante.
+Here we have an important architectural decision.
 
-Ambas são excelentes linguagens, mas possuem características diferentes.
+Both are excellent languages, but they have different characteristics.
 
 [GitHub - ImplFerris/LearnRust: Rust Learning Resources](https://images.openai.com/static-rsc-4/AAQezU6cmPhXdEmGz8FMX_mwXERCgDpOUm14t7wmIlEJXa2zTLmISZMQ9hLrS8fYxDHct6Kqq8O0sRZTB8kgDENuypnVugSpGglePSvyxip7v0OlFz0j5BW9oV7rWhonKqkPqbyF9KLqUIYk7Bl9qdJRCWt54bTM9hpzgghVz3Q?purpose=inline)
 
 **Rust**
 
-Minha escolha para o Core
+My choice for the Core
 
-- Excelente controle de memória.
-- Ausência de garbage collector.
-- Segurança de memória.
-- Ótimo desempenho.
-- Excelente para parsers, codecs e renderização.
+- Excellent memory control.
+- No garbage collector.
+- Memory safety.
+- Great performance.
+- Excellent for parsers, codecs and rendering.
 
 [Open Source Symbolism: Exploring the Stories Behind Project Mascots and Logos](https://images.openai.com/static-rsc-4/P8j3pmjZ4_ubYvtsDkGxD-OJviz3zwWNZ6OKkhCV07lIukwEI6vnhP5iK_Y6fpkLV_jIMUQFyOV1MfUbRAkx5rMsvCNxKHTWsy2ztGFou8y7bvrIlnCyO8baP4SBAKlOYZFzkWuKNLfb9EYfuICAhGmyOpt1f07o_lVLCyj3q8s?purpose=inline)
 
 **Go**
 
-Excelente para ferramentas e serviços
+Excellent for tools and services
 
-- Concorrência simples.
-- Desenvolvimento rápido.
-- Boa portabilidade.
-- Excelente para serviços de rede.
-- Garbage collector e runtime próprios.
+- Simple concurrency.
+- Fast development.
+- Good portability.
+- Excellent for network services.
+- Its own garbage collector and runtime.
 
-Minha avaliação:
+My assessment:
 
-| Requisito                     | Rust      | Go                |
+| Requirement                   | Rust      | Go                |
 | ----------------------------- | --------- | ----------------- |
-| Performance de baixo nível    | Excelente | Muito boa         |
-| Controle de memória           | Excelente | Gerenciado        |
-| Segurança de memória          | Excelente | Excelente         |
-| Integração C ABI              | Boa       | Possível, com cgo |
-| Binário independente          | Sim       | Sim, com runtime  |
-| Desenvolvimento de protocolos | Excelente | Excelente         |
-| Embedded / sistemas           | Excelente | Mais limitado     |
-| Bibliotecas nativas           | Excelente | Muito boa         |
+| Low-level performance         | Excellent | Very good         |
+| Memory control                | Excellent | Managed           |
+| Memory safety                 | Excellent | Excellent         |
+| C ABI integration             | Good      | Possible, with cgo |
+| Standalone binary             | Yes       | Yes, with runtime |
+| Protocol development          | Excellent | Excellent         |
+| Embedded / systems            | Excellent | More limited      |
+| Native libraries              | Excellent | Very good         |
 
-**Eu escolheria Rust para a implementação de referência.**
+**I would choose Rust for the reference implementation.**
 
-Não porque Go seja lento. Não é. Mas porque o OpenVNC terá operações sensíveis a desempenho: decodificação gráfica, manipulação de framebuffer, compressão, transporte e processamento de eventos.
+Not because Go is slow. It is not. But because OpenVNC will have performance-sensitive operations: graphics decoding, framebuffer manipulation, compression, transport and event processing.
 
-Rust oferece um controle muito interessante nesses componentes.
+Rust offers very attractive control in these components.
 
-# **3. A decisão mais importante: independência de linguagem**
+# **3. The most important decision: language independence**
 
-Aqui está o segredo para o OpenVNC ser realmente universal.
+Here is the secret to making OpenVNC truly universal.
 
-**Não devemos criar uma biblioteca Rust e depois tentar adaptá-la para outras linguagens. Devemos criar um protocolo independente de linguagem e uma API universal.**
+**We should not build a Rust library and then try to adapt it to other languages. We should build a language-independent protocol and a universal API.**
 
-Eu dividiria isso em três interfaces.
+I would split this into three interfaces.
 
 ## **OpenVNC Universal Architecture**
 
 **OpenVNC Protocol Specification**
 
-Documentação independente de linguagem, formatos binários e regras de comunicação
+Language-independent documentation, binary formats and communication rules
 
-**OpenVNC Core — Rust**
+**OpenVNC Core (Rust)**
 
-Implementação de referência
+Reference implementation
 
 Performance Engine
 
 **OpenVNC C API / ABI**
 
-Interface binária estável e documentada
+Stable, documented binary interface
 
 C / C++
 
@@ -1054,62 +1054,62 @@ Swift
 
 Kotlin
 
-### **Camada 1 — Protocol Specification**
+### **Layer 1: Protocol Specification**
 
-Essa é a especificação pública.
+This is the public specification.
 
-Qualquer desenvolvedor poderá implementar o protocolo sem utilizar nosso código Rust.
+Any developer will be able to implement the protocol without using our Rust code.
 
-Por exemplo, alguém poderá criar um servidor OpenVNC inteiramente em Go, enquanto outro desenvolvedor cria um cliente em C++.
+For example, someone could build an OpenVNC server entirely in Go, while another developer builds a client in C++.
 
-Os dois funcionarão porque obedecem à mesma especificação.
+Both will work because they follow the same specification.
 
-### **Camada 2 — Core Library**
+### **Layer 2: Core Library**
 
-Nossa implementação oficial será escrita em Rust.
+Our official implementation will be written in Rust.
 
-Ela fornecerá:
+It will provide:
 
-- Parser e serializador.
+- Parser and serializer.
 - Handshake.
-- Autenticação.
-- Transporte.
+- Authentication.
+- Transport.
 - Framebuffer.
 - Encodings.
-- Eventos de teclado e mouse.
-- Gerenciamento de sessões.
+- Keyboard and mouse events.
+- Session management.
 
-### **Camada 3 — C ABI**
+### **Layer 3: C ABI**
 
-Essa é a ponte universal.
+This is the universal bridge.
 
-Rust permite expor funções através da convenção `extern "C"`, com estruturas compatíveis usando `#[repr(C)]`.&#x20;
+Rust lets you expose functions through the `extern "C"` convention, with compatible structures using `#[repr(C)]`.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org&sz=32)
 
 The Rustonomicon+1
 
-Isso permite criar uma biblioteca compartilhada:
+This makes it possible to build a shared library:
 
 - Windows: DLL.
 - Linux: SO.
 - macOS: DYLIB.
 
-As outras linguagens poderão consumir essa biblioteca por meio de bindings.
+Other languages will be able to consume this library through bindings.
 
-**Uma regra:** nunca expor diretamente estruturas internas de Rust, `String`, `Vec`, traits ou tipos específicos da linguagem. A interface pública terá handles opacos, tipos de tamanho fixo, buffers explícitos, callbacks e códigos de erro.
+**One rule:** never directly expose internal Rust structures, `String`, `Vec`, traits or language-specific types. The public interface will have opaque handles, fixed-size types, explicit buffers, callbacks and error codes.
 
-Também teremos uma API versionada, para que futuras versões não quebrem integrações existentes.
+We will also have a versioned API, so future versions do not break existing integrations.
 
-## **4. Como outras linguagens utilizarão o OpenVNC?**
+## **4. How will other languages use OpenVNC?**
 
-Exemplo conceitual de como um desenvolvedor consumiria a API:
+Conceptual example of how a developer would consume the API:
 
-| Linguagem | Integração             |
+| Language  | Integration            |
 | --------- | ---------------------- |
-| C         | Header oficial         |
-| C++       | Wrapper RAII           |
-| Go        | cgo ou binding próprio |
+| C         | Official header        |
+| C++       | RAII wrapper           |
+| Go        | cgo or native binding  |
 | Python    | ctypes / cffi          |
 | Java      | JNI / JNA              |
 | C#        | P/Invoke               |
@@ -1118,66 +1118,66 @@ Exemplo conceitual de como um desenvolvedor consumiria a API:
 | Swift     | C interop              |
 | Kotlin    | JNI                    |
 
-A implementação em Rust será consumida por todas essas linguagens sem que precisemos reimplementar o motor gráfico em cada uma.
+The Rust implementation will be consumed by all these languages without us having to reimplement the graphics engine in each one.
 
-Go também consegue produzir bibliotecas compartilhadas com integração C, embora isso envolva cgo e algumas limitações de distribuição.&#x20;
+Go can also produce shared libraries with C integration, although that involves cgo and some distribution limitations.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://doc.rust-lang.org&sz=32)
 
 The Rustonomicon+1
 
-### **Mas há uma diferença importante**
+### **But there is an important difference**
 
-Precisamos oferecer dois caminhos:
+We need to offer two paths:
 
-1. **SDK:** para quem quer incorporar a biblioteca OpenVNC em sua aplicação.
-2. **Protocolo:** para quem quer implementar seu próprio cliente ou servidor sem depender da nossa biblioteca.
+1. **SDK:** for those who want to embed the OpenVNC library in their application.
+2. **Protocol:** for those who want to implement their own client or server without depending on our library.
 
-Isso é o que torna o projeto verdadeiramente independente de linguagem.
+This is what makes the project truly language-independent.
 
-# **5. O protocolo precisa ser independente da implementação**
+# **5. The protocol must be independent of the implementation**
 
-Eu criaria uma especificação própria, mas manteria o RFB como primeiro protocolo de interoperabilidade.
+I would create our own specification, but keep RFB as the first interoperability protocol.
 
-O documento RFC 6143 descreve o funcionamento do RFB, incluindo handshake, formatos de pixels, encodings e extensões. É nossa principal referência para implementar a compatibilidade sem copiar código de terceiros.&#x20;
+RFC 6143 describes how RFB works, including the handshake, pixel formats, encodings and extensions. It is our main reference for implementing compatibility without copying third-party code.&#x20;
 
 [image](https://www.google.com/s2/favicons?domain=https://www.rfc-editor.org&sz=32)
 
 RFC Editor+1
 
-Minha proposta seria:
+My proposal would be:
 
-| Componente         | Nome             |
+| Component          | Name             |
 | ------------------ | ---------------- |
-| Protocolo legado   | RFB              |
-| Novo protocolo     | OpenVNC Protocol |
-| Biblioteca oficial | OpenVNC Core     |
-| API universal      | OpenVNC ABI      |
-| Cliente oficial    | OpenVNC Client   |
-| Servidor oficial   | OpenVNC Server   |
-| Ferramentas        | OpenVNC Tools    |
+| Legacy protocol    | RFB              |
+| New protocol       | OpenVNC Protocol |
+| Official library   | OpenVNC Core     |
+| Universal API      | OpenVNC ABI      |
+| Official client    | OpenVNC Client   |
+| Official server    | OpenVNC Server   |
+| Tools              | OpenVNC Tools    |
 
-Eu evitaria misturar o RFB com o protocolo novo.
+I would avoid mixing RFB with the new protocol.
 
-O OpenVNC Protocol deve ter versão própria, negociação de capacidades, mensagens bem definidas e transporte independente.
+The OpenVNC Protocol should have its own version, capability negotiation, well-defined messages and an independent transport.
 
-### **Requisitos da especificação**
+### **Specification requirements**
 
-- Big Endian para campos numéricos.
-- Identificadores de mensagens documentados.
-- Limites explícitos de tamanho.
-- Negociação de versões e capacidades.
-- Compatibilidade entre versões.
-- Criptografia obrigatória no transporte moderno.
-- Formatos de dados independentes de arquitetura.
-- Tratamento padronizado de erros.
-- Testes de conformidade públicos.
+- Big Endian for numeric fields.
+- Documented message identifiers.
+- Explicit size limits.
+- Version and capability negotiation.
+- Compatibility across versions.
+- Mandatory encryption on the modern transport.
+- Architecture-independent data formats.
+- Standardized error handling.
+- Public conformance tests.
 
-A especificação deve permitir que uma implementação em Go e outra em Rust troquem mensagens e executem a mesma sessão sem diferenças de comportamento.
+The specification must allow a Go implementation and a Rust implementation to exchange messages and run the same session with no differences in behavior.
 
-# **6. Estrutura recomendada do GitHub**
+# **6. Recommended GitHub structure**
 
-Eu organizaria o projeto desde o início como um monorepo.
+I would organize the project as a monorepo from the start.
 
 ```
 openvnc/
@@ -1252,60 +1252,60 @@ openvnc/
     └── PULL_REQUEST_TEMPLATE.md
 ```
 
-Essa estrutura permite que a comunidade contribua em áreas independentes.
+This structure lets the community contribute in independent areas.
 
-Por exemplo, alguém pode desenvolver o binding Python sem precisar modificar o núcleo Rust.
+For example, someone can develop the Python binding without having to modify the Rust core.
 
-# **7. Como manter o projeto verdadeiramente comunitário?**
+# **7. How do we keep the project truly community-driven?**
 
-Eu adotaria algumas regras desde o primeiro dia.
+I would adopt a few rules from day one.
 
-**Governança:**
+**Governance:**
 
-- Desenvolvimento público.
-- Roadmap público.
-- Discussões técnicas via GitHub Discussions.
-- RFCs para mudanças importantes no protocolo.
-- Pull Requests obrigatórios.
-- Revisão por pelo menos outro mantenedor.
-- Releases assinadas.
-- Versionamento semântico.
-- Política de segurança para vulnerabilidades.
+- Public development.
+- Public roadmap.
+- Technical discussions via GitHub Discussions.
+- RFCs for major protocol changes.
+- Mandatory Pull Requests.
+- Review by at least one other maintainer.
+- Signed releases.
+- Semantic versioning.
+- Security policy for vulnerabilities.
 
-**Contribuições:**
+**Contributions:**
 
-Minha escolha seria utilizar DCO (_Developer Certificate of Origin_) em vez de exigir um CLA complexo de todos os contribuidores.
+My choice would be to use the DCO (_Developer Certificate of Origin_) instead of requiring a complex CLA from every contributor.
 
-O DCO permite que cada desenvolvedor certifique a origem e os direitos de suas contribuições usando o `Signed-off-by` nos commits.
+The DCO lets each developer certify the origin of and rights to their contributions using `Signed-off-by` in commits.
 
-Isso reduz a burocracia para uma comunidade aberta.
+This reduces bureaucracy for an open community.
 
-Também criaria uma política de dependências: nenhuma biblioteca será incorporada sem verificar sua licença, manutenção e vulnerabilidades.
+I would also create a dependency policy: no library is brought in without checking its license, maintenance and vulnerabilities.
 
-# **8. Metas técnicas do OpenVNC**
+# **8. OpenVNC technical goals**
 
-Eu estabeleceria os seguintes objetivos:
+I would set the following goals:
 
-| Pilar              | Objetivo                                 |
+| Pillar             | Goal                                     |
 | ------------------ | ---------------------------------------- |
-| Performance        | Baixa latência e processamento eficiente |
-| Segurança          | Criptografia moderna e memória segura    |
-| Portabilidade      | Windows, Linux e macOS                   |
-| Interoperabilidade | Implementações em qualquer linguagem     |
-| Compatibilidade    | RFB 3.3, 3.7 e 3.8                       |
-| Extensibilidade    | Novos codecs e transportes               |
-| Independência      | Sem serviço central obrigatório          |
-| Comunidade         | Desenvolvimento aberto e documentado     |
+| Performance        | Low latency and efficient processing     |
+| Security           | Modern cryptography and memory safety    |
+| Portability        | Windows, Linux and macOS                 |
+| Interoperability   | Implementations in any language          |
+| Compatibility      | RFB 3.3, 3.7 and 3.8                     |
+| Extensibility      | New codecs and transports                |
+| Independence       | No mandatory central service             |
+| Community          | Open, documented development             |
 
-Uma observação: compatibilidade com RFB não significa automaticamente compatibilidade com extensões proprietárias de todos os fabricantes. Teremos uma matriz de conformidade e testes reais.
+A note: RFB compatibility does not automatically mean compatibility with every vendor's proprietary extensions. We will have a conformance matrix and real tests.
 
-# **9. Minha decisão final para o OpenVNC**
+# **9. My final decision for OpenVNC**
 
 # **OpenVNC**
 
 Proposed Technical Foundation
 
-Licença
+License
 
 **Apache-2.0**
 
@@ -1313,99 +1313,99 @@ Core
 
 **Rust**
 
-ABI universal
+Universal ABI
 
 **C ABI**
 
-Protocolo legado
+Legacy protocol
 
 **RFB**
 
-Protocolo moderno
+Modern protocol
 
 **OpenVNC Protocol**
 
-Especificação
+Specification
 
 **Language Agnostic**
 
-Governança
+Governance
 
 **Community-driven / DCO**
 
-Repositório
+Repository
 
 **Monorepo**
 
-**Princípio fundamental**
+**Core principle**
 
-Qualquer desenvolvedor poderá implementar o OpenVNC em qualquer linguagem, sem depender da implementação oficial em Rust.
+Any developer will be able to implement OpenVNC in any language, without depending on the official Rust implementation.
 
-## **10. Próximo passo: fundação oficial do projeto**
+## **10. Next step: the project's official foundation**
 
-Antes de começar a programar, eu criaria os documentos fundacionais:
+Before starting to code, I would write the foundational documents:
 
-1. `README.md` — apresentação e visão do OpenVNC.
-2. `ARCHITECTURE.md` — arquitetura geral.
-3. `PROTOCOL.md` — princípios e estrutura do protocolo.
-4. `SECURITY.md` — modelo de segurança.
-5. `GOVERNANCE.md` — governança comunitária.
-6. `CONTRIBUTING.md` — como contribuir.
-7. `LICENSE` — Apache 2.0.
+1. `README.md`: OpenVNC overview and vision.
+2. `ARCHITECTURE.md`: overall architecture.
+3. `PROTOCOL.md`: protocol principles and structure.
+4. `SECURITY.md`: security model.
+5. `GOVERNANCE.md`: community governance.
+6. `CONTRIBUTING.md`: how to contribute.
+7. `LICENSE`: Apache 2.0.
 
-Minha sugestão é não começar escrevendo milhares de linhas de Rust. Primeiro estabelecemos o contrato que todas as implementações deverão obedecer.
+My suggestion is not to start by writing thousands of lines of Rust. First we establish the contract that every implementation must follow.
 
-**O verdadeiro sucesso do OpenVNC será quando alguém conseguir escrever um servidor em Go, um cliente em Python e uma biblioteca em C++, e todos conversarem perfeitamente.**
+**The real success of OpenVNC will be when someone can write a server in Go, a client in Python and a library in C++, and they all talk to each other perfectly.**
 
-Esse é o tipo de projeto que pode se tornar infraestrutura para muitos outros softwares.
+This is the kind of project that can become infrastructure for many other pieces of software.
 
-Uma última coisa: antes de publicar, vale verificar a disponibilidade do nome OpenVNC como marca e organização GitHub. O nome do projeto e o direito de usar uma marca são questões diferentes da licença do código.
+One last thing: before publishing, it is worth checking whether the OpenVNC name is available as a trademark and as a GitHub organization. The project name and the right to use a trademark are separate questions from the code license.
 
-Com tudo isso, monte uma arquitetura funcional! pensando que será implementado em RUST o server! o CLIENT faremos depois, foque no server\![$pesquisa-aprofundada](app://connector_openai_deep_research)&#x20;
+With all of this, put together a working architecture! Keep in mind the server will be implemented in RUST! We will do the CLIENT later, focus on the server\![$deep-research](app://connector_openai_deep_research)&#x20;
 
-# Arquitetura do Servidor OpenVNC em Rust
+# OpenVNC Server Architecture in Rust
 
-**OpenVNC** é um projeto de acesso remoto open-source comunitário, com o servidor escrito em Rust, licenciado Apache-2.0. O servidor deverá atender clientes VNC/RFB legados (RFC 6143) e futuramente o protocolo nativo OpenVNC sobre QUIC. Os objetivos incluem compatibilidade com VNC existente, segurança moderna, alto desempenho e portabilidade multiplataforma. Como requisitos funcionais, o servidor deve aceitar múltiplos clientes concorrentes, suportar telas multi-monitor e DPI variável, e permitir controle remoto (teclado, mouse) seguro. Requisitos não funcionais incluem baixa latência, uso eficiente de CPU/memória (por exemplo, evitando cópias desnecessárias de buffer), e robustez contra erros. Devemos considerar ameaças como ataques man-in-the-middle na conexão, injeção de dados maliciosos pelo cliente (protocolo malformado), ou abuso de recursos (DoS por flood de FramebufferUpdates). As fronteiras de confiança são claras: o servidor confia apenas no kernel e bibliotecas seguras de Rust para operar, toda entrada do cliente deve ser validada, e o transporte moderno (TLS/QUIC) providencia confidencialidade e integridade.
+**OpenVNC** is a community-driven open-source remote access project, with the server written in Rust and licensed under Apache-2.0. The server must serve legacy VNC/RFB clients (RFC 6143) and, in the future, the native OpenVNC protocol over QUIC. The goals include compatibility with existing VNC, modern security, high performance and cross-platform portability. As functional requirements, the server must accept multiple concurrent clients, support multi-monitor setups and variable DPI, and allow secure remote control (keyboard, mouse). Non-functional requirements include low latency, efficient CPU/memory use (for example, avoiding unnecessary buffer copies), and robustness against errors. We must consider threats such as man-in-the-middle attacks on the connection, injection of malicious data by the client (malformed protocol), or resource abuse (DoS by flooding FramebufferUpdates). The trust boundaries are clear: the server trusts only the kernel and safe Rust libraries to operate, all client input must be validated, and the modern transport (TLS/QUIC) provides confidentiality and integrity.
 
-## Visão Geral da Arquitetura
+## Architecture Overview
 
-O servidor OpenVNC terá componentes principais:
+The OpenVNC server will have these main components:
 
-- **RFB Legacy Server**: socket TCP (porta 5900) que implementa o handshake e mensagens RFB (versões 3.3, 3.7, 3.8) conforme RFC 6143. Aceita os encodings de vídeo/retângulo legados (Raw, CopyRect, Hextile, ZRLE, etc.) e eventos de entrada do cliente (teclado, mouse) seguindo o formato especificado no RFC. O fluxo básico é: conexão TCP → Negociação de versão e modos de segurança (por exemplo, “None” ou VNC Auth) → ClientInit (flag _shared_) → ServerInit (largura, altura, formato de pixel) → loop de **FramebufferUpdateRequest** e **FramebufferUpdate**. Se o cliente pedir atualização completa (`incremental=0`), o servidor envia todo o framebuffer; se incremental (`=1`), envia somente regiões modificadas (dirty rectangles). O servidor deve responder apenas após receber uma requisição, regulando o envio de retângulos para não sobrecarregar clientes lentos.
+- **RFB Legacy Server**: a TCP socket (port 5900) that implements the RFB handshake and messages (versions 3.3, 3.7, 3.8) per RFC 6143. It accepts the legacy video/rectangle encodings (Raw, CopyRect, Hextile, ZRLE, etc.) and client input events (keyboard, mouse) following the format specified in the RFC. The basic flow is: TCP connection → version and security mode negotiation (for example, “None” or VNC Auth) → ClientInit (_shared_ flag) → ServerInit (width, height, pixel format) → **FramebufferUpdateRequest** and **FramebufferUpdate** loop. If the client asks for a full update (`incremental=0`), the server sends the whole framebuffer; if incremental (`=1`), it sends only the modified regions (dirty rectangles). The server should only respond after receiving a request, pacing the rectangles it sends so it does not overwhelm slow clients.
 
-- **OpenVNC Native Server**: (planejado) um servidor separado, em outra porta (por exemplo, UDP sobre QUIC), que usa o _novo protocolo_ OpenVNC. Ele incluirá handshake próprio e trocas de mensagens definidas, transportadas sobre QUIC (via _quinn_) ou TCP+TLS. O design desse protocolo nativo definirá mensagens de controle, atualização de vídeo (possivelmente frames de codec H.264/AV1), e eventos de input, tudo com criptografia e autenticação embutidas.
+- **OpenVNC Native Server**: (planned) a separate server, on another port (for example, UDP over QUIC), that uses the _new_ OpenVNC _protocol_. It will include its own handshake and defined message exchanges, carried over QUIC (via _quinn_) or TCP+TLS. The design of this native protocol will define control messages, video updates (possibly H.264/AV1 codec frames), and input events, all with built-in encryption and authentication.
 
-- **Módulos Compartilhados**: lógica comum usada por ambos os modos. Isso inclui a **camada de captura de tela**, que abstrai APIs do SO para obter pixels da tela; a **camada de injeção de input**, que transforma eventos RFB em eventos de teclado/mouse no sistema operacional; e o **core de encodings**, para compressão de retângulos. Também haverá biblioteca de transporte genérica (_openvnc-transport_) que gerencia conexões TCP/TLS (usando _tokio_ e _rustls_) e conexões QUIC (usando _quinn_).
+- **Shared Modules**: common logic used by both modes. This includes the **screen capture layer**, which abstracts OS APIs to get pixels from the screen; the **input injection layer**, which turns RFB events into keyboard/mouse events in the operating system; and the **encodings core**, for rectangle compression. There will also be a generic transport library (_openvnc-transport_) that manages TCP/TLS connections (using _tokio_ and _rustls_) and QUIC connections (using _quinn_).
 
-- **Controle do Processo**: o servidor escutará conexões de rede, e para cada cliente criará uma tarefa assíncrona (tokio) isolada. Cada sessão de cliente manterá seu estado (e.g. tela anterior para diff, modo compartilhado/exclusivo, permissões). Haverá um componente central para captura contínua da tela (talvez em thread/tarefa separada) que disponibiliza os frames atuais para todas as sessões. A sincronização entre captura e envio de frames será feita via canais MPSC _async_ ou estruturas semelhantes, evitando bloqueio de I/O.
+- **Process Control**: the server will listen for network connections, and for each client it will create an isolated async (tokio) task. Each client session will keep its own state (e.g. previous screen for diffing, shared/exclusive mode, permissions). There will be a central component for continuous screen capture (perhaps on a separate thread/task) that makes the current frames available to all sessions. Synchronization between capture and frame sending will be done via _async_ MPSC channels or similar structures, avoiding blocking I/O.
 
-Em termos de implantação (_deployment_), o servidor será executável multiplataforma (Windows, Linux, macOS) e configurável. Por padrão, escutará na porta TCP 5900 para RFB, podendo ter opção de habilitar QUIC em outra porta. Poderá ser executado como serviço ou em sessão gráfica, mas observando limitações de permissões de captura/injeção.
+In terms of _deployment_, the server will be a configurable cross-platform executable (Windows, Linux, macOS). By default it will listen on TCP port 5900 for RFB, with an option to enable QUIC on another port. It can run as a service or in a graphical session, subject to the permission limits for capture/injection.
 
-## Modularização em Rust e Crates
+## Rust Modularization and Crates
 
-A organização proposta é um workspace Cargo com crates separados por responsabilidade. Exemplos de crates (nomes ilustrativos):
+The proposed layout is a Cargo workspace with crates split by responsibility. Example crates (illustrative names):
 
-- **openvnc-server-core**: definirá os modelos de dados centrais (por exemplo, `PixelFormat`, `Rectangle`, estruturas de Framebuffer), e componentes independentes de transporte (como utilitários de buffers, logging, métricas).
-- **openvnc-server-rfb**: implementa o protocolo RFB segundo RFC 6143. Inclui o parser do handshake (versões 3.3/3.7/3.8), autenticação VNC (DES, se habilitado), o state machine de mensagens, e os encodings suportados. Funções como `handle_framebuffer_update_request()` decidem quais retângulos enviar, usando os encoders (Raw/Hextile/ZRLE). Também contém suporte a pseudo-encodings (e.g. Cursor e DesktopSize) conforme a especificação.
-- **openvnc-server-native**: esboço do protocolo nativo OpenVNC. Contém definição de mensagens de aplicação (handshake, autenticicação moderna, atualização de frames, controle) e sua (des)serialização. Por exemplo, estruturas para `ClientHello`, `ServerHello`, `FrameUpdate`, etc., com versionamento e flags de capacidades. Essa crate seria utilizada no caminho QUIC/TLS.
+- **openvnc-server-core**: will define the central data models (for example, `PixelFormat`, `Rectangle`, Framebuffer structures), and transport-independent components (such as buffer utilities, logging, metrics).
+- **openvnc-server-rfb**: implements the RFB protocol per RFC 6143. It includes the handshake parser (versions 3.3/3.7/3.8), VNC authentication (DES, if enabled), the message state machine, and the supported encodings. Functions such as `handle_framebuffer_update_request()` decide which rectangles to send, using the encoders (Raw/Hextile/ZRLE). It also contains support for pseudo-encodings (e.g. Cursor and DesktopSize) per the specification.
+- **openvnc-server-native**: a sketch of the native OpenVNC protocol. It contains the application message definitions (handshake, modern authentication, frame updates, control) and their (de)serialization. For example, structures for `ClientHello`, `ServerHello`, `FrameUpdate`, etc., with versioning and capability flags. This crate would be used on the QUIC/TLS path.
 
-- **openvnc-transport**: abstrai a camada de rede. Implementa listeners TCP e UDP, com suporte a _tokio_ (async). Integra _rustls_ para TLS/1.3 em conexões TCP, e _quinn_ para QUIC. Fornece conexões simplificadas para os módulos RFB e nativo se comunicarem (por exemplo, encadeando QUIC streams ou conexões TLS).
+- **openvnc-transport**: abstracts the network layer. Implements TCP and UDP listeners, with _tokio_ (async) support. Integrates _rustls_ for TLS 1.3 on TCP connections, and _quinn_ for QUIC. Provides simplified connections for the RFB and native modules to communicate over (for example, chaining QUIC streams or TLS connections).
 
-- **openvnc-screen**: abstração para captura de tela. Define trait(s) como:
+- **openvnc-screen**: abstraction for screen capture. Defines trait(s) such as:
 
   ```rust
   pub trait ScreenCapture {
-      /// Captura o próximo frame da tela principal, retornando os pixels.
+      /// Captures the next frame of the primary screen, returning the pixels.
       fn capture_frame(&mut self) -> Result<ScreenFrame>;
-      /// Lista dispositivos/monitores disponíveis.
+      /// Lists the available devices/monitors.
       fn list_displays(&self) -> Vec<DisplayInfo>;
-      /// Opcionalmente, detecta mudanças (XDamage ou similar).
+      /// Optionally, detects changes (XDamage or similar).
   }
   ```
 
-  Cada plataforma terá uma implementação: no Windows, usando **Desktop Duplication API** (via DXGI ou _Windows.Graphics.Capture_); no Linux/X11, usando XCB/X11+SHM ou extensões de Damage (scrap crate usa XCB+SHM+RandR); em Wayland, usando PipeWire ou xdg-desktop-portal (scrcap/PipeWire) se disponível. No macOS, usando CoreGraphics/Quartz (p.ex. ScreenCaptureKit). Essas implementações podem usar crates como _scrap_ ou _scrcap_; importante notar que no Linux _scrap_ requer XCB e RandR, enquanto _scrcap_ recorre a PipeWire (requer headers PipeWire em runtime). O crate define buffers de pixel (`ScreenFrame`) em formatos padrão (p.ex. BGRA8) para depois repassar ao encoder RFB.
+  Each platform will have an implementation: on Windows, using the **Desktop Duplication API** (via DXGI or _Windows.Graphics.Capture_); on Linux/X11, using XCB/X11+SHM or the Damage extensions (the scrap crate uses XCB+SHM+RandR); on Wayland, using PipeWire or xdg-desktop-portal (scrcap/PipeWire) if available. On macOS, using CoreGraphics/Quartz (e.g. ScreenCaptureKit). These implementations can use crates such as _scrap_ or _scrcap_; note that on Linux _scrap_ requires XCB and RandR, while _scrcap_ relies on PipeWire (requires PipeWire headers at runtime). The crate defines pixel buffers (`ScreenFrame`) in standard formats (e.g. BGRA8) to pass on to the RFB encoder.
 
-- **openvnc-input**: abstração para injetar eventos de teclado/mouse no SO. Define trait como:
+- **openvnc-input**: abstraction for injecting keyboard/mouse events into the OS. Defines a trait such as:
 
   ```rust
   pub trait InputInjector {
@@ -1414,210 +1414,210 @@ A organização proposta é um workspace Cargo com crates separados por responsa
   }
   ```
 
-  Implementações usarão bibliotecas como _rdev_ ou _enigo_, ou APIs nativas (Windows: SendInput; X11: XTest/FakeInput; Wayland: se for possível via portal; macOS: CGEventPost). A crate pode envolver gatilhos de privilégios – por exemplo, no Linux pode exigir que o processo seja root ou faça parte do grupo `input` para emular eventos globais. Note que _rdev_ só funciona em X11 e alerta que em Wayland é necessário rodar como root ou grupo `input`.
+  Implementations will use libraries such as _rdev_ or _enigo_, or native APIs (Windows: SendInput; X11: XTest/FakeInput; Wayland: via the portal if possible; macOS: CGEventPost). The crate may involve privilege requirements: for example, on Linux the process may need to be root or belong to the `input` group to emulate global events. Note that _rdev_ only works on X11 and warns that on Wayland you need to run as root or in the `input` group.
 
-- **openvnc-config**: trata carregamento de arquivo de configuração (por exemplo, TOML). Define parâmetros como `listen_addr`, `tls_cert_path`, modos de autenticação permitidos, limites (max clientes), etc., com valores padrão seguros. Poderia usar crates como _config_ ou _serde_.
+- **openvnc-config**: handles loading the configuration file (for example, TOML). Defines parameters such as `listen_addr`, `tls_cert_path`, allowed authentication modes, limits (max clients), etc., with secure default values. It could use crates such as _config_ or _serde_.
 
-Cada crate terá testes próprios. Por exemplo, _openvnc-server-rfb_ terá testes unitários para parsing de mensagens RFB (e.g. comparando bytes exemplo com estruturas), e testes de propriedade/fuzzing em parsers. _openvnc-screen_ terá testes de integração simulada usando backend dummy.
+Each crate will have its own tests. For example, _openvnc-server-rfb_ will have unit tests for parsing RFB messages (e.g. comparing sample bytes with structures), and property/fuzzing tests on parsers. _openvnc-screen_ will have simulated integration tests using a dummy backend.
 
-## Abstrações de Plataforma e Limitações
+## Platform Abstractions and Limitations
 
-A captura e injeção precisam lidar com peculiaridades dos sistemas operacionais:
+Capture and injection need to deal with operating system quirks:
 
-- **Windows**: o servidor precisará rodar em uma sessão de usuário com acesso à GUI. Para captura, usar _Desktop Duplication API_ (requires Windows 8+) ou _GDI BitBlt_ como fallback. Para injeção, _SendInput_ funciona mas pode ser bloqueado por UAC ou Secure Desktop. Em hardware múltiplos monitores, Desktop Duplication já lida com telas estendidas. Atenção às DPI/escala – a API retorna pixéis físicos, de forma nativa. No Windows, podemos usar _winrt_ ou _windows-rs_.
-- **Linux (X11)**: ao usar X11, podemos utilizar XGetImage ou XShm para capturar, e XDamage para mudar apenas partes que mudaram. Ou usar o XRecord (mais antigo). Para entrada, X11 oferece XTestFakeKeyEvent/XTestFakeButtonEvent. Isso requer conexão X válida (ou DISPLAY=...). Em distribuições usando Wayland, X11 clássico pode não estar presente ou ser inseguro. O Linux moderno preferencialmente usaria PipeWire (via _scrcap_) para captura e libinput/uinput para injetar. Porém, no X11 puro: _rdev_ e _scrap_ funcionam em X11, mas _rdev_ não detecta em Wayland. Em Wayland puro, não existe API global de captura/injeção; uma abordagem é usar **xdg-desktop-portal** para o usuário aprovar a captura de tela, e _uinput_ para injetar se o compositor permitir. Importante: o servidor pode precisar ser executado como root ou ter capacidades elevadas para criar dispositivos virtuais (ex: /dev/uinput).
-- **macOS**: requer permissão de “Screen Recording” e “Accessibility” para que o aplicativo acesse a tela ou injete eventos. Captura pode usar _CGDisplayStream_ (macOS 10.15+) ou _CGWindowListCreateImage_. Injeção usa _Quartz Event Services_ (CGEventPost). A crate _rdev_ lida em parte com Mac (precisa adicionar terminal em Accessibility). Tela Retina (alta DPI) retornará quadros de alta resolução, ajustes de escala podem ser necessários.
+- **Windows**: the server will need to run in a user session with GUI access. For capture, use the _Desktop Duplication API_ (requires Windows 8+) or _GDI BitBlt_ as a fallback. For injection, _SendInput_ works but can be blocked by UAC or the Secure Desktop. On multi-monitor hardware, Desktop Duplication already handles extended displays. Watch out for DPI/scaling: the API returns physical pixels natively. On Windows, we can use _winrt_ or _windows-rs_.
+- **Linux (X11)**: with X11, we can use XGetImage or XShm to capture, and XDamage to update only the parts that changed. Or use XRecord (older). For input, X11 offers XTestFakeKeyEvent/XTestFakeButtonEvent. This requires a valid X connection (or DISPLAY=...). On distributions using Wayland, classic X11 may be absent or insecure. Modern Linux would preferably use PipeWire (via _scrcap_) for capture and libinput/uinput for injection. However, on pure X11: _rdev_ and _scrap_ work on X11, but _rdev_ does not detect on Wayland. On pure Wayland, there is no global capture/injection API; one approach is to use **xdg-desktop-portal** so the user approves the screen capture, and _uinput_ to inject if the compositor allows it. Important: the server may need to run as root or have elevated capabilities to create virtual devices (e.g. /dev/uinput).
+- **macOS**: requires the “Screen Recording” and “Accessibility” permissions for the application to access the screen or inject events. Capture can use _CGDisplayStream_ (macOS 10.15+) or _CGWindowListCreateImage_. Injection uses _Quartz Event Services_ (CGEventPost). The _rdev_ crate partly handles Mac (the terminal must be added to Accessibility). Retina (high DPI) screens will return high-resolution frames, so scaling adjustments may be needed.
 
-- **DisplayTopology**: o servidor deverá consultar o arranjo de monitores (resoluções, offsets) – no Windows via API Win32 (EnumDisplayMonitors), no Linux via RandR ou PipeWire, no macOS via NSScreen. Isso permite compor um framebuffer único que inclua todos. Mudanças em hot-plug (monitor plug/unplug) devem enviar pseudo-encoding _DesktopSize_ (código -223) ao cliente para reajustar janela.
+- **DisplayTopology**: the server must query the monitor layout (resolutions, offsets): on Windows via the Win32 API (EnumDisplayMonitors), on Linux via RandR or PipeWire, on macOS via NSScreen. This makes it possible to compose a single framebuffer that includes all of them. Hot-plug changes (monitor plug/unplug) must send the _DesktopSize_ pseudo-encoding (code -223) to the client so it resizes the window.
 
-## Pipeline de Captura e Rendering
+## Capture and Rendering Pipeline
 
-O servidor captura quadros completos da tela em um loop (por exemplo, 30-60 FPS) ou usando detecção de mudança. O pipeline típico:
+The server captures full screen frames in a loop (for example, 30-60 FPS) or using change detection. The typical pipeline:
 
-1. **Obtenção do frame**: a implementação de `ScreenCapture` fornece um `ScreenFrame` contínuo da tela (por exemplo, em formato BGRA ou ARGB). Cada frame contém `width×height` pixels.
+1. **Getting the frame**: the `ScreenCapture` implementation provides a continuous `ScreenFrame` of the screen (for example, in BGRA or ARGB format). Each frame contains `width×height` pixels.
 
-2. **Detecção de mudanças**: podemos comparar o novo frame com o anterior para identificar retângulos “sujos” (dirty). Ex.: calcular bounding box por diferença de pixels. Em X11, a extensão XDamage pode informar regiões alteradas para evitar capturar tudo repetidamente. Em Windows/DirectX, é possível obter apenas partes atualizadas (Desktop Duplication sinaliza áreas alteradas). Em Wayland/PipeWire, recebemos cada frame completo; então fazemos diff.
+2. **Change detection**: we can compare the new frame with the previous one to identify “dirty” rectangles. E.g.: compute a bounding box from the pixel difference. On X11, the XDamage extension can report changed regions to avoid capturing everything repeatedly. On Windows/DirectX, it is possible to get only the updated parts (Desktop Duplication reports changed areas). On Wayland/PipeWire, we receive each full frame, so we diff it.
 
-3. **Atualização do framebuffer**: o servidor mantém um _framebuffer mestre_ que reflete o estado atual mostrado aos clientes. Quando detectar mudanças, aplica ao framebuffer e marca rects.
+3. **Framebuffer update**: the server keeps a _master framebuffer_ that reflects the current state shown to clients. When it detects changes, it applies them to the framebuffer and marks rects.
 
-4. **Renderização para o cliente**: ao receber um `FramebufferUpdateRequest` de um cliente (incremental ou full), calcula os retângulos a enviar. Para cada retângulo, escolhe um **encoding**. Exemplos:
-   - **Raw** (cópia bruta) – envia pixels sem compressão (compatível universal).
-   - **CopyRect** – se partes da tela foram movidas (janelas arrastadas), reutiliza dados de regiões existentes.
-   - **Hextile** – subdivide retângulo em tiles e aplica RLE interno (bom para áreas de cor uniforme).
-   - **ZRLE** – subdivide em tiles, aplica Zlib + RLE (bom para fotos ou imagens).
-   - (Opcional) **TRLE** (Tight RLE) – codificação RLE de byte stream, usado por alguns servidores para VNC mais antigo; porém RRE e TRLE são obsoletos em 3.8.
+4. **Rendering for the client**: on receiving a `FramebufferUpdateRequest` from a client (incremental or full), it computes the rectangles to send. For each rectangle, it picks an **encoding**. Examples:
+   - **Raw** (raw copy): sends pixels without compression (universally compatible).
+   - **CopyRect**: if parts of the screen were moved (dragged windows), reuses data from existing regions.
+   - **Hextile**: subdivides the rectangle into tiles and applies internal RLE (good for areas of uniform color).
+   - **ZRLE**: subdivides into tiles, applies Zlib + RLE (good for photos or images).
+   - (Optional) **TRLE** (Tight RLE): byte stream RLE encoding, used by some servers for older VNC; however, RRE and TRLE are obsolete in 3.8.
 
-   O cliente terá enviado uma lista de encodings suportados (via `SetEncodings`), então só usamos os compatíveis. Geralmente usamos ZRLE para fotos, Hextile para áreas bem divididas, CopyRect para movimentos simples. O servidor deve assegurar o payload não excede limites (por exemplo, cada tile decodificável pelo cliente).
+   The client will have sent a list of supported encodings (via `SetEncodings`), so we only use the compatible ones. We usually use ZRLE for photos, Hextile for well-divided areas, CopyRect for simple moves. The server must ensure the payload does not exceed limits (for example, every tile decodable by the client).
 
-5. **Cursor independente**: idealmente, tratamos o cursor do mouse separadamente. RFB permite envio de pseudo-encoding _Cursor_ (−239) para atualizar somente o ponteiro, poupando largura de banda. Podemos, por exemplo, não capturar o cursor no _framebuffer_ principal e, em vez disso, enviar sua imagem e posição via esse encoding. Isso evita duplicar o cursor nos updates.
+5. **Independent cursor**: ideally, we handle the mouse cursor separately. RFB allows sending the _Cursor_ pseudo-encoding (−239) to update only the pointer, saving bandwidth. We can, for example, leave the cursor out of the main _framebuffer_ capture and instead send its image and position via that encoding. This avoids duplicating the cursor in updates.
 
-6. **Múltiplos monitores**: o framebuffer pode englobar vários monitores lado a lado. Se o layout mudar (usuário conecta um monitor, redimensiona telas), o servidor envia um update _DesktopSize_ (pseudo-encoding −223) com a nova largura/altura totais, e realiza um novo `ServerInit`. Na prática, muitos servidores simplesmente reiniciam a sessão ou usam o pseudo-encoding _ExtendedDesktopSize_. O cliente ajusta sua viewport.
+6. **Multiple monitors**: the framebuffer can span several monitors side by side. If the layout changes (the user plugs in a monitor, resizes screens), the server sends a _DesktopSize_ update (pseudo-encoding −223) with the new total width/height, and performs a new `ServerInit`. In practice, many servers simply restart the session or use the _ExtendedDesktopSize_ pseudo-encoding. The client adjusts its viewport.
 
-7. **Sincronização**: caso vários clientes estejam conectados, o servidor usará o mesmo fluxo de frames para todos. Poderá manter tarefas independentes de escrita nos sockets de cada cliente. Se um cliente estiver lento (latência alta), podemos descartar atualizações muito antigas (backpressure). Por exemplo, manter um buffer circular limitado de _requests_ de FramebufferUpdate para evitar enfileirar horas de dados. Uma estratégia comum é sempre enviar o frame mais recente disponível quando o cliente pede, ignorando frames intermediários.
+7. **Synchronization**: if several clients are connected, the server will use the same frame stream for all of them. It can keep independent write tasks for each client's socket. If a client is slow (high latency), we can drop very old updates (backpressure). For example, keep a bounded ring buffer of FramebufferUpdate _requests_ to avoid queuing hours of data. A common strategy is to always send the most recent available frame when the client asks, skipping intermediate frames.
 
-## Pipeline RFB (Legado, RFC 6143)
+## RFB Pipeline (Legacy, RFC 6143)
 
-Implementar um servidor RFB implica seguir o handshake e formatos de mensagens do RFC 6143:
+Implementing an RFB server means following the RFC 6143 handshake and message formats:
 
-1. **Handshake de versão**: ao conectar (TCP), o servidor envia sua versão de protocolo em ASCII: `"RFB 003.008\n"` (para RFB 3.8) ou outra versão compatível. O cliente responde da mesma forma. Exemplo: o servidor aceita conexões 3.3–3.8; se o cliente usar versão desconhecida, tratamos como 3.3 (RFC recomenda).
+1. **Version handshake**: on connecting (TCP), the server sends its protocol version in ASCII: `"RFB 003.008\n"` (for RFB 3.8) or another compatible version. The client replies the same way. Example: the server accepts 3.3 to 3.8 connections; if the client uses an unknown version, we treat it as 3.3 (as the RFC recommends).
 
-2. **Tipos de segurança**: o servidor envia `uint8 nTypes` e então lista os tipos suportados. Normalmente:
-   - `None (1)`: sem autenticação – permitido mas inseguro (todos podem conectar).
-   - `VNC Authentication (2)`: baseada em DES de chave de 8 bytes (senha). O servidor envia 16 bytes aleatórios, cliente criptografa com DES e retorna; depois envia `SecurityResult`.
-     (Tipos extras, como VeNCrypt/TLS, são opcionais mas complicam interoperabilidade, já que poucos clientes suportam. A RFC alerta que a autenticação DES é **fraca** e não protege contra ataques ativos; recomenda-se uso de túnel seguro por SSH/IPsec externo.)
+2. **Security types**: the server sends `uint8 nTypes` and then lists the supported types. Normally:
+   - `None (1)`: no authentication, allowed but insecure (anyone can connect).
+   - `VNC Authentication (2)`: based on DES with an 8-byte key (password). The server sends 16 random bytes, the client encrypts them with DES and returns them; then the server sends `SecurityResult`.
+     (Extra types, such as VeNCrypt/TLS, are optional but complicate interoperability, since few clients support them. The RFC warns that DES authentication is **weak** and does not protect against active attacks; using a secure tunnel through external SSH/IPsec is recommended.)
 
-3. **SecurityResult**: após o handshake acima, o servidor envia 4 bytes: status 0=OK ou 1=failed, possivelmente com mensagem de erro. Se OK, procede. (Caso falhe, fecha a conexão.)
+3. **SecurityResult**: after the handshake above, the server sends 4 bytes: status 0=OK or 1=failed, possibly with an error message. If OK, it proceeds. (If it fails, it closes the connection.)
 
-4. **ClientInit**: cliente envia 1 byte _shared-flag_: non-zero para permitir compartilhamento da sessão com outros clientes conectados, zero para exclusividade (desconectar outros). O servidor deve respeitar esse flag; se não suportar multi-usuário, pode ignorar ou forçar exclusividade.
+4. **ClientInit**: the client sends 1 _shared-flag_ byte: non-zero to allow sharing the session with other connected clients, zero for exclusivity (disconnect the others). The server must honor this flag; if it does not support multiple users, it can ignore it or force exclusivity.
 
-5. **ServerInit**: o servidor responde com: 2 bytes largura, 2 bytes altura, 16 bytes `PIXEL_FORMAT`, 4 bytes tamanho do nome, seguido do nome-do-desktop (ex. `"OpenVNC Server"`). O `PIXEL_FORMAT` define a profundidade de cores (ex. 32 bpp, true-color), e será o formato natural do servidor (o cliente pode solicitar outro via SetPixelFormat). Estrutura de PIXEL_FORMAT (16 bytes) segundo RFC:
+5. **ServerInit**: the server replies with: 2 bytes width, 2 bytes height, 16 bytes `PIXEL_FORMAT`, 4 bytes name length, followed by the desktop name (e.g. `"OpenVNC Server"`). The `PIXEL_FORMAT` defines the color depth (e.g. 32 bpp, true-color), and will be the server's natural format (the client can request another via SetPixelFormat). PIXEL_FORMAT structure (16 bytes) per the RFC:
 
    ```
    bits-per-pixel, depth, big-endian-flag, true-color-flag, red-max, green-max, blue-max, red-shift, green-shift, blue-shift, padding(3).
    ```
 
-   Essa formatação deve ser enviada fielmente.
+   This layout must be sent exactly.
 
-6. **Negociações adicionais**:
-   - **SetPixelFormat**: o cliente pode enviar esse comando para pedir um formato de pixel diferente. O servidor deve converter os frames (por exemplo, de BGRA para RGB888) antes de enviar. É opcional implementar todos os formatos; pelo menos `true-color` deve ser suportado.
-   - **SetEncodings**: o cliente informa quais encodings aceita. O servidor usará somente esses.
+6. **Additional negotiation**:
+   - **SetPixelFormat**: the client can send this command to ask for a different pixel format. The server must convert the frames (for example, from BGRA to RGB888) before sending. Implementing every format is optional; at least `true-color` must be supported.
+   - **SetEncodings**: the client states which encodings it accepts. The server will use only those.
 
-7. **Loop Principal**: o cliente envia mensagens de controle:
-   - **FramebufferUpdateRequest (type 3)**: solicita áreas atualizadas (full ou incremental). Tabela RFC: `type=3`.
-   - **PointerEvent (type 5)**: contém máscara de botões e posição (x,y). O servidor converte isto em eventos locais. Botões: bit 0=left, 1=middle, 2=right, mais para scroll (bits 3/4).
-   - **KeyEvent (type 4)**: tecla pressionada ou solta. O servidor mapeia o código para KeySym e injeta.
-   - **ClientCutText (type 6)**: cliente colou texto local. Pode ser ignorado (no MVP), ou repassado à área de transferência do servidor.
+7. **Main Loop**: the client sends control messages:
+   - **FramebufferUpdateRequest (type 3)**: requests updated areas (full or incremental). RFC table: `type=3`.
+   - **PointerEvent (type 5)**: contains the button mask and position (x,y). The server turns this into local events. Buttons: bit 0=left, 1=middle, 2=right, more for scroll (bits 3/4).
+   - **KeyEvent (type 4)**: key pressed or released. The server maps the code to a KeySym and injects it.
+   - **ClientCutText (type 6)**: the client pasted local text. It can be ignored (in the MVP), or forwarded to the server's clipboard.
 
-   O servidor responde principalmente com **FramebufferUpdate (type 0)** contendo retângulos para o FramebufferUpdateRequest. Outros mensagens de servidor incluem _SetColorMapEntries_ (não usado em true-color), _Bell_, _ServerCutText_ (copiar texto do servidor pro cliente), e _Cursor_ pseudo-encoding. Cada retângulo na FramebufferUpdate tem x,y,largura,altura e encoding. Ver RFC 7.6.1 para o formato (header + seq. de retângulos).
+   The server replies mainly with **FramebufferUpdate (type 0)** containing rectangles for the FramebufferUpdateRequest. Other server messages include _SetColorMapEntries_ (not used in true-color), _Bell_, _ServerCutText_ (copy text from the server to the client), and the _Cursor_ pseudo-encoding. Each rectangle in the FramebufferUpdate has x, y, width, height and encoding. See RFC 7.6.1 for the format (header + sequence of rectangles).
 
-8. **Encodings e Compressão**: o servidor deve implementar pelo menos Raw, CopyRect, Hextile e ZRLE. O RFC observa que RRE e Hextile são **obsoletos** (ZRLE/TRLE dão compressão melhor). Em prática, usar ZRLE (codificação zlib+RLE) para imagens/gif, e CopyRect para arrastar janelas. A tabela RFC inclui pseudo-encodings _Cursor_ (−239) e _DesktopSize_ (−223). Validar todos os valores de encoding e tamanho antes de enviar para não corromper cliente.
+8. **Encodings and Compression**: the server must implement at least Raw, CopyRect, Hextile and ZRLE. The RFC notes that RRE and Hextile are **obsolete** (ZRLE/TRLE give better compression). In practice, use ZRLE (zlib+RLE encoding) for images/gifs, and CopyRect for dragging windows. The RFC table includes the _Cursor_ (−239) and _DesktopSize_ (−223) pseudo-encodings. Validate all encoding and size values before sending so the client is not corrupted.
 
-9. **Segurança do Canal RFB**: por padrão, a conexão RFB+TCP não criptografa. Por isso **não confiamos na privacidade** do canal. O servidor deve logar ou avisar que é inseguro, e recomendar uso de SSH/VPN ou TLS externo. Se for incluir TLS (VeNCrypt), deve-se usar apenas implementações padronizadas. Mas cuidado: a maioria dos clientes “legados” (TigerVNC, RealVNC, TightVNC) não suportam VeNCrypt ou SASL; portanto a compatibilidade completa 100% é improvável. Uma meta razoável é conformidade com _RFC 6143 e extensões públicas_ (excluindo variantes proprietárias ou obsoletas).
+9. **RFB Channel Security**: by default, the RFB+TCP connection is not encrypted. That is why we **do not rely on the privacy** of the channel. The server should log or warn that it is insecure, and recommend using SSH/VPN or external TLS. If TLS (VeNCrypt) is included, only standardized implementations should be used. But be careful: most “legacy” clients (TigerVNC, RealVNC, TightVNC) do not support VeNCrypt or SASL, so full 100% compatibility is unlikely. A reasonable goal is conformance with _RFC 6143 and public extensions_ (excluding proprietary or obsolete variants).
 
-Em suma, o **servidor RFB** em Rust seguirá rigorosamente o protocolo descrito, usando estruturas binárias _#[repr(C)]_ ou métodos de leitura de buffers (`tokio::io::AsyncReadExt`) para o handshake e mensagens. Todo o parsing deve verificar limites (e.g. não aceitar largura de frame absurda, não permitir valores negativos, testar falhas DES, etc.) para evitar vulnerabilidades. Como nota de segurança, o próprio RFC alerta que a autenticação VNC clássica é **fraca** e “não foi projetada para redes não confiáveis”, recomendando fortemente o uso de canais encriptados sobre o protocolo.
+In short, the Rust **RFB server** will strictly follow the protocol as described, using _#[repr(C)]_ binary structures or buffer read methods (`tokio::io::AsyncReadExt`) for the handshake and messages. All parsing must check bounds (e.g. not accept an absurd frame width, not allow negative values, test DES failures, etc.) to avoid vulnerabilities. As a security note, the RFC itself warns that classic VNC authentication is **weak** and “was not designed for untrusted networks”, strongly recommending encrypted channels over the protocol.
 
-## Transporte
+## Transport
 
-- **RFB Clássico (TCP/TLS)**: o servidor escuta TCP (porta 5900 por padrão). Pode opcionalmente suportar TLS 1.3 (usando _rustls_) para proteger o protocolo RFB clássico, mas isso **não é comum** em clientes legados – nem RealVNC nem TigerVNC habilitam TLS por padrão. Se implementado (via extensão VeNCrypt/RFC 6143 SecType 256 ou similar), deve usar bibliotecas seguras como _rustls_. Como alternativa, recomenda-se que o próprio administrador estabeleça túnel SSH/VPN. O servidor _não deve_ tentar falar QUIC numa conexão TCP/RFB, pois os clientes RFB não entendem.
+- **Classic RFB (TCP/TLS)**: the server listens on TCP (port 5900 by default). It can optionally support TLS 1.3 (using _rustls_) to protect the classic RFB protocol, but this is **not common** in legacy clients: neither RealVNC nor TigerVNC enable TLS by default. If implemented (via the VeNCrypt extension/RFC 6143 SecType 256 or similar), it must use safe libraries such as _rustls_. As an alternative, the administrator is advised to set up an SSH/VPN tunnel. The server _must not_ try to speak QUIC on a TCP/RFB connection, since RFB clients do not understand it.
 
-- **Protocolo OpenVNC (QUIC/TLS)**: paralelo ao TCP, o servidor terá um listener QUIC (UDP) usando o _quinn_. Todas as mensagens do novo protocolo serão enviadas nesse canal. O _quinn_ fornece TLS1.3 integrado e streams bidirecionais. Planeja-se usar múltiplos streams: por exemplo, um stream para controle, um para vídeo, outro para entrada, etc. Em caso de bloqueio de UDP, pode-se ter fallback opcional a TCP+TLS no protocolo OpenVNC. O ponto-chave é **não conectar ambos os protocolos**: ou a sessão é RFB sobre TCP, ou OpenVNC sobre QUIC. O servidor configura certificados TLS (preferencialmente de CA reconhecida) para autenticar. Evitar downgrade: se um cliente OpenVNC esperar QUIC e o servidor responder só RFB, ele deve falhar.
+- **OpenVNC Protocol (QUIC/TLS)**: alongside TCP, the server will have a QUIC (UDP) listener using _quinn_. All messages of the new protocol will be sent on this channel. _quinn_ provides built-in TLS 1.3 and bidirectional streams. The plan is to use multiple streams: for example, one stream for control, one for video, another for input, etc. If UDP is blocked, there can be an optional fallback to TCP+TLS in the OpenVNC protocol. The key point is **not to mix both protocols**: a session is either RFB over TCP or OpenVNC over QUIC. The server configures TLS certificates (preferably from a recognized CA) for authentication. Avoid downgrade: if an OpenVNC client expects QUIC and the server only answers RFB, it must fail.
 
-## Protocolo Nativo OpenVNC (futuro)
+## Native OpenVNC Protocol (future)
 
-O protocolo nativo (sob QUIC) ainda será definido, mas alguns pontos principais:
+The native protocol (over QUIC) is yet to be defined, but some key points:
 
-- **Handshake seguro**: ao conectar via QUIC, negociar versão do protocolo (ex.: OpenVNC v1.0), autenticação de usuário (certificados mTLS ou outro esquema). Por exemplo, mensagens `CLIENT_HELLO` e `SERVER_HELLO` podem trocar capacidades e métodos de autenticação. A segurança de canal é garantida pelo próprio QUIC/TLS, então não precisamos criptografar conteúdo extra.
+- **Secure handshake**: when connecting via QUIC, negotiate the protocol version (e.g.: OpenVNC v1.0) and user authentication (mTLS certificates or another scheme). For example, `CLIENT_HELLO` and `SERVER_HELLO` messages can exchange capabilities and authentication methods. Channel security is guaranteed by QUIC/TLS itself, so we do not need to encrypt content on top of it.
 
-- **Mensagens e formatos**: definir mensagens como _FrameUpdate_ (com id, timestamp, dados de quadro ou referências a stream de vídeo), _InputEvent_ (formato similar a RFB mas possivelmente com extensões para toque ou gestos), _StreamControl_, _ClipboardData_, etc. Cada tipo deve ter header (código, tamanho, flags) e payload. Campos numéricos em Big Endian, alinhamentos claras, e limites impostos (por exemplo, tamanho máximo de imagem, testes de overflow). É crucial projetar o protocolo para evolução: incluir campo `version` em mensagens críticas e permitir extensão.
+- **Messages and formats**: define messages such as _FrameUpdate_ (with id, timestamp, frame data or references to a video stream), _InputEvent_ (format similar to RFB but possibly with extensions for touch or gestures), _StreamControl_, _ClipboardData_, etc. Each type must have a header (code, size, flags) and a payload. Numeric fields in Big Endian, clear alignment, and enforced limits (for example, maximum image size, overflow tests). It is crucial to design the protocol for evolution: include a `version` field in critical messages and allow extension.
 
-- **Negociação de capacidades**: logo no início, o cliente e servidor trocam quais recursos suportam (ex.: “suporta múltiplos monitores”, “suporta codec H.264”, “suporta transferência de arquivos”). Isso evita que enviemos dados que o receptor não entende.
+- **Capability negotiation**: right at the start, the client and server exchange which features they support (e.g.: “supports multiple monitors”, “supports the H.264 codec”, “supports file transfer”). This avoids sending data the receiver does not understand.
 
-- **Fluxo de vídeo**: para cenários de vídeo ou animação, poderíamos usar streams dedicados com codecs (H.264/AV1). O servidor poderia enviar dados codificados em tempo real; o cliente renderiza. Esse mecanismo seria complementar aos encodings de retângulos (que continuam disponíveis).
+- **Video stream**: for video or animation scenarios, we could use dedicated streams with codecs (H.264/AV1). The server could send encoded data in real time; the client renders it. This mechanism would complement the rectangle encodings (which remain available).
 
-- **Controle de fluxo**: se o cliente ficar lento, ele deve poder pausar ou descrever quantidade de dados que consegue processar. Talvez haver fluxo bidirecional de controle de congestionamento (mas QUIC já faz isso no nível de transporte).
+- **Flow control**: if the client falls behind, it should be able to pause or describe how much data it can process. Perhaps there would be a bidirectional congestion control flow (but QUIC already does that at the transport level).
 
-Essa especificação nativa será formalizada em documento próprio, com análise de segurança e modelos de ameaça antes de ser fixada (um tipo de RFC interno). Mas em todos os casos, **não** inventaremos criptografia própria – usaremos TLS/QUIC para confidencialidade e confiança.
+This native specification will be formalized in its own document, with security analysis and threat models before it is frozen (a kind of internal RFC). In all cases, though, we will **not** invent our own cryptography: we will use TLS/QUIC for confidentiality and trust.
 
-## Autorização e Segurança
+## Authorization and Security
 
-- **Autenticação de usuário**: Por padrão, o servidor pode usar _None_ ou senha simples (não recomendado). Idealmente, integrar com usuários do sistema (p.e., PAM no Linux) ou chaves públicas. Em ambientes corporativos, autenticação multifator pode ser anexada. Para RFB, podemos implementar um mecanismo simples de senha (semcriptografia DES) mas encorajar _DesktopSize_ encurtado: preferível usar TLS com login separado. Com QUIC, usaríamos certificados ou tokens.
+- **User authentication**: By default, the server can use _None_ or a simple password (not recommended). Ideally, integrate with system users (e.g., PAM on Linux) or public keys. In corporate environments, multi-factor authentication can be added. For RFB, we can implement a simple password mechanism (DES encryption) but encourage a shortened _DesktopSize_: preferably use TLS with a separate login. With QUIC, we would use certificates or tokens.
 
-- **Permissões**: Diferenciar visualização (apenas ver tela) de controle (poder clicar/escrever). Isso pode ser negociado na autenticação (usuário “viewer” vs “operator”). Sem consentimento ativo do usuário local, idealmente o servidor não controla sem um prompt. Poderíamos fornecer uma opção interativa (como o [“Allow…”](https://tools.ietf.org/html/rfc4535) do VNC Group).
+- **Permissions**: Distinguish viewing (only seeing the screen) from control (being able to click/type). This can be negotiated during authentication (“viewer” vs “operator” user). Without active consent from the local user, ideally the server does not take control without a prompt. We could provide an interactive option (like the VNC Group's [“Allow…”](https://tools.ietf.org/html/rfc4535)).
 
-- **Proteção de recursos**: limite max conexões por IP, throttle de eventos de input (para evitar DoS). Logs de auditoria: registrar conexões, desconexões, falhas de login, comandos especiais. Não se armazena senhas em texto.
+- **Resource protection**: limit max connections per IP, throttle input events (to prevent DoS). Audit logs: record connections, disconnections, login failures, special commands. Passwords are never stored in plain text.
 
-- **Firewall e exposição**: aconselhar que o servidor fique atrás de firewall ou só em localhost por padrão, e o administrador abra portas explicitamente. O daemon pode ouvir apenas em `127.0.0.1` por padrão (exigindo SSH/VPN para acesso externo), a menos que configurado para todas interfaces.
+- **Firewall and exposure**: advise that the server sit behind a firewall or only on localhost by default, with the administrator opening ports explicitly. The daemon can listen only on `127.0.0.1` by default (requiring SSH/VPN for external access), unless configured for all interfaces.
 
 ## Performance
 
-Para alta performance, usaremos _tokio_ (async Rust) e recursos de baixo nível do Rust:
+For high performance, we will use _tokio_ (async Rust) and Rust's low-level features:
 
-- **Concorrência**: uma _Task_ tokio por cliente, com um _MPSC channel_ para receber frames do capturador. O capturador de tela pode ser uma _task_ independente que periodicamente (ou reativamente) envia frames novos a um broadcaster. Encoding de cada retângulo pode ser feita em paralelo (e.g. blocos de ZRLE em threads diferentes) se necessário.
+- **Concurrency**: one tokio _Task_ per client, with an _MPSC channel_ to receive frames from the capturer. The screen capturer can be an independent _task_ that periodically (or reactively) sends new frames to a broadcaster. Encoding of each rectangle can be done in parallel (e.g. ZRLE blocks on different threads) if needed.
 
-- **Evitar cópias**: a captura retorna um buffer de bytes (por exemplo, `Vec<u8>` ou slice). Sempre que possível, comprimir esse buffer diretamente (ZRLE) sem copiar. Reaproveitar buffers (`Vec`) com _capacity_ suficiente para o tamanho da tela evita alocação contínua. Por exemplo, Scrap fornece `Frame` que já gerencia a memória; podemos converter/colar direto no encoder.
+- **Avoiding copies**: capture returns a byte buffer (for example, `Vec<u8>` or a slice). Whenever possible, compress that buffer directly (ZRLE) without copying. Reusing buffers (`Vec`) with enough _capacity_ for the screen size avoids constant allocation. For example, Scrap provides a `Frame` that already manages the memory; we can convert/paste straight into the encoder.
 
-- **Pool de threads**: tokio nativamente gerencia threads, mas para operações pesadas de CPU (compressão), podemos usar `spawn_blocking` ou um pool dedicado. Opcionalmente, usar _rayon_ para tarefas paralelas (como compressão de tiles).
+- **Thread pool**: tokio natively manages threads, but for CPU-heavy operations (compression), we can use `spawn_blocking` or a dedicated pool. Optionally, use _rayon_ for parallel tasks (such as tile compression).
 
-- **GPU**: como servidor, normalmente não codificamos vídeo com GPU. Mas se necessário no futuro, poderíamos usar APIs como NVENC (via biblioteca) para transmissões de vídeo. No MVP, usaremos CPU.
+- **GPU**: as a server, we normally do not encode video on the GPU. But if needed in the future, we could use APIs such as NVENC (via a library) for video streams. In the MVP, we will use the CPU.
 
-- **Controle de taxa**: permitir limitar FPS ou taxa de dados, por configuração. E.g., se rede ou cliente não suportam 60 FPS, cair para 30 FPS.
+- **Rate control**: allow limiting FPS or data rate via configuration. E.g., if the network or the client cannot handle 60 FPS, drop to 30 FPS.
 
-- **Medições**: estabelecer benchmarks (ex: medir latência de round-trip de frame, throughput bytes/s) em máquinas padrão. Por exemplo, metas iniciais: 1080p a 30 FPS sem ultrapassar 20% de CPU em hardware comum.
+- **Measurements**: establish benchmarks (e.g.: measure frame round-trip latency, throughput in bytes/s) on standard machines. For example, initial targets: 1080p at 30 FPS without exceeding 20% CPU on common hardware.
 
-## Observabilidade
+## Observability
 
-- **Logs estruturados**: usar crates como _tracing_ para eventos (conexão iniciada, cliente autenticado, erros). Em produção, logs no nível _info/warn/error_; _debug_ para desenvolvimento. **Nunca logar** senhas ou dados de tela do usuário.
+- **Structured logs**: use crates such as _tracing_ for events (connection started, client authenticated, errors). In production, logs at the _info/warn/error_ levels; _debug_ for development. **Never log** passwords or the user's screen data.
 
-- **Métricas**: expor contadores (clients ativos, bytes transmitidos, frames enviados) via Prometheus ou similar. Latência de solicitação por cliente. Número de falhas de autenticação.
+- **Metrics**: expose counters (active clients, bytes transmitted, frames sent) via Prometheus or similar. Request latency per client. Number of authentication failures.
 
-- **Tracing/diagnóstico**: em caso de falha, derrubar o servidor mostra stack trace (Rust panic tem boa mensagem), mas melhor capturar e registrar. Integrar handlers globais de panic para logar antes de shutdown.
+- **Tracing/diagnostics**: on failure, crashing the server shows a stack trace (Rust panics have good messages), but it is better to catch and record it. Install global panic handlers to log before shutdown.
 
-- **Crash handling**: Rust evita segfaults, mas devemos validar inputs para não `unwrap()` indevidamente. Uso de `#[cfg(debug_assertions)]` para checks extras durante desenvolvimento.
+- **Crash handling**: Rust prevents segfaults, but we must validate inputs so we do not `unwrap()` improperly. Use `#[cfg(debug_assertions)]` for extra checks during development.
 
-## Testes e Conformidade
+## Testing and Conformance
 
-- **Unitários**: funções de parser RFB (interpretar bytes), encoders (verificar saída contra exemplos fixos), conversão de pixel. _openvnc-server-core_ pode ter test de equívoco simétrico (cliente->servidor->cliente round-trip).
+- **Unit**: RFB parser functions (interpreting bytes), encoders (checking output against fixed samples), pixel conversion. _openvnc-server-core_ can have a symmetric round-trip test (client->server->client).
 
-- **Fuzzing**: usar _cargo-fuzz_ para alimentar o parser RFB com dados aleatórios, garantindo que não há panic/corruption. Testar limites: mensagens muito pequenas, header inválido, etc.
+- **Fuzzing**: use _cargo-fuzz_ to feed the RFB parser random data, making sure there is no panic/corruption. Test edge cases: very small messages, invalid header, etc.
 
-- **Integração com VNC reais**: abrir conexões a servidores conhecidos (TigerVNC, TightVNC, RealVNC) e verificar que o _client_ vê a tela corretamente. Também fazer o inverso: conectar clientes populares ao nosso servidor. Em especial testar distintos encodings: pedir apenas Raw, apenas Hextile, etc.
+- **Integration with real VNC**: open connections to well-known servers (TigerVNC, TightVNC, RealVNC) and check that the _client_ sees the screen correctly. Also do the reverse: connect popular clients to our server. In particular, test different encodings: request only Raw, only Hextile, etc.
 
-- **Plataformas**: configurar testes em Windows, Linux, macOS. Por exemplo, em Linux usar _xvfb_ ou Wayland. O CI deve cruzar compilação em targets x86_64, aarch64, etc.
+- **Platforms**: set up tests on Windows, Linux, macOS. For example, on Linux use _xvfb_ or Wayland. CI should cross-compile for x86_64, aarch64, etc. targets.
 
-- **Supply Chain**: usar `cargo audit` para dependências; `cargo deny` para licenças. Nenhuma dependência sem licença compatível (Apache2/MIT).
+- **Supply Chain**: use `cargo audit` for dependencies; `cargo deny` for licenses. No dependency without a compatible license (Apache2/MIT).
 
-- **Segurança**: além de fuzz, criar testes de protocolo adversarial (por exemplo, cliente envia `FramebufferUpdateRequest` sobrepondo área inválida, ou malformado) e confirmar que o servidor rejeita conexões ou fecha sem falhar internamente.
+- **Security**: besides fuzzing, write adversarial protocol tests (for example, the client sends a `FramebufferUpdateRequest` covering an invalid area, or a malformed one) and confirm that the server rejects connections or closes without failing internally.
 
-## Roadmap de Implementação
+## Implementation Roadmap
 
-1. **Fase 0.1 – MVP RFB**:
-   - Arquitetura inicial. Servidor RFB básico, roda handshake e envia Raw frames estáticos da tela. Leitura de teclado/mouse básica. Teste interoperabilidade mínima. Critério: conectar com TigerVNC e visualizar framebuffer.
-2. **Fase 0.2 – Melhoria de Vídeo**:
-   - Implementar encodings Hextile e ZRLE. Diferenciação incremental vs full. Suporte a múltiplos monitores e DesktopSize.
-   - Pipeline de captura otimizado (XDamage/PipeWire). Critério: captura de movimento de janela com baixo uso CPU, transmissão a 30FPS de uma animação simples.
-3. **Fase 0.3 – Segurança e Transporte**:
-   - TLS 1.3 via rustls em RFB (veesp. config). Implementar autenticação de senha (opcional).
-   - Estabelecer e testar conexões QUIC sem lógica de aplicação (só handshake TLS).
-   - Critério: clientes configurados para TLS conectam sem tela (handshake completo).
-4. **Fase 0.4 – Protocolo Nativo e Recursos Avançados**:
-   - Especificação inicial do protocolo OpenVNC (v1.0). Código para ouvir QUIC e trocar mensagens (sem vídeo ainda).
-   - Introduzir codecs de vídeo (H.264) para tentativas de streaming.
-   - Suportar transferência de arquivos básica e sincronização de clipboard.
-   - Critério: conexão OpenVNC entre client e server, envio de tela usando novo codec funcional.
-5. **Fase 1.0 – Estável**:
-   - Documentação completa, APIs C-ABI definidas, exemplos. Polimento de performance e correção de bugs. Versão de lançamento pública.
+1. **Phase 0.1: RFB MVP**:
+   - Initial architecture. Basic RFB server, runs the handshake and sends static Raw frames of the screen. Basic keyboard/mouse reading. Minimal interoperability test. Criterion: connect with TigerVNC and view the framebuffer.
+2. **Phase 0.2: Video Improvements**:
+   - Implement the Hextile and ZRLE encodings. Incremental vs full differentiation. Support for multiple monitors and DesktopSize.
+   - Optimized capture pipeline (XDamage/PipeWire). Criterion: capture window movement with low CPU use, stream a simple animation at 30FPS.
+3. **Phase 0.3: Security and Transport**:
+   - TLS 1.3 via rustls on RFB (see config). Implement password authentication (optional).
+   - Establish and test QUIC connections without application logic (TLS handshake only).
+   - Criterion: clients configured for TLS connect without a screen (complete handshake).
+4. **Phase 0.4: Native Protocol and Advanced Features**:
+   - Initial specification of the OpenVNC protocol (v1.0). Code to listen on QUIC and exchange messages (no video yet).
+   - Introduce video codecs (H.264) for streaming attempts.
+   - Support basic file transfer and clipboard synchronization.
+   - Criterion: OpenVNC connection between client and server, screen sent using a working new codec.
+5. **Phase 1.0: Stable**:
+   - Complete documentation, defined C-ABI APIs, examples. Performance polish and bug fixes. Public release version.
 
-## Exemplo de Estrutura de Repositório e API Interna
+## Example Repository Structure and Internal API
 
-Esboço de um monorepo:
+Sketch of a monorepo:
 
 ```
 openvnc-server/
 ├── Cargo.toml (workspace)
 ├── src/
-│   ├── main.rs (inicia servidor)
+│   ├── main.rs (starts the server)
 │   ├── config.rs
-│   ├── screen.rs      // define trait ScreenCapture e implementações
-│   ├── input.rs       // define trait InputInjector
-│   ├── protocol_rfb.rs// estado/handshake RFB
-│   ├── protocol_native.rs // estado futuro
-│   └── transport.rs   // abstração de conexões
+│   ├── screen.rs      // defines the ScreenCapture trait and implementations
+│   ├── input.rs       // defines the InputInjector trait
+│   ├── protocol_rfb.rs// RFB state/handshake
+│   ├── protocol_native.rs // future state
+│   └── transport.rs   // connection abstraction
 ├── openvnc-server-core/
-│   ├── src/…         // definições de PixelFormat, Framebuffer, etc.
+│   ├── src/…         // PixelFormat, Framebuffer, etc. definitions
 ├── openvnc-server-rfb/
 │   ├── src/
 │   │   ├── handshake.rs
-│   │   ├── messages.rs // definições de structs para cada mensagem
+│   │   ├── messages.rs // struct definitions for each message
 │   │   ├── encoder.rs
-│   │   └── server.rs   // loop principal RFB
+│   │   └── server.rs   // RFB main loop
 ├── openvnc-transport/
 │   ├── src/
-│   │   ├── tcp.rs     // listener TCP + TLS (rustls)
-│   │   ├── quic.rs    // listener QUIC (quinn)
-│   │   └── connection.rs // unifica streams
+│   │   ├── tcp.rs     // TCP + TLS listener (rustls)
+│   │   ├── quic.rs    // QUIC listener (quinn)
+│   │   └── connection.rs // unifies streams
 ├── openvnc-screen/
 │   ├── src/
-│   │   ├── windows.rs  // impl. de ScreenCapture via Desktop Duplication
+│   │   ├── windows.rs  // ScreenCapture impl. via Desktop Duplication
 │   │   ├── x11.rs      // impl. via XGetImage/XDamage
 │   │   ├── wayland.rs  // impl. via PipeWire
 │   │   ├── mac.rs      // impl. via CGDisplayStream
@@ -1628,11 +1628,11 @@ openvnc-server/
 │   │   ├── x11.rs      // XTest
 │   │   └── lib.rs      // trait + selects impl
 └── examples/
-    ├── client_rust/    // demonstrativo de uso do protocolo RFB
-    └── server_native/  // futuro: exemplo usando protocolo OpenVNC
+    ├── client_rust/    // demo of using the RFB protocol
+    └── server_native/  // future: example using the OpenVNC protocol
 ```
 
-Exemplo de API/structs internas (pseudocódigo Rust):
+Example internal API/structs (Rust pseudocode):
 
 ```rust
 struct PixelFormat {
@@ -1651,7 +1651,7 @@ struct PixelFormat {
 struct DisplayInfo {
     width: u32,
     height: u32,
-    scale: f32, // DPI escalonamento
+    scale: f32, // DPI scaling
     offset_x: i32,
     offset_y: i32,
 }
@@ -1673,7 +1673,7 @@ pub trait InputInjector {
     fn inject_pointer(&self, x: u16, y: u16, button_mask: u8) -> Result<()>;
 }
 
-// Exemplo de loop de servidor RFB (simplificado):
+// Example RFB server loop (simplified):
 fn handle_rfb_client(mut conn: RfbConnection, injector: Arc<dyn InputInjector>, screen: Arc<Mutex<ScreenFrame>>) {
     conn.handshake().unwrap();
     let pf = conn.server_init().unwrap();
@@ -1691,22 +1691,22 @@ fn handle_rfb_client(mut conn: RfbConnection, injector: Arc<dyn InputInjector>, 
                 injector.inject_key(key, down).ok();
             }
             ClientMessage::ClientCutText { text } => {
-                // Opicional: aplicar texto no clipboard do servidor
+                // Optional: apply the text to the server clipboard
             }
         }
     }
 }
 ```
 
-As opções de configuração (`config.toml`) devem ter defaults seguros, por exemplo:
+The configuration options (`config.toml`) must have secure defaults, for example:
 
 ```toml
 listen_addr = "0.0.0.0:5900"
 shared = true
 tls = false
-allowed_users = ["user1", "user2"]  # opcional
+allowed_users = ["user1", "user2"]  # optional
 ```
 
-Com essa arquitetura modular e detalhada, o **servidor OpenVNC em Rust** será capaz de servir clientes RFB atuais (compatibilidade com RFC 6143) e, no futuro, clientes do protocolo OpenVNC, tudo enquanto se beneficia da segurança e desempenho que Rust oferece.
+With this modular, detailed architecture, the **OpenVNC server in Rust** will be able to serve current RFB clients (RFC 6143 compatibility) and, in the future, OpenVNC protocol clients, all while benefiting from the safety and performance Rust offers.
 
-**Fontes:** Especificação do protocolo RFB (RFC 6143); documentação das crates _scrap/scrcap_ para captura de tela multiplataforma; crate _rdev_ para injeção de eventos (X11/Windows/Mac); _quinn_ para QUIC; _rustls_ para TLS.
+**Sources:** RFB protocol specification (RFC 6143); documentation for the _scrap/scrcap_ crates for cross-platform screen capture; the _rdev_ crate for event injection (X11/Windows/Mac); _quinn_ for QUIC; _rustls_ for TLS.

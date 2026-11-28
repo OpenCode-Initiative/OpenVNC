@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-core"
-description = "Tipos centrais: PixelFormat, Rect, eventos e erros comuns."
+description = "Core types: PixelFormat, Rect, events and common errors."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

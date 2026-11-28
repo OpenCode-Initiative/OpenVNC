@@ -1,5 +1,5 @@
-//! Filtro de rede do central (`allowed_networks`): faixas CIDR IPv4 e IPv6
-//! conferidas no accept, antes do TLS.
+//! Central network filter (`allowed_networks`): IPv4 and IPv6 CIDR ranges
+//! checked on accept, before TLS.
 
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -7,14 +7,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 
-/// Faixa CIDR.
+/// CIDR range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cidr {
     addr: IpAddr,
     prefix: u8,
 }
 
-/// IPv4 mapeado em IPv6 (`::ffff:a.b.c.d`) vira IPv4.
+/// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) becomes IPv4.
 pub fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6
@@ -26,7 +26,7 @@ pub fn canonical(ip: IpAddr) -> IpAddr {
 }
 
 impl Cidr {
-    /// Interpreta `10.0.0.0/8`, `fd00::/8` ou um IP sozinho (/32 ou /128).
+    /// Parses `10.0.0.0/8`, `fd00::/8` or a bare IP (/32 or /128).
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         let (a, p) = match s.split_once('/') {
@@ -34,7 +34,7 @@ impl Cidr {
             None => (s, None),
         };
         let Ok(addr) = a.parse::<IpAddr>() else {
-            bail!("allowed_networks: endereco invalido: {s}");
+            bail!("allowed_networks: invalid address: {s}");
         };
         let addr = canonical(addr);
         let max = if addr.is_ipv4() { 32 } else { 128 };
@@ -42,13 +42,13 @@ impl Cidr {
             None => max,
             Some(p) => match p.parse::<u8>() {
                 Ok(n) if n <= max && !p.starts_with('+') => n,
-                _ => bail!("allowed_networks: prefixo invalido: {s}"),
+                _ => bail!("allowed_networks: invalid prefix: {s}"),
             },
         };
         let c = Cidr { addr, prefix };
-        // bits de host ligados indicam erro de digitacao (ex.: 10.0.0.1/8)
+        // host bits set indicate a typo (e.g. 10.0.0.1/8)
         if !c.contains(addr) || c.network() != addr {
-            bail!("allowed_networks: {s} tem bits de host (use o endereco da rede)");
+            bail!("allowed_networks: {s} has host bits set (use the network address)");
         }
         Ok(c)
     }
@@ -69,7 +69,7 @@ impl Cidr {
         }
     }
 
-    /// `ip` esta na faixa?
+    /// Is `ip` in the range?
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.addr, canonical(ip)) {
             (IpAddr::V4(n), IpAddr::V4(i)) => {
@@ -85,12 +85,12 @@ impl Cidr {
     }
 }
 
-/// Lista de faixas. Vazia: aceita todos.
+/// List of ranges. Empty: allows everyone.
 #[derive(Debug, Clone, Default)]
 pub struct Networks(Vec<Cidr>);
 
 impl Networks {
-    /// Valida a lista inteira.
+    /// Validates the whole list.
     pub fn parse(list: &[String]) -> Result<Self> {
         list.iter()
             .map(|s| Cidr::parse(s))
@@ -98,32 +98,32 @@ impl Networks {
             .map(Networks)
     }
 
-    /// IP permitido?
+    /// Is the IP allowed?
     pub fn allows(&self, ip: IpAddr) -> bool {
         self.0.is_empty() || self.0.iter().any(|c| c.contains(ip))
     }
 }
 
-/// Limite de registros de conexoes recusadas (para nao inundar o log).
+/// Rate limit for logging rejected connections (so the log is not flooded).
 pub struct DenyLog {
     per_window: u32,
     window: Duration,
     state: Mutex<(Instant, u32, u64)>,
 }
 
-/// O que fazer com uma recusa.
+/// What to do with a rejection.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DenyNote {
-    /// Registrar normalmente.
+    /// Log normally.
     Log,
-    /// Registrar o resumo das recusas suprimidas na janela anterior.
+    /// Log the summary of rejections suppressed in the previous window.
     LogWithSuppressed(u64),
-    /// Nao registrar (limite da janela atingido).
+    /// Do not log (window limit reached).
     Skip,
 }
 
 impl DenyLog {
-    /// `per_window` registros a cada `window`.
+    /// `per_window` entries every `window`.
     pub fn new(per_window: u32, window: Duration) -> Self {
         Self {
             per_window,
@@ -132,7 +132,7 @@ impl DenyLog {
         }
     }
 
-    /// Conta uma recusa.
+    /// Counts a rejection.
     pub fn note(&self) -> DenyNote {
         self.note_at(Instant::now())
     }
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn cidr_ipv4_e_ipv6() {
+    fn cidr_ipv4_and_ipv6() {
         let n = Networks::parse(&[
             "10.0.0.0/8".into(),
             "192.168.1.7".into(),
@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn cidr_invalido_e_recusado() {
+    fn invalid_cidr_is_rejected() {
         for s in [
             "10.0.0.0/33",
             "10.0.0.1/8",
@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn limite_do_log() {
+    fn log_rate_limit() {
         let d = DenyLog::new(2, Duration::from_secs(60));
         let t = Instant::now();
         assert_eq!(d.note_at(t), DenyNote::Log);

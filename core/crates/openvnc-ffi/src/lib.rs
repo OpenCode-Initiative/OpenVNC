@@ -1,42 +1,42 @@
-//! C ABI estavel do OpenVNC (v0).
+//! Stable OpenVNC C ABI (v0).
 //!
-//! Expoe o protocolo nativo sans-IO por handles opacos. Regras: todas as
-//! funcoes retornam [`OPENVNC_OK`], [`OPENVNC_AGAIN`] ou um codigo
-//! negativo; buffers alocados pela biblioteca so sao liberados com
-//! [`openvnc_buffer_free`]; nenhum panic atravessa a fronteira. O header C
-//! esta em `include/openvnc.h`.
+//! Exposes the sans-IO native protocol through opaque handles. Rules: all
+//! functions return [`OPENVNC_OK`], [`OPENVNC_AGAIN`] or a negative
+//! code; buffers allocated by the library are only freed with
+//! [`openvnc_buffer_free`]; no panic crosses the boundary. The C header
+//! is in `include/openvnc.h`.
 #![allow(unsafe_code)]
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use openvnc_protocol::{encode, Decoder, Input, Message, DEFAULT_MAX_PAYLOAD};
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Sucesso.
+/// Success.
 pub const OPENVNC_OK: i32 = 0;
-/// Ainda nao ha mensagem completa.
+/// No complete message yet.
 pub const OPENVNC_AGAIN: i32 = 1;
-/// Ponteiro nulo ou argumento invalido.
+/// Null pointer or invalid argument.
 pub const OPENVNC_EINVAL: i32 = -1;
-/// Erro de protocolo (fatal para a conexao).
+/// Protocol error (fatal for the connection).
 pub const OPENVNC_EPROTO: i32 = -2;
-/// Panic interno capturado.
+/// Internal panic caught.
 pub const OPENVNC_EPANIC: i32 = -3;
 
-/// Handle opaco de decodificador.
+/// Opaque decoder handle.
 pub struct OpenvncDecoder {
     inner: Decoder,
     last: Option<Message>,
 }
 
-/// Buffer alocado pela biblioteca.
+/// Buffer allocated by the library.
 #[repr(C)]
 pub struct OpenvncBuffer {
-    /// Dados.
+    /// Data.
     pub data: *mut u8,
-    /// Tamanho.
+    /// Size.
     pub len: usize,
 }
 
@@ -60,13 +60,13 @@ fn encode_into(m: &Message, out: &mut OpenvncBuffer) -> i32 {
     }
 }
 
-/// Versao do protocolo implementada.
+/// Protocol version implemented.
 #[no_mangle]
 pub extern "C" fn openvnc_protocol_version() -> u16 {
     openvnc_protocol::PROTOCOL_VERSION
 }
 
-/// Cria um decodificador. `max_payload` 0 usa o padrao. Liberar com
+/// Creates a decoder. `max_payload` 0 uses the default. Free it with
 /// [`openvnc_decoder_free`].
 #[no_mangle]
 pub extern "C" fn openvnc_decoder_new(max_payload: u32) -> *mut OpenvncDecoder {
@@ -81,10 +81,10 @@ pub extern "C" fn openvnc_decoder_new(max_payload: u32) -> *mut OpenvncDecoder {
     }))
 }
 
-/// Libera um decodificador (aceita nulo).
+/// Frees a decoder (accepts null).
 ///
 /// # Safety
-/// `d` deve vir de [`openvnc_decoder_new`] e nao ser usado depois.
+/// `d` must come from [`openvnc_decoder_new`] and not be used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_decoder_free(d: *mut OpenvncDecoder) {
     if !d.is_null() {
@@ -92,10 +92,10 @@ pub unsafe extern "C" fn openvnc_decoder_free(d: *mut OpenvncDecoder) {
     }
 }
 
-/// Acrescenta bytes recebidos.
+/// Appends received bytes.
 ///
 /// # Safety
-/// `d` valido; `data` aponta para `len` bytes legiveis (ou `len` 0).
+/// `d` valid; `data` points to `len` readable bytes (or `len` 0).
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_decoder_feed(
     d: *mut OpenvncDecoder,
@@ -117,11 +117,11 @@ pub unsafe extern "C" fn openvnc_decoder_feed(
     })
 }
 
-/// Avanca para a proxima mensagem. Em [`OPENVNC_OK`], `*msg_type` recebe
-/// o codigo; os detalhes saem das funcoes `openvnc_msg_*`.
+/// Advances to the next message. On [`OPENVNC_OK`], `*msg_type` receives
+/// the code; the details come from the `openvnc_msg_*` functions.
 ///
 /// # Safety
-/// `d` valido; `msg_type` gravavel.
+/// `d` valid; `msg_type` writable.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_decoder_next(d: *mut OpenvncDecoder, msg_type: *mut u16) -> i32 {
     guard(|| {
@@ -140,10 +140,10 @@ pub unsafe extern "C" fn openvnc_decoder_next(d: *mut OpenvncDecoder, msg_type: 
     })
 }
 
-/// Ultima mensagem como evento de ponteiro.
+/// Last message as a pointer event.
 ///
 /// # Safety
-/// Ponteiros validos e gravaveis.
+/// Valid, writable pointers.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_msg_pointer(
     d: *const OpenvncDecoder,
@@ -171,10 +171,10 @@ pub unsafe extern "C" fn openvnc_msg_pointer(
     })
 }
 
-/// Ultima mensagem como tecla.
+/// Last message as a key.
 ///
 /// # Safety
-/// Ponteiros validos e gravaveis.
+/// Valid, writable pointers.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_msg_key(
     d: *const OpenvncDecoder,
@@ -199,10 +199,10 @@ pub unsafe extern "C" fn openvnc_msg_key(
     })
 }
 
-/// Ultima mensagem como texto de clipboard (UTF-8, sem NUL) em `out`.
+/// Last message as clipboard text (UTF-8, no NUL) in `out`.
 ///
 /// # Safety
-/// Ponteiros validos; liberar `out` com [`openvnc_buffer_free`].
+/// Valid pointers; free `out` with [`openvnc_buffer_free`].
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_msg_clipboard(
     d: *const OpenvncDecoder,
@@ -222,10 +222,10 @@ pub unsafe extern "C" fn openvnc_msg_clipboard(
     })
 }
 
-/// Codifica um INPUT_EVENT de ponteiro.
+/// Encodes a pointer INPUT_EVENT.
 ///
 /// # Safety
-/// `out` gravavel.
+/// `out` writable.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_encode_pointer(
     x: u16,
@@ -241,10 +241,10 @@ pub unsafe extern "C" fn openvnc_encode_pointer(
     })
 }
 
-/// Codifica um INPUT_EVENT de tecla.
+/// Encodes a key INPUT_EVENT.
 ///
 /// # Safety
-/// `out` gravavel.
+/// `out` writable.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_encode_key(keysym: u32, down: u8, out: *mut OpenvncBuffer) -> i32 {
     guard(|| {
@@ -261,10 +261,10 @@ pub unsafe extern "C" fn openvnc_encode_key(keysym: u32, down: u8, out: *mut Ope
     })
 }
 
-/// Codifica um CLIPBOARD a partir de `len` bytes UTF-8.
+/// Encodes a CLIPBOARD from `len` UTF-8 bytes.
 ///
 /// # Safety
-/// `text` aponta para `len` bytes legiveis; `out` gravavel.
+/// `text` points to `len` readable bytes; `out` writable.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_encode_clipboard(
     text: *const u8,
@@ -294,10 +294,10 @@ pub unsafe extern "C" fn openvnc_encode_clipboard(
     })
 }
 
-/// Libera um buffer da biblioteca (aceita vazio) e o zera.
+/// Frees a library buffer (accepts empty) and zeroes it.
 ///
 /// # Safety
-/// `b` deve ter sido preenchido por esta biblioteca.
+/// `b` must have been filled by this library.
 #[no_mangle]
 pub unsafe extern "C" fn openvnc_buffer_free(b: *mut OpenvncBuffer) {
     let Some(b) = b.as_mut() else { return };
@@ -314,11 +314,11 @@ pub unsafe extern "C" fn openvnc_buffer_free(b: *mut OpenvncBuffer) {
 mod tests {
     use super::*;
 
-    /// O header e escrito a mao; este teste impede que ele divirja do Rust:
-    /// toda funcao exportada precisa estar declarada e todo codigo de
-    /// retorno precisa ter o mesmo valor.
+    /// The header is written by hand; this test keeps it from diverging from Rust:
+    /// every exported function must be declared and every return code
+    /// must have the same value.
     #[test]
-    fn header_em_sincronia() {
+    fn header_in_sync() {
         let h = include_str!("../include/openvnc.h");
         let src = include_str!("lib.rs");
         let mut n = 0;
@@ -328,7 +328,10 @@ mod tests {
                 if let Some(i) = rest.find("extern \"C\" fn ") {
                     let name = &rest[i + 14..];
                     let name = &name[..name.find('(').unwrap()];
-                    assert!(h.contains(&format!("{name}(")), "{name} ausente do header");
+                    assert!(
+                        h.contains(&format!("{name}(")),
+                        "{name} missing from the header"
+                    );
                     n += 1;
                 }
             }
@@ -339,7 +342,10 @@ mod tests {
             .filter_map(|l| l.rsplit([' ', '*']).next())
             .filter(|n| n.starts_with("openvnc_"))
             .count();
-        assert_eq!(decl, n, "header declara funcoes que o Rust nao exporta");
+        assert_eq!(
+            decl, n,
+            "header declares functions that Rust does not export"
+        );
         for (k, v) in [
             ("OPENVNC_OK", OPENVNC_OK),
             ("OPENVNC_AGAIN", OPENVNC_AGAIN),
@@ -352,12 +358,12 @@ mod tests {
             } else {
                 format!("#define {k} {v}")
             };
-            assert!(h.contains(&want), "{k} diverge do header");
+            assert!(h.contains(&want), "{k} differs from the header");
         }
     }
 
     #[test]
-    fn roundtrip_pela_abi() {
+    fn roundtrip_through_abi() {
         unsafe {
             let mut buf = OpenvncBuffer {
                 data: std::ptr::null_mut(),
@@ -378,7 +384,7 @@ mod tests {
             openvnc_buffer_free(&mut buf);
             assert!(buf.data.is_null());
 
-            let txt = "ola";
+            let txt = "hello";
             assert_eq!(
                 openvnc_encode_clipboard(txt.as_ptr(), txt.len(), &mut buf),
                 OPENVNC_OK
@@ -387,11 +393,11 @@ mod tests {
             openvnc_buffer_free(&mut buf);
             assert_eq!(openvnc_decoder_next(d, &mut t), OPENVNC_OK);
             assert_eq!(openvnc_msg_clipboard(d, &mut buf), OPENVNC_OK);
-            assert_eq!(std::slice::from_raw_parts(buf.data, buf.len), b"ola");
+            assert_eq!(std::slice::from_raw_parts(buf.data, buf.len), b"hello");
             openvnc_buffer_free(&mut buf);
 
-            let lixo = [0xffu8; 10];
-            openvnc_decoder_feed(d, lixo.as_ptr(), lixo.len());
+            let garbage = [0xffu8; 10];
+            openvnc_decoder_feed(d, garbage.as_ptr(), garbage.len());
             assert_eq!(openvnc_decoder_next(d, &mut t), OPENVNC_EPROTO);
             openvnc_decoder_free(d);
             assert_eq!(

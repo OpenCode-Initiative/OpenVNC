@@ -1,35 +1,35 @@
-//! Servidor HTTP/1.1 minimo sobre TLS: uma requisicao por conexao
-//! (`Connection: close`), limites de cabecalho, corpo e tempo.
+//! Minimal HTTP/1.1 server over TLS: one request per connection
+//! (`Connection: close`), with header, body and time limits.
 
 use std::net::IpAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Limite do cabecalho (cabe um token Negotiate de 64 KiB, que em base64
-/// ocupa 87.384 bytes).
+/// Header limit (fits a 64 KiB Negotiate token, which takes 87,384 bytes
+/// in base64).
 pub const MAX_HEAD: usize = 96 * 1024;
-/// Limite do corpo.
+/// Body limit.
 pub const MAX_BODY: usize = 256 * 1024;
 
-/// Requisicao recebida.
+/// Received request.
 #[derive(Debug)]
 pub struct Request {
-    /// Metodo.
+    /// Method.
     pub method: String,
-    /// Caminho sem a query.
+    /// Path without the query.
     pub path: String,
-    /// Query (sem `?`).
+    /// Query (without `?`).
     pub query: String,
-    /// Cabecalhos (nome em minusculas).
+    /// Headers (lowercase names).
     pub headers: Vec<(String, String)>,
-    /// Corpo.
+    /// Body.
     pub body: Vec<u8>,
-    /// IP do cliente.
+    /// Client IP.
     pub peer: IpAddr,
 }
 
 impl Request {
-    /// Valor de um cabecalho.
+    /// Value of a header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -37,12 +37,12 @@ impl Request {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Campos `application/x-www-form-urlencoded` do corpo.
+    /// `application/x-www-form-urlencoded` fields of the body.
     pub fn form(&self) -> Vec<(String, String)> {
         parse_form(&String::from_utf8_lossy(&self.body))
     }
 
-    /// Campo da query.
+    /// Query field.
     pub fn query_get(&self, k: &str) -> Option<String> {
         parse_form(&self.query)
             .into_iter()
@@ -51,15 +51,15 @@ impl Request {
     }
 }
 
-/// Resposta.
+/// Response.
 pub struct Response {
-    /// Codigo.
+    /// Status code.
     pub status: u16,
     /// Content-Type.
     pub ctype: &'static str,
-    /// Corpo.
+    /// Body.
     pub body: Vec<u8>,
-    /// Cabecalhos extras (ex.: `WWW-Authenticate`).
+    /// Extra headers (e.g. `WWW-Authenticate`).
     pub headers: Vec<(&'static str, String)>,
 }
 
@@ -74,18 +74,18 @@ impl Response {
         }
     }
 
-    /// Erro JSON `{"error": msg}`.
+    /// JSON error `{"error": msg}`.
     pub fn error(status: u16, msg: &str) -> Self {
         Self::json(status, &serde_json::json!({ "error": msg }))
     }
 
-    /// Acrescenta um cabecalho.
+    /// Adds a header.
     pub fn with_header(mut self, name: &'static str, value: String) -> Self {
         self.headers.push((name, value));
         self
     }
 
-    /// Pagina HTML.
+    /// HTML page.
     pub fn html(status: u16, body: String) -> Self {
         Self {
             status,
@@ -95,7 +95,7 @@ impl Response {
         }
     }
 
-    /// Texto.
+    /// Text.
     pub fn text(status: u16, ctype: &'static str, body: String) -> Self {
         Self {
             status,
@@ -128,7 +128,7 @@ fn unhex(c: u8) -> Option<u8> {
     (c as char).to_digit(16).map(|d| d as u8)
 }
 
-/// Decodifica `%XX` e `+`.
+/// Decodes `%XX` and `+`.
 pub fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -150,7 +150,7 @@ pub fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Codifica para URL.
+/// Encodes for a URL.
 #[cfg(test)]
 pub fn url_encode(s: &str) -> String {
     s.bytes()
@@ -163,7 +163,7 @@ pub fn url_encode(s: &str) -> String {
         .collect()
 }
 
-/// Interpreta `a=1&b=2`.
+/// Parses `a=1&b=2`.
 pub fn parse_form(s: &str) -> Vec<(String, String)> {
     s.split('&')
         .filter(|p| !p.is_empty())
@@ -174,7 +174,7 @@ pub fn parse_form(s: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Escapa texto para HTML.
+/// Escapes text for HTML.
 pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -183,7 +183,7 @@ pub fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Le uma requisicao. `Err(status)` para requisicao ruim.
+/// Reads a request. `Err(status)` for a bad request.
 pub async fn read_request<S: AsyncRead + Unpin>(s: &mut S, peer: IpAddr) -> Result<Request, u16> {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 4096];
@@ -251,7 +251,7 @@ pub async fn read_request<S: AsyncRead + Unpin>(s: &mut S, peer: IpAddr) -> Resu
     })
 }
 
-/// Escreve a resposta com cabecalhos de seguranca e fecha.
+/// Writes the response with security headers and closes.
 pub async fn write_response<S: AsyncWrite + Unpin>(s: &mut S, r: &Response) -> std::io::Result<()> {
     let mut h = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\
@@ -269,7 +269,7 @@ pub async fn write_response<S: AsyncWrite + Unpin>(s: &mut S, r: &Response) -> s
         );
     }
     for (k, v) in &r.headers {
-        // valor sem CR/LF (impede injecao de cabecalho)
+        // value without CR/LF (prevents header injection)
         if !v.contains(['\r', '\n']) {
             h.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -287,7 +287,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodifica_form_e_escapa_html() {
+    fn decodes_form_and_escapes_html() {
         let f = parse_form("user_code=AB%2DCD&user=a+b&x=%zz&y=%4");
         assert_eq!(f[0], ("user_code".into(), "AB-CD".into()));
         assert_eq!(f[1].1, "a b");
@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn le_requisicao_e_aplica_limites() {
+    async fn reads_request_and_enforces_limits() {
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
         let raw = b"POST /api/login?a=1 HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nabcdEXTRA";
         let r = read_request(&mut &raw[..], ip).await.unwrap();

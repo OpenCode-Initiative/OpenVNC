@@ -1,34 +1,34 @@
-//! Icone na bandeja do Windows (`--tray`): mostra porta e clientes
-//! conectados e oferece atalhos para o cliente, as configuracoes, o envio de
-//! arquivos e parar o servidor. Tambem pergunta ao usuario local se aceita
-//! uma conexao (`ask_before_accept`).
+//! Windows tray icon (`--tray`): shows the port and connected clients and
+//! offers shortcuts to the client, the settings, sending files and stopping
+//! the server. It also asks the local user whether to accept a connection
+//! (`ask_before_accept`).
 //!
-//! No modo servico do Windows ha dois papeis: o auxiliar (SYSTEM, sem
-//! interface) pergunta pela bandeja do usuario via [`crate::trayipc`]; o
-//! agente (`--tray-agent`, token do usuario) mostra o icone, os menus e as
-//! perguntas, e le com o proprio token o arquivo a enviar.
+//! In Windows service mode there are two roles: the helper (SYSTEM, no
+//! UI) asks through the user's tray via [`crate::trayipc`]; the agent
+//! (`--tray-agent`, user token) shows the icon, the menus and the prompts,
+//! and reads the file to send with its own token.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Clientes conectados (atualizado pelos lacos de aceite).
+/// Connected clients (updated by the accept loops).
 pub static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 struct Info {
     port: u16,
     name: String,
-    /// Ha senha de administracao: parar exige o app de configuracoes.
+    /// There is an admin password: stopping requires the settings app.
     #[cfg_attr(not(windows), allow(dead_code))]
     admin: bool,
 }
 static INFO: OnceLock<Info> = OnceLock::new();
-/// Este processo e o agente da bandeja do modo servico.
+/// This process is the service mode tray agent.
 static AGENT: AtomicBool = AtomicBool::new(false);
-/// Este processo e o auxiliar SYSTEM: perguntas vao pelo pipe.
+/// This process is the SYSTEM helper: prompts go through the pipe.
 static HELPER: AtomicBool = AtomicBool::new(false);
 
-/// Marca o processo como auxiliar SYSTEM (sem interface propria).
+/// Marks the process as the SYSTEM helper (no UI of its own).
 pub fn set_helper_mode() {
     HELPER.store(true, Ordering::Relaxed);
 }
@@ -38,26 +38,26 @@ fn is_agent() -> bool {
     AGENT.load(Ordering::Relaxed)
 }
 
-/// Agente da bandeja: interface do usuario ligada ao auxiliar pelo pipe.
+/// Tray agent: user interface connected to the helper through the pipe.
 #[cfg(windows)]
 pub fn run_agent_ui() -> Result<(), String> {
     AGENT.store(true, Ordering::Relaxed);
     imp::run()
 }
 
-/// Pergunta do agente (texto ja sanitizado) com o mesmo prazo de sempre.
+/// Agent prompt (text already sanitized) with the usual deadline.
 #[cfg(windows)]
 pub fn ask_dialog(label: &str) -> bool {
     imp::ask(label, ASK_TIMEOUT)
 }
 
-/// Aviso do servidor (texto ja sanitizado), sem resposta.
+/// Server notice (text already sanitized), no reply.
 #[cfg(windows)]
 pub fn notice_dialog(text: &str) {
     imp::notice(text)
 }
 
-/// Envio habilitado (no agente, segundo o auxiliar).
+/// Sending enabled (in the agent, according to the helper).
 #[cfg(windows)]
 fn send_enabled() -> bool {
     if is_agent() {
@@ -67,17 +67,17 @@ fn send_enabled() -> bool {
     }
 }
 
-/// Tempo para o usuario local responder; sem resposta, a conexao e negada.
+/// Time for the local user to answer; with no answer, the connection is denied.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Sobe a thread da bandeja.
+/// Starts the tray thread.
 pub fn spawn(port: u16, name: String, admin: bool) {
     let _ = INFO.set(Info { port, name, admin });
     std::thread::Builder::new()
         .name("tray".into())
         .spawn(|| {
             if let Err(e) = imp::run() {
-                tracing::warn!("bandeja indisponivel: {e}");
+                tracing::warn!("tray unavailable: {e}");
             }
         })
         .ok();
@@ -88,7 +88,7 @@ fn tooltip() -> String {
     if AGENT.load(Ordering::Relaxed) {
         return match crate::trayipc::remote_status() {
             Some(s) => status_text(&s.name, s.port, s.clients as usize),
-            None => "OpenVNC Server: aguardando o servico".to_string(),
+            None => "OpenVNC Server: waiting for the service".to_string(),
         };
     }
     let (name, port) = INFO
@@ -100,31 +100,31 @@ fn tooltip() -> String {
 
 fn status_text(name: &str, port: u16, clients: usize) -> String {
     let c = match clients {
-        0 => "nenhum cliente".to_string(),
-        1 => "1 cliente conectado".to_string(),
-        n => format!("{n} clientes conectados"),
+        0 => "no clients".to_string(),
+        1 => "1 client connected".to_string(),
+        n => format!("{n} clients connected"),
     };
-    format!("OpenVNC Server ({name}), porta {port}: {c}")
+    format!("OpenVNC Server ({name}), port {port}: {c}")
 }
 
-/// Texto de quem pede acesso: `usuario de ip:porta`, ou so o peer quando
-/// nao ha usuario nomeado (senha unica ou dispositivo sem nome).
+/// Text for who is asking for access: `user from ip:port`, or just the peer
+/// when there is no named user (single password or unnamed device).
 pub fn who_label(user: &str, peer: &str) -> String {
     let u = user.trim();
     if u.is_empty() || u == crate::config::REMOTE_USER {
         peer.to_string()
     } else {
-        // limita e remove controles (texto vem do cliente)
+        // limits length and strips control chars (text comes from the client)
         let u: String = u.chars().filter(|c| !c.is_control()).take(64).collect();
-        format!("{u} de {peer}")
+        format!("{u} from {peer}")
     }
 }
 
-/// Pergunta ao usuario local se aceita a conexao de `peer`. Nega se ninguem
-/// responder em 30 s ou se nao houver como perguntar.
+/// Asks the local user whether to accept the connection from `peer`. Denies
+/// if nobody answers within 30 s or if there is no way to ask.
 pub async fn ask_accept(peer: &str) -> bool {
     if HELPER.load(Ordering::Relaxed) {
-        // auxiliar SYSTEM: nunca abre janela; pergunta a bandeja do usuario
+        // SYSTEM helper: never opens a window; asks the user's tray
         return crate::trayipc::ask_with(&crate::trayipc::ASKS, peer, ASK_TIMEOUT).await;
     }
     let peer = peer.to_string();
@@ -132,19 +132,19 @@ pub async fn ask_accept(peer: &str) -> bool {
     matches!(task.await, Ok(true))
 }
 
-/// Sessoes aprovadas em andamento, por IP e identidade autenticada. O
-/// cliente abre duas conexoes (tela RFB e canal nativo de arquivos); com
-/// isto o usuario local aprova uma vez so: a segunda conexao do mesmo IP e
-/// da mesma identidade aproveita a aprovacao enquanto a primeira estiver
-/// aberta. Sessoes sem autenticacao nunca entram aqui nem aproveitam nada.
+/// Approved sessions in progress, by IP and authenticated identity. The
+/// client opens two connections (RFB screen and native file channel); with
+/// this the local user approves only once: the second connection from the
+/// same IP and identity reuses the approval while the first one is open.
+/// Unauthenticated sessions never go in here nor reuse anything.
 static APPROVED: std::sync::Mutex<Vec<(std::net::IpAddr, String, usize)>> =
     std::sync::Mutex::new(Vec::new());
-/// IPs com pergunta aberta na tela (no maximo uma por IP).
+/// IPs with a prompt open on screen (at most one per IP).
 static PENDING: std::sync::Mutex<Vec<std::net::IpAddr>> = std::sync::Mutex::new(Vec::new());
-/// Perguntas abertas ao mesmo tempo; acima disso recusa na hora.
+/// Prompts open at the same time; above that, refuses right away.
 const MAX_PENDING: usize = 3;
 
-/// Aprovacao valida enquanto a sessao existir.
+/// Approval valid while the session exists.
 pub struct Approval(Option<(std::net::IpAddr, String)>);
 
 impl Drop for Approval {
@@ -170,8 +170,8 @@ fn hold(ip: std::net::IpAddr, id: String) -> Approval {
     Approval(Some((ip, id)))
 }
 
-/// Identidade usada para casar sessoes: usuario sem espacos; senha unica
-/// (sem usuario nomeado) vira "".
+/// Identity used to match sessions: user without surrounding spaces; single
+/// password (no named user) becomes "".
 fn identity(user: &str) -> String {
     let u = user.trim();
     if u == crate::config::REMOTE_USER {
@@ -188,7 +188,7 @@ fn approved(ip: std::net::IpAddr, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Reserva a vaga de pergunta do IP; libera no drop.
+/// Reserves the IP's prompt slot; releases it on drop.
 struct PendingSlot(std::net::IpAddr);
 
 impl Drop for PendingSlot {
@@ -203,9 +203,9 @@ impl Drop for PendingSlot {
 
 enum Reserve {
     Ok(PendingSlot),
-    /// Ja ha pergunta aberta para este IP.
+    /// There is already a prompt open for this IP.
     Busy,
-    /// Perguntas demais abertas.
+    /// Too many prompts open.
     Full,
 }
 
@@ -223,21 +223,22 @@ fn reserve(ip: std::net::IpAddr) -> Reserve {
     Reserve::Ok(PendingSlot(ip))
 }
 
-/// Texto da pergunta: sempre mostra o endereco e o usuario (ou a falta
-/// dele).
+/// Prompt text: always shows the address and the user (or the lack of
+/// one).
 fn prompt_label(user: &str, peer: &str, authenticated: bool) -> String {
     let base = who_label(user, peer);
     if !authenticated {
-        format!("{base} (SEM autenticacao)")
+        format!("{base} (NO authentication)")
     } else if identity(user).is_empty() {
-        format!("{base} (senha do servidor, sem usuario)")
+        format!("{base} (server password, no user)")
     } else {
         base
     }
 }
 
-/// Como `ask_accept`, mas sem perguntar de novo se ja ha sessao aprovada
-/// do mesmo IP e da mesma identidade autenticada. `None` = recusado.
+/// Like `ask_accept`, but without asking again if there is already an
+/// approved session from the same IP and authenticated identity. `None` =
+/// refused.
 pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<Approval> {
     let label = prompt_label(user, peer, authenticated);
     let Some(ip) = crate::lockout::peer_ip(peer) else {
@@ -252,11 +253,11 @@ pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<App
         match reserve(ip) {
             Reserve::Ok(s) => break s,
             Reserve::Full => {
-                tracing::warn!(peer, "perguntas pendentes demais; recusado");
+                tracing::warn!(peer, "too many pending prompts; refused");
                 return None;
             }
-            // outra conexao do mesmo IP esta perguntando: espera a resposta
-            // e so entao decide (aproveita se for a mesma identidade)
+            // another connection from the same IP is asking: wait for the
+            // answer and only then decide (reuse it if it is the same identity)
             Reserve::Busy => {
                 if tokio::time::Instant::now() >= deadline {
                     return None;
@@ -274,7 +275,7 @@ pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<App
     }
 }
 
-// FFI Win32 (Shell_NotifyIcon, menus, MessageBox e dialogo de arquivo)
+// Win32 FFI (Shell_NotifyIcon, menus, MessageBox and file dialog)
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
@@ -305,8 +306,8 @@ mod imp {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    /// Icone desenhado em codigo (32x32 BGRA): quadrado azul arredondado com
-    /// um monitor branco. Criado uma vez e reaproveitado.
+    /// Icon drawn in code (32x32 BGRA): rounded blue square with a white
+    /// monitor. Created once and reused.
     fn tray_icon() -> HICON {
         static ICON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let cached = ICON.load(Ordering::Relaxed);
@@ -319,13 +320,13 @@ mod imp {
         for y in 0..N {
             for x in 0..N {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                // quadrado arredondado (raio 7) com borda suavizada
+                // rounded square (radius 7) with an antialiased edge
                 let r = 7.0;
                 let dx = (fx - fx.clamp(r, N as f32 - r)).abs();
                 let dy = (fy - fy.clamp(r, N as f32 - r)).abs();
                 let d = (dx * dx + dy * dy).sqrt() - r;
                 let a = (0.5 - d).clamp(0.0, 1.0);
-                // monitor: moldura 6..26 x 7..21, tela interna, pe e base
+                // monitor: frame 6..26 x 7..21, inner screen, stand and base
                 let frame = (6..26).contains(&x) && (7..21).contains(&y);
                 let inner = (8..24).contains(&x) && (9..19).contains(&y);
                 let stand = (14..18).contains(&x) && (21..24).contains(&y);
@@ -334,7 +335,7 @@ mod imp {
                 let (b, g, rr) = if white {
                     (255, 255, 255)
                 } else if inner {
-                    (0xC8, 0x8E, 0x1F) // azul mais escuro na tela
+                    (0xC8, 0x8E, 0x1F) // darker blue on the screen
                 } else {
                     (0xEB, 0x6F, 0x2F) // #2F6FEB
                 };
@@ -349,7 +350,7 @@ mod imp {
                 }
             }
         }
-        // icone embutido no .exe (recurso 1, ver build.rs)
+        // icon embedded in the .exe (resource 1, see build.rs)
         let res = unsafe { LoadIconW(GetModuleHandleW(null()), 1 as _) };
         if !res.is_null() {
             ICON.store(res as usize, Ordering::Relaxed);
@@ -408,10 +409,10 @@ mod imp {
         std::env::current_exe().ok().map(|e| e.with_file_name(name))
     }
 
-    /// Dialogo "Abrir" para escolher o arquivo a enviar.
+    /// "Open" dialog to choose the file to send.
     fn pick_file(hwnd: HWND) -> Option<std::path::PathBuf> {
         let mut buf = vec![0u16; 32 * 1024];
-        let title = w("Enviar arquivo aos clientes conectados");
+        let title = w("Send file to connected clients");
         unsafe {
             let mut ofn: OPENFILENAMEW = std::mem::zeroed();
             ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -436,10 +437,10 @@ mod imp {
         }
     }
 
-    /// Aviso do servidor ao usuario local (ex.: Ctrl+Alt+Del recusado).
+    /// Server notice to the local user (e.g. Ctrl+Alt+Del refused).
     pub fn notice(text: &str) {
         let t = w(text);
-        let c = w("OpenVNC: aviso");
+        let c = w("OpenVNC: notice");
         unsafe {
             MessageBoxW(
                 null_mut(),
@@ -457,11 +458,11 @@ mod imp {
                 let title = w(&tooltip());
                 AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, title.as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                let a = w("Abrir cliente OpenVNC");
+                let a = w("Open OpenVNC client");
                 AppendMenuW(menu, MF_STRING, ID_CLIENT, a.as_ptr());
-                let b = w("Configuracoes...");
+                let b = w("Settings...");
                 AppendMenuW(menu, MF_STRING, ID_CONFIG, b.as_ptr());
-                let s = w("Enviar arquivo ao cliente...");
+                let s = w("Send file to client...");
                 let flags = if send_enabled() {
                     MF_STRING
                 } else {
@@ -469,7 +470,7 @@ mod imp {
                 };
                 AppendMenuW(menu, flags, ID_SEND, s.as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                let c = w("Parar o servidor");
+                let c = w("Stop the server");
                 AppendMenuW(menu, MF_STRING, ID_EXIT, c.as_ptr());
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
@@ -496,16 +497,16 @@ mod imp {
                         }
                     }
                     ID_SEND if is_agent() => {
-                        // o arquivo e lido aqui, com o token do usuario, e
-                        // so o conteudo vai ao auxiliar
+                        // the file is read here, with the user's token, and
+                        // only the contents go to the helper
                         if let Some(f) = pick_file(hwnd) {
                             std::thread::spawn(move || match crate::trayipc::send_file(&f) {
                                 Ok(0) => info(
                                     null_mut(),
-                                    "Nenhum cliente conectado recebe arquivos agora.",
+                                    "No connected client is receiving files right now.",
                                 ),
                                 Ok(_) => {}
-                                Err(e) => info(null_mut(), &format!("Envio falhou: {e}")),
+                                Err(e) => info(null_mut(), &format!("Sending failed: {e}")),
                             });
                         }
                     }
@@ -513,20 +514,20 @@ mod imp {
                         if let Some(f) = pick_file(hwnd) {
                             let n = crate::files::offer_file(f);
                             if n == 0 {
-                                info(hwnd, "Nenhum cliente conectado recebe arquivos agora.");
+                                info(hwnd, "No connected client is receiving files right now.");
                             }
                         }
                     }
                     ID_EXIT => {
                         if is_agent() || INFO.get().is_some_and(|i| i.admin) {
-                            // modo servico ou senha de administracao: quem
-                            // para e o app (confere a senha e o servico)
+                            // service mode or admin password: the app is what
+                            // stops it (checks the password and the service)
                             if let Some(p) = sibling("openvnc-config.exe") {
                                 open(&p, "--stop");
                             }
                         } else {
                             notify(hwnd, NIM_DELETE);
-                            tracing::info!("encerrado pela bandeja");
+                            tracing::info!("stopped from the tray");
                             std::process::exit(0);
                         }
                     }
@@ -538,7 +539,7 @@ mod imp {
                 notify(hwnd, NIM_MODIFY);
                 0
             }
-            // Explorer reiniciado: o icone precisa ser recriado
+            // Explorer restarted: the icon must be recreated
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
                 notify(hwnd, NIM_ADD);
                 0
@@ -547,12 +548,12 @@ mod imp {
         }
     }
 
-    /// Caixa Sim/Nao; um vigia fecha a caixa (negando) apos `timeout`.
+    /// Yes/No box; a watcher closes the box (denying) after `timeout`.
     pub fn ask(peer: &str, timeout: Duration) -> bool {
         let seq = ASK_SEQ.fetch_add(1, Ordering::Relaxed);
-        let caption = format!("OpenVNC: pedido de conexao #{seq}");
+        let caption = format!("OpenVNC: connection request #{seq}");
         let text = format!(
-            "{peer} quer acessar este computador.\n\nPermitir? (sem resposta em {} s, a conexao e negada)",
+            "{peer} wants to access this computer.\n\nAllow? (with no answer within {} s, the connection is denied)",
             timeout.as_secs()
         );
         let cap_w = w(&caption);
@@ -564,8 +565,8 @@ mod imp {
                     unsafe {
                         let wnd = FindWindowW(null(), cap_w.as_ptr());
                         if !wnd.is_null() {
-                            // MB_YESNO nao tem Cancelar e ignora WM_CLOSE:
-                            // responde "Nao" pelo proprio botao
+                            // MB_YESNO has no Cancel and ignores WM_CLOSE:
+                            // answers "No" through the button itself
                             PostMessageW(wnd, WM_COMMAND, IDNO as WPARAM, 0);
                         }
                     }
@@ -601,7 +602,7 @@ mod imp {
             wc.hInstance = inst;
             wc.lpszClassName = class.as_ptr();
             if RegisterClassW(&wc) == 0 {
-                return Err("RegisterClassW falhou".into());
+                return Err("RegisterClassW failed".into());
             }
             TASKBAR_CREATED.store(
                 RegisterWindowMessageW(w("TaskbarCreated").as_ptr()),
@@ -622,7 +623,7 @@ mod imp {
                 null(),
             );
             if hwnd.is_null() {
-                return Err("CreateWindowExW falhou".into());
+                return Err("CreateWindowExW failed".into());
             }
             notify(hwnd, NIM_ADD);
             SetTimer(hwnd, 1, 2000, None);
@@ -643,26 +644,26 @@ mod imp {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    /// Pergunta a quem esta na maquina (macOS: osascript; Linux: zenity ou
-    /// kdialog). Sem dialogo disponivel, sem resposta ou no tempo limite,
-    /// recusa.
+    /// Asks whoever is at the machine (macOS: osascript; Linux: zenity or
+    /// kdialog). With no dialog available, no answer or on timeout, it
+    /// refuses.
     pub fn ask(peer: &str, timeout: Duration) -> bool {
-        // texto vem da rede (usuario e endereco): so letras/digitos ASCII e
-        // `.:[]@_-() `; nada de aspas, barra invertida ou `$` (vai para o
-        // osascript/zenity)
+        // text comes from the network (user and address): only ASCII
+        // letters/digits and `.:[]@_-() `; no quotes, backslash or `$` (it
+        // goes to osascript/zenity)
         let peer: String = peer
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || ".:[]@_-() ".contains(*c))
             .take(128)
             .collect();
-        let msg = format!("{peer} quer acessar este computador pelo OpenVNC. Permitir?");
+        let msg = format!("{peer} wants to access this computer through OpenVNC. Allow?");
         let secs = timeout.as_secs().max(1);
         let tries: Vec<Vec<String>> = if cfg!(target_os = "macos") {
             vec![vec![
                 "osascript".into(),
                 "-e".into(),
                 format!(
-                    "display dialog \"{msg}\" with title \"OpenVNC\" buttons {{\"Recusar\", \"Permitir\"}} default button \"Recusar\" giving up after {secs}"
+                    "display dialog \"{msg}\" with title \"OpenVNC\" buttons {{\"Deny\", \"Allow\"}} default button \"Deny\" giving up after {secs}"
                 ),
             ]]
         } else {
@@ -704,9 +705,9 @@ mod imp {
                         if let Some(mut o) = c.stdout.take() {
                             let _ = std::io::Read::read_to_string(&mut o, &mut out);
                         }
-                        // osascript imprime o botao; zenity/kdialog: codigo 0 = sim
+                        // osascript prints the button; zenity/kdialog: exit code 0 = yes
                         return !cfg!(target_os = "macos")
-                            || (out.contains("Permitir") && !out.contains("gave up:true"));
+                            || (out.contains("Allow") && !out.contains("gave up:true"));
                     }
                     Ok(None) if start.elapsed() > timeout + Duration::from_secs(2) => {
                         let _ = c.kill();
@@ -723,7 +724,7 @@ mod imp {
 
     pub fn run() -> Result<(), String> {
         let _ = (super::tooltip, &super::AGENT);
-        Err("so no Windows".into())
+        Err("Windows only".into())
     }
 }
 
@@ -732,29 +733,29 @@ mod who_tests {
     use super::who_label;
 
     #[test]
-    fn mostra_usuario_e_origem() {
+    fn shows_user_and_origin() {
         assert_eq!(
-            who_label("joao.silva", "10.1.2.3:5"),
-            "joao.silva de 10.1.2.3:5"
+            who_label("jane.doe", "10.1.2.3:5"),
+            "jane.doe from 10.1.2.3:5"
         );
         assert_eq!(who_label("  ", "10.1.2.3:5"), "10.1.2.3:5");
         assert_eq!(who_label(crate::config::REMOTE_USER, "p"), "p");
-        assert_eq!(who_label("a\nb", "p"), "ab de p");
-        assert_eq!(who_label(&"x".repeat(200), "p").len(), 64 + " de p".len());
+        assert_eq!(who_label("a\nb", "p"), "ab from p");
+        assert_eq!(who_label(&"x".repeat(200), "p").len(), 64 + " from p".len());
     }
 
     #[test]
-    fn rotulo_da_pergunta() {
-        assert!(super::prompt_label("", "1.2.3.4:5", false).contains("SEM autenticacao"));
+    fn prompt_label_text() {
+        assert!(super::prompt_label("", "1.2.3.4:5", false).contains("NO authentication"));
         assert!(super::prompt_label("", "1.2.3.4:5", true).contains("1.2.3.4:5"));
         assert_eq!(
             super::prompt_label("ana", "1.2.3.4:5", true),
-            "ana de 1.2.3.4:5"
+            "ana from 1.2.3.4:5"
         );
     }
 
     #[test]
-    fn aprovacao_so_para_mesma_identidade() {
+    fn approval_only_for_same_identity() {
         let ip: std::net::IpAddr = "10.9.8.7".parse().unwrap();
         let a = super::hold(ip, super::identity("ana"));
         assert!(super::approved(ip, "ana"));
@@ -766,7 +767,7 @@ mod who_tests {
     }
 
     #[test]
-    fn uma_pergunta_por_ip_e_limite_total() {
+    fn one_prompt_per_ip_and_total_limit() {
         let ips: Vec<std::net::IpAddr> = (1..=4)
             .map(|i| format!("10.77.0.{i}").parse().unwrap())
             .collect();

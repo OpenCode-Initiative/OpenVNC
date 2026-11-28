@@ -1,49 +1,51 @@
-//! Explorador de arquivos remoto (FS_REQUEST/FS_RESPONSE).
+//! Remote file explorer (FS_REQUEST/FS_RESPONSE).
 //!
-//! Cada pedido traz um caminho absoluto escolhido pelo cliente, entao todo
-//! caminho e tratado como hostil:
+//! Each request carries an absolute path chosen by the client, so every
+//! path is treated as hostile:
 //!
-//! - precisa ser absoluto, sem `..`, sem NUL e sem caminho de rede (UNC);
-//! - e canonicalizado (resolve links simbolicos e juncoes) antes do uso;
-//! - com `files_root`, o caminho canonico precisa ficar dentro da raiz
-//!   canonica (um link que aponte para fora e recusado);
-//! - criacoes (mkdir, upload, destino de rename) canonicalizam o **pai** e
-//!   validam o nome final; destinos que ja sao links nao sao seguidos;
-//! - apagar nunca segue links: remove o proprio link.
-//! - sem `files_root`, a raiz padrao e a pasta do usuario (USERPROFILE/HOME),
-//!   nunca o disco todo; no auxiliar SYSTEM do servico, e o perfil do
-//!   usuario logado no console e cada operacao roda personificando esse
-//!   usuario (veja [`crate::userctx`]);
-//! - escrita/apagar e sempre negada em pastas do sistema (ProgramData\OpenVNC,
-//!   Program Files, Windows, pasta de instalacao), mesmo que a raiz as inclua.
+//! - it must be absolute, with no `..`, no NUL and no network path (UNC);
+//! - it is canonicalized (resolving symlinks and junctions) before use;
+//! - with `files_root`, the canonical path must stay inside the canonical
+//!   root (a link pointing outside is refused);
+//! - creations (mkdir, upload, rename target) canonicalize the **parent**
+//!   and validate the final name; targets that are already links are not
+//!   followed;
+//! - delete never follows links: it removes the link itself.
+//! - without `files_root`, the default root is the user's folder
+//!   (USERPROFILE/HOME), never the whole disk; in the service's SYSTEM
+//!   helper, it is the profile of the user logged on to the console and
+//!   each operation runs impersonating that user (see [`crate::userctx`]);
+//! - write/delete is always denied in system folders (ProgramData\OpenVNC,
+//!   Program Files, Windows, install folder), even if the root includes them.
 //!
-//! Permissoes: listar e baixar exigem `files_send`; enviar, criar pasta,
-//! renomear e apagar exigem `files_receive`. Ambos so valem se a sessao
-//! tem a permissao `files`.
+//! Permissions: list and download require `files_send`; upload, create
+//! folder, rename and delete require `files_receive`. Both apply only if
+//! the session has the `files` permission.
 
 use openvnc_protocol::{FsEntry, FsOp, FsReply, MAX_FILE_CHUNK, MAX_FS_ENTRIES};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
-/// Estado do explorador numa sessao.
+/// Explorer state in a session.
 pub struct Explorer {
-    /// Raiz canonica (None = disco todo; so acontece sem pasta do usuario).
+    /// Canonical root (None = whole disk; only happens with no user folder).
     root: Option<PathBuf>,
-    /// Pastas canonicas onde escrita/apagar sao sempre negados.
+    /// Canonical folders where write/delete are always denied.
     protected: Vec<PathBuf>,
     read_ok: bool,
     write_ok: bool,
-    /// Tamanho maximo de arquivo enviado pelo cliente.
+    /// Maximum size of a file uploaded by the client.
     max_file: u64,
 }
 
 type Res<T> = Result<T, String>;
 
 impl Explorer {
-    /// Cria a partir da configuracao. `allowed` = capability negociada e
-    /// permissao `files` da sessao. `profile` = perfil do usuario
-    /// personificado (auxiliar do servico), raiz quando nao ha `files_root`.
+    /// Creates from the configuration. `allowed` = negotiated capability and
+    /// the session's `files` permission. `profile` = profile of the
+    /// impersonated user (service helper), the root when there is no
+    /// `files_root`.
     pub fn new(cfg: &crate::Config, allowed: bool, profile: Option<&Path>) -> Self {
         let root = crate::userctx::explorer_root(cfg.files_root.as_deref(), profile);
         Explorer::with(
@@ -54,12 +56,12 @@ impl Explorer {
         )
     }
 
-    /// Construtor explicito (testes).
+    /// Explicit constructor (tests).
     pub fn with(root: Option<&Path>, read_ok: bool, write_ok: bool, max_file: u64) -> Self {
         Explorer::with_protected(root, read_ok, write_ok, max_file, protected_dirs())
     }
 
-    /// Construtor com lista explicita de pastas protegidas (testes).
+    /// Constructor with an explicit list of protected folders (tests).
     pub fn with_protected(
         root: Option<&Path>,
         read_ok: bool,
@@ -67,11 +69,11 @@ impl Explorer {
         max_file: u64,
         protected: Vec<PathBuf>,
     ) -> Self {
-        // sem raiz configurada, usa a pasta do usuario em vez do disco todo
+        // with no configured root, use the user's folder instead of the whole disk
         let home = if root.is_none() { home_dir() } else { None };
         let root = root.or(home.as_deref());
-        // raiz invalida (inexistente) desliga o explorador: nunca cai para
-        // o disco todo por engano
+        // an invalid (nonexistent) root disables the explorer: never falls
+        // back to the whole disk by mistake
         let (root, ok) = match root {
             Some(r) => match fs::canonicalize(r) {
                 Ok(c) if c.is_dir() => (Some(c), true),
@@ -92,13 +94,13 @@ impl Explorer {
         }
     }
 
-    /// Algum acesso habilitado.
+    /// Some access enabled.
     #[cfg(test)]
     pub fn enabled(&self) -> bool {
         self.read_ok || self.write_ok
     }
 
-    /// Executa uma operacao.
+    /// Runs an operation.
     pub fn handle(&self, op: &FsOp) -> FsReply {
         let r = match op {
             FsOp::Roots => self.need_read().map(|_| FsReply::Roots {
@@ -127,7 +129,7 @@ impl Explorer {
         if self.read_ok {
             Ok(())
         } else {
-            Err("o servidor nao permite listar ou baixar arquivos".into())
+            Err("the server does not allow listing or downloading files".into())
         }
     }
 
@@ -135,7 +137,7 @@ impl Explorer {
         if self.write_ok {
             Ok(())
         } else {
-            Err("o servidor nao permite enviar ou alterar arquivos".into())
+            Err("the server does not allow uploading or changing files".into())
         }
     }
 
@@ -161,7 +163,7 @@ impl Explorer {
         out
     }
 
-    /// Caminho existente, canonico e dentro da raiz.
+    /// Existing path, canonical and inside the root.
     pub fn resolve_existing(&self, raw: &str) -> Res<PathBuf> {
         let p = check_syntax(raw)?;
         let c = fs::canonicalize(&p).map_err(|e| format!("{raw}: {e}"))?;
@@ -169,20 +171,21 @@ impl Explorer {
         Ok(c)
     }
 
-    /// Caminho a criar: pai canonico dentro da raiz + nome valido. O alvo
-    /// pode ou nao existir; se existir e for link, e devolvido sem seguir.
+    /// Path to create: canonical parent inside the root + valid name. The
+    /// target may or may not exist; if it exists and is a link, it is
+    /// returned without following it.
     pub fn resolve_new(&self, raw: &str) -> Res<PathBuf> {
         let p = check_syntax(raw)?;
         let name = p
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(|| format!("{raw}: sem nome de arquivo"))?;
-        openvnc_protocol::sanitize_file_name(name).map_err(|_| format!("nome invalido: {name}"))?;
-        let parent = p.parent().ok_or_else(|| format!("{raw}: sem pasta"))?;
+            .ok_or_else(|| format!("{raw}: no file name"))?;
+        openvnc_protocol::sanitize_file_name(name).map_err(|_| format!("invalid name: {name}"))?;
+        let parent = p.parent().ok_or_else(|| format!("{raw}: no folder"))?;
         let cp = fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         self.confine(&cp)?;
         if !cp.is_dir() {
-            return Err(format!("{}: nao e uma pasta", parent.display()));
+            return Err(format!("{}: not a folder", parent.display()));
         }
         Ok(cp.join(name))
     }
@@ -190,16 +193,16 @@ impl Explorer {
     fn confine(&self, canonical: &Path) -> Res<()> {
         match &self.root {
             Some(r) if !canonical.starts_with(r) => {
-                Err("caminho fora da pasta permitida pelo servidor".into())
+                Err("path outside the folder allowed by the server".into())
             }
             _ => Ok(()),
         }
     }
 
-    /// Nega escrita/apagar em pastas do sistema, qualquer que seja a raiz.
+    /// Denies write/delete in system folders, whatever the root.
     fn writable(&self, canonical: &Path) -> Res<()> {
         if self.protected.iter().any(|b| path_under(canonical, b)) {
-            return Err("pasta protegida pelo servidor: escrita negada".into());
+            return Err("folder protected by the server: write denied".into());
         }
         Ok(())
     }
@@ -211,18 +214,18 @@ impl Explorer {
     fn list(&self, raw: &str) -> Res<FsReply> {
         let dir = self.resolve_existing(raw)?;
         if !dir.is_dir() {
-            return Err(format!("{raw}: nao e uma pasta"));
+            return Err(format!("{raw}: not a folder"));
         }
         let mut entries = Vec::new();
         for e in fs::read_dir(&dir).map_err(|e| format!("{raw}: {e}"))? {
             let Ok(e) = e else { continue };
             let Some(name) = e.file_name().to_str().map(str::to_string) else {
-                continue; // nome nao UTF-8: nao representavel no protocolo
+                continue; // non-UTF-8 name: not representable in the protocol
             };
             if name.len() > 1024 || name.chars().any(char::is_control) {
                 continue;
             }
-            // segue links para saber o tipo; link quebrado aparece como arquivo
+            // follows links to learn the type; a broken link shows as a file
             let md = fs::metadata(e.path()).or_else(|_| e.metadata());
             let (is_dir, size, modified) = match md {
                 Ok(m) => (m.is_dir(), if m.is_dir() { 0 } else { m.len() }, mtime(&m)),
@@ -249,7 +252,7 @@ impl Explorer {
         let mut f = fs::File::open(&p).map_err(|e| format!("{raw}: {e}"))?;
         let md = f.metadata().map_err(|e| e.to_string())?;
         if !md.is_file() {
-            return Err(format!("{raw}: nao e um arquivo"));
+            return Err(format!("{raw}: not a file"));
         }
         let n = (len as usize).min(MAX_FILE_CHUNK);
         f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
@@ -275,23 +278,23 @@ impl Explorer {
     }
 
     fn rename(&self, from: &str, to: &str) -> Res<FsReply> {
-        // a origem nao e seguida: renomear um link renomeia o link
+        // the source is not followed: renaming a link renames the link
         let src = self.resolve_new(from)?;
         self.writable(&src)?;
         if fs::symlink_metadata(&src).is_err() {
-            return Err(format!("{from}: nao existe"));
+            return Err(format!("{from}: does not exist"));
         }
         if self.is_root(&src) {
-            return Err("nao e permitido renomear a raiz".into());
+            return Err("renaming the root is not allowed".into());
         }
         let dst = self.resolve_new(to)?;
         self.writable(&dst)?;
         if fs::symlink_metadata(&dst).is_ok() {
-            return Err(format!("{to}: ja existe"));
+            return Err(format!("{to}: already exists"));
         }
-        // mover uma pasta para dentro dela mesma
+        // moving a folder into itself
         if dst.starts_with(&src) {
-            return Err("destino dentro da origem".into());
+            return Err("target inside the source".into());
         }
         fs::rename(&src, &dst).map_err(|e| format!("{from}: {e}"))?;
         Ok(FsReply::Ok)
@@ -301,14 +304,14 @@ impl Explorer {
         let p = self.resolve_new(raw)?;
         self.writable(&p)?;
         if self.is_root(&p) {
-            return Err("nao e permitido apagar a raiz".into());
+            return Err("deleting the root is not allowed".into());
         }
         let md = fs::symlink_metadata(&p).map_err(|e| format!("{raw}: {e}"))?;
         let r = if md.file_type().is_symlink() {
-            // remove so o link; no Windows link de pasta sai com remove_dir
+            // removes only the link; on Windows a folder link goes with remove_dir
             fs::remove_file(&p).or_else(|_| fs::remove_dir(&p))
         } else if md.is_dir() {
-            // remove_dir_all nao segue links dentro da arvore
+            // remove_dir_all does not follow links inside the tree
             fs::remove_dir_all(&p)
         } else {
             fs::remove_file(&p)
@@ -321,7 +324,7 @@ impl Explorer {
         let end = offset.saturating_add(data.len() as u64);
         if end > self.max_file {
             return Err(format!(
-                "arquivo maior que o limite do servidor ({} MiB)",
+                "file larger than the server limit ({} MiB)",
                 self.max_file / (1024 * 1024)
             ));
         }
@@ -329,10 +332,10 @@ impl Explorer {
         self.writable(&p)?;
         if let Ok(m) = fs::symlink_metadata(&p) {
             if m.file_type().is_symlink() {
-                return Err(format!("{raw}: e um link; nao sera seguido"));
+                return Err(format!("{raw}: is a link; it will not be followed"));
             }
             if m.is_dir() {
-                return Err(format!("{raw}: e uma pasta"));
+                return Err(format!("{raw}: is a folder"));
             }
         }
         let mut f = if offset == 0 {
@@ -344,7 +347,7 @@ impl Explorer {
                 o.create_new(true);
             }
             o.open(&p).map_err(|e| match e.kind() {
-                std::io::ErrorKind::AlreadyExists => format!("{raw}: ja existe"),
+                std::io::ErrorKind::AlreadyExists => format!("{raw}: already exists"),
                 _ => format!("{raw}: {e}"),
             })?
         } else {
@@ -354,7 +357,7 @@ impl Explorer {
                 .map_err(|e| format!("{raw}: {e}"))?;
             let len = f.metadata().map_err(|e| e.to_string())?.len();
             if len != offset {
-                return Err(format!("{raw}: bloco fora de ordem"));
+                return Err(format!("{raw}: chunk out of order"));
             }
             f
         };
@@ -364,13 +367,13 @@ impl Explorer {
     }
 }
 
-/// Pasta do usuario canonica (USERPROFILE no Windows, HOME nos demais).
+/// Canonical user folder (USERPROFILE on Windows, HOME elsewhere).
 fn home_dir() -> Option<PathBuf> {
     let h = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     fs::canonicalize(h).ok().filter(|c| c.is_dir())
 }
 
-/// Pastas do sistema onde o explorador nunca escreve.
+/// System folders where the explorer never writes.
 fn protected_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(pd) = std::env::var_os("ProgramData") {
@@ -387,7 +390,7 @@ fn protected_dirs() -> Vec<PathBuf> {
             v.push(PathBuf::from(d));
         }
     }
-    // pasta de instalacao (onde esta o executavel)
+    // install folder (where the executable is)
     if let Some(dir) = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
@@ -397,8 +400,8 @@ fn protected_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// `p` esta dentro de `base` (ambos canonicos). No Windows a comparacao
-/// ignora maiusculas/minusculas.
+/// `p` is inside `base` (both canonical). On Windows the comparison
+/// ignores case.
 fn path_under(p: &Path, base: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -419,23 +422,23 @@ fn path_under(p: &Path, base: &Path) -> bool {
     }
 }
 
-/// Validacao sintatica: absoluto, sem `..`, sem NUL, sem UNC.
+/// Syntactic validation: absolute, no `..`, no NUL, no UNC.
 pub fn check_syntax(raw: &str) -> Res<PathBuf> {
     if raw.is_empty() || raw.contains('\0') || raw.chars().any(char::is_control) {
-        return Err("caminho invalido".into());
+        return Err("invalid path".into());
     }
     let p = PathBuf::from(raw);
     if !p.is_absolute() {
-        return Err(format!("{raw}: caminho precisa ser absoluto"));
+        return Err(format!("{raw}: path must be absolute"));
     }
     for c in p.components() {
         match c {
-            Component::ParentDir => return Err(format!("{raw}: '..' nao e permitido")),
+            Component::ParentDir => return Err(format!("{raw}: '..' is not allowed")),
             Component::Prefix(px) => {
                 use std::path::Prefix::*;
                 match px.kind() {
                     Disk(_) | VerbatimDisk(_) => {}
-                    _ => return Err(format!("{raw}: caminho de rede ou de dispositivo")),
+                    _ => return Err(format!("{raw}: network or device path")),
                 }
             }
             _ => {}
@@ -444,7 +447,7 @@ pub fn check_syntax(raw: &str) -> Res<PathBuf> {
     Ok(p)
 }
 
-/// Caminho para exibir (sem o prefixo `\\?\` do Windows).
+/// Path for display (without the Windows `\\?\` prefix).
 pub fn display(p: &Path) -> String {
     let s = p.display().to_string();
     match s.strip_prefix(r"\\?\") {
@@ -461,8 +464,8 @@ fn mtime(m: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// Registra na auditoria. Leituras e escritas so no primeiro bloco (inicio
-/// de cada download/upload); falhas sempre.
+/// Records in the audit log. Reads and writes only on the first chunk
+/// (start of each download/upload); failures always.
 pub fn audit(
     audit: &openvnc_security::audit::AuditLog,
     peer: &str,
@@ -521,32 +524,32 @@ mod tests {
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("root");
-        let out = t.path().join("fora");
+        let out = t.path().join("outside");
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::create_dir_all(&out).unwrap();
-        fs::write(root.join("a.txt"), b"conteudo").unwrap();
-        fs::write(out.join("segredo.txt"), b"x").unwrap();
+        fs::write(root.join("a.txt"), b"content").unwrap();
+        fs::write(out.join("secret.txt"), b"x").unwrap();
         (t, root, out)
     }
 
     fn err(r: FsReply) -> String {
         match r {
             FsReply::Error { message } => message,
-            o => panic!("esperava erro, veio {o:?}"),
+            o => panic!("expected an error, got {o:?}"),
         }
     }
 
     #[test]
-    fn sintaxe() {
+    fn syntax() {
         assert!(check_syntax("").is_err());
-        assert!(check_syntax("relativo/x").is_err());
+        assert!(check_syntax("relative/x").is_err());
         assert!(check_syntax("a\0b").is_err());
         #[cfg(windows)]
         {
             assert!(check_syntax(r"C:\a\..\b").is_err());
-            assert!(check_syntax(r"\\servidor\share\x").is_err());
+            assert!(check_syntax(r"\\server\share\x").is_err());
             assert!(check_syntax(r"\\.\PhysicalDrive0").is_err());
-            assert!(check_syntax(r"C:relativo").is_err());
+            assert!(check_syntax(r"C:relative").is_err());
             assert!(check_syntax(r"C:\ok\x").is_ok());
         }
         #[cfg(not(windows))]
@@ -557,32 +560,32 @@ mod tests {
     }
 
     #[test]
-    fn confinado_na_raiz() {
+    fn confined_to_root() {
         let (_t, root, out) = setup();
         let x = Explorer::with(Some(&root), true, true, 1 << 20);
-        // dentro
+        // inside
         assert!(matches!(
             x.handle(&FsOp::List { path: s(&root) }),
             FsReply::Entries { .. }
         ));
-        // fora (absoluto)
+        // outside (absolute)
         err(x.handle(&FsOp::List { path: s(&out) }));
         err(x.handle(&FsOp::Read {
-            path: s(&out.join("segredo.txt")),
+            path: s(&out.join("secret.txt")),
             offset: 0,
             len: 10,
         }));
-        // travessia
+        // traversal
         let trav = format!(
-            "{}{}..{}fora",
+            "{}{}..{}outside",
             s(&root),
             std::path::MAIN_SEPARATOR,
             std::path::MAIN_SEPARATOR
         );
         err(x.handle(&FsOp::List { path: trav }));
-        // criar fora
+        // create outside
         err(x.handle(&FsOp::Mkdir {
-            path: s(&out.join("nova")),
+            path: s(&out.join("new")),
         }));
         err(x.handle(&FsOp::Write {
             path: s(&out.join("w.txt")),
@@ -590,15 +593,15 @@ mod tests {
             overwrite: true,
             data: b"x".to_vec(),
         }));
-        // mover para fora
+        // move outside
         err(x.handle(&FsOp::Rename {
             from: s(&root.join("a.txt")),
             to: s(&out.join("a.txt")),
         }));
-        // apagar a raiz
+        // delete the root
         err(x.handle(&FsOp::Delete { path: s(&root) }));
-        assert!(root.exists() && out.join("segredo.txt").exists());
-        // raizes = so a raiz configurada
+        assert!(root.exists() && out.join("secret.txt").exists());
+        // roots = only the configured root
         match x.handle(&FsOp::Roots) {
             FsReply::Roots { roots } => {
                 assert_eq!(roots, vec![display(&fs::canonicalize(&root).unwrap())])
@@ -608,16 +611,16 @@ mod tests {
     }
 
     #[test]
-    fn raiz_inexistente_desliga() {
-        let x = Explorer::with(Some(Path::new("/nao/existe/openvnc")), true, true, 1);
+    fn missing_root_disables() {
+        let x = Explorer::with(Some(Path::new("/does/not/exist/openvnc")), true, true, 1);
         assert!(!x.enabled());
     }
 
     #[test]
-    fn operacoes_basicas() {
+    fn basic_operations() {
         let (_t, root, _out) = setup();
         let x = Explorer::with(Some(&root), true, true, 1 << 20);
-        let f = root.join("sub").join("novo.bin");
+        let f = root.join("sub").join("new.bin");
         assert_eq!(
             x.handle(&FsOp::Write {
                 path: s(&f),
@@ -636,7 +639,7 @@ mod tests {
             }),
             FsReply::Ok
         );
-        // fora de ordem e sem sobrescrever
+        // out of order and without overwriting
         err(x.handle(&FsOp::Write {
             path: s(&f),
             offset: 99,
@@ -649,7 +652,7 @@ mod tests {
             overwrite: false,
             data: b"z".to_vec(),
         }))
-        .contains("ja existe"));
+        .contains("already exists"));
         assert_eq!(fs::read(&f).unwrap(), b"abcdef");
         match x.handle(&FsOp::Read {
             path: s(&f),
@@ -675,7 +678,7 @@ mod tests {
             }),
             FsReply::Ok
         );
-        // pasta para dentro dela mesma
+        // folder into itself
         err(x.handle(&FsOp::Rename {
             from: s(&root.join("p")),
             to: s(&root.join("p").join("q")),
@@ -697,7 +700,7 @@ mod tests {
             FsReply::Ok
         );
         assert!(!root.join("p").exists());
-        // limite de tamanho
+        // size limit
         let small = Explorer::with(Some(&root), true, true, 4);
         err(small.handle(&FsOp::Write {
             path: s(&root.join("g.bin")),
@@ -708,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn permissoes() {
+    fn permissions() {
         let (_t, root, _out) = setup();
         let ro = Explorer::with(Some(&root), true, false, 1 << 20);
         assert!(matches!(
@@ -734,24 +737,24 @@ mod tests {
         assert!(root.join("a.txt").exists());
     }
 
-    /// Links simbolicos (no Windows exigem privilegio ou modo desenvolvedor;
-    /// sem eles o teste so confere o que der).
+    /// Symlinks (on Windows they require a privilege or developer mode;
+    /// without them the test only checks what it can).
     #[test]
-    fn link_para_fora_e_recusado() {
+    fn link_to_outside_is_refused() {
         let (_t, root, out) = setup();
-        let link = root.join("atalho");
+        let link = root.join("shortcut");
         #[cfg(windows)]
         let made = std::os::windows::fs::symlink_dir(&out, &link).is_ok();
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(&out, &link).is_ok();
         if !made {
-            eprintln!("sem permissao para criar links; teste parcial");
+            eprintln!("no permission to create links; partial test");
             return;
         }
         let x = Explorer::with(Some(&root), true, true, 1 << 20);
         err(x.handle(&FsOp::List { path: s(&link) }));
         err(x.handle(&FsOp::Read {
-            path: s(&link.join("segredo.txt")),
+            path: s(&link.join("secret.txt")),
             offset: 0,
             len: 1,
         }));
@@ -767,18 +770,18 @@ mod tests {
             overwrite: true,
             data: b"x".to_vec(),
         }));
-        // apagar o link remove so o link
+        // deleting the link removes only the link
         assert_eq!(x.handle(&FsOp::Delete { path: s(&link) }), FsReply::Ok);
-        assert!(out.join("segredo.txt").exists());
+        assert!(out.join("secret.txt").exists());
         assert!(fs::symlink_metadata(&link).is_err());
     }
 
     #[test]
-    fn pasta_protegida_nega_escrita() {
+    fn protected_folder_denies_write() {
         let (_t, root, _out) = setup();
         let prot = root.join("sub");
         let x = Explorer::with_protected(Some(&root), true, true, 1 << 20, vec![prot.clone()]);
-        // leitura continua permitida
+        // reading is still allowed
         assert!(matches!(
             x.handle(&FsOp::List { path: s(&prot) }),
             FsReply::Entries { .. }
@@ -799,10 +802,10 @@ mod tests {
         }));
         assert!(root.join("a.txt").exists());
         assert!(!prot.join("x.bin").exists());
-        // fora da pasta protegida segue normal
+        // outside the protected folder works as usual
         assert_eq!(
             x.handle(&FsOp::Mkdir {
-                path: s(&root.join("livre"))
+                path: s(&root.join("free"))
             }),
             FsReply::Ok
         );
@@ -810,7 +813,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn pasta_protegida_ignora_caixa() {
+    fn protected_folder_ignores_case() {
         let (_t, root, _out) = setup();
         let up = PathBuf::from(s(&root.join("sub")).to_uppercase());
         let x = Explorer::with_protected(Some(&root), true, true, 1 << 20, vec![up]);
@@ -828,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn sem_raiz_usa_pasta_do_usuario() {
+    fn no_root_uses_user_folder() {
         let x = Explorer::with(None, true, false, 1);
         if let Some(h) = home_dir() {
             assert_eq!(x.root.as_deref(), Some(h.as_path()));

@@ -1,8 +1,8 @@
-//! Video H.264 para o protocolo nativo (feature `h264`).
+//! H.264 video for the native protocol (feature `h264`).
 //!
-//! Cada quadro cobre a tela inteira e faz parte de um fluxo continuo: o
-//! encoder do servidor e o decoder do cliente guardam estado (quadros de
-//! referencia). As dimensoes precisam ser pares (subamostragem 4:2:0).
+//! Each frame covers the whole screen and is part of a continuous stream: the
+//! server encoder and the client decoder keep state (reference
+//! frames). Dimensions must be even (4:2:0 subsampling).
 
 use openh264::decoder::Decoder;
 use openh264::encoder::{Encoder, EncoderConfig, FrameType};
@@ -14,12 +14,12 @@ fn verr(e: impl std::fmt::Display) -> Error {
     Error::Protocol(format!("h264: {e}"))
 }
 
-/// Indica se a tela pode ser codificada (dimensoes pares e nao nulas).
+/// Whether the screen can be encoded (even, non-zero dimensions).
 pub fn supported(w: u16, h: u16) -> bool {
     w >= 16 && h >= 16 && w % 2 == 0 && h % 2 == 0
 }
 
-/// Encoder com estado. Recriar quando a resolucao mudar.
+/// Stateful encoder. Recreate it when the resolution changes.
 pub struct H264Encoder {
     inner: Encoder,
     size: (u16, u16),
@@ -35,10 +35,10 @@ impl std::fmt::Debug for H264Encoder {
 }
 
 impl H264Encoder {
-    /// Cria para `w`x`h` com taxa alvo em bit/s.
+    /// Creates for `w`x`h` with a target bitrate in bit/s.
     pub fn new(w: u16, h: u16, bitrate: u32) -> Result<Self> {
         if !supported(w, h) {
-            return Err(verr("dimensoes precisam ser pares e >= 16"));
+            return Err(verr("dimensions must be even and >= 16"));
         }
         let cfg = EncoderConfig::new()
             .bitrate(openh264::encoder::BitRate::from_bps(bitrate))
@@ -53,22 +53,22 @@ impl H264Encoder {
         })
     }
 
-    /// Resolucao do fluxo.
+    /// Stream resolution.
     pub fn size(&self) -> (u16, u16) {
         self.size
     }
 
-    /// Forca o proximo quadro a ser IDR (decodificavel sozinho).
+    /// Forces the next frame to be an IDR (decodable on its own).
     pub fn force_keyframe(&mut self) {
         self.inner.force_intra_frame();
     }
 
-    /// Codifica um quadro RGBA8 (`w*h*4` bytes). Retorna o bitstream Annex B
-    /// e se o quadro e IDR.
+    /// Encodes an RGBA8 frame (`w*h*4` bytes). Returns the Annex B bitstream
+    /// and whether the frame is an IDR.
     pub fn encode(&mut self, rgba: &[u8]) -> Result<(Vec<u8>, bool)> {
         let (w, h) = (usize::from(self.size.0), usize::from(self.size.1));
         if rgba.len() != w * h * 4 {
-            return Err(verr("tamanho do quadro incorreto"));
+            return Err(verr("wrong frame size"));
         }
         self.yuv.read_rgb(RgbaSliceU8::new(rgba, (w, h)));
         let bs = self.inner.encode(&self.yuv).map_err(verr)?;
@@ -77,7 +77,7 @@ impl H264Encoder {
     }
 }
 
-/// Decoder com estado.
+/// Stateful decoder.
 pub struct H264Decoder {
     inner: Decoder,
 }
@@ -89,24 +89,24 @@ impl std::fmt::Debug for H264Decoder {
 }
 
 impl H264Decoder {
-    /// Cria um decoder.
+    /// Creates a decoder.
     pub fn new() -> Result<Self> {
         Ok(H264Decoder {
             inner: Decoder::new().map_err(verr)?,
         })
     }
 
-    /// Decodifica um quadro e escreve RGBA8 em `out` (`w*h*4`). Retorna
-    /// `false` se o bitstream nao produziu imagem (ex.: so parametros).
+    /// Decodes a frame and writes RGBA8 into `out` (`w*h*4`). Returns
+    /// `false` if the bitstream produced no image (e.g. only parameters).
     pub fn decode(&mut self, data: &[u8], w: u16, h: u16, out: &mut [u8]) -> Result<bool> {
         let Some(img) = self.inner.decode(data).map_err(verr)? else {
             return Ok(false);
         };
         if img.dimensions() != (usize::from(w), usize::from(h)) {
-            return Err(verr("dimensoes do quadro divergem do retangulo"));
+            return Err(verr("frame dimensions differ from the rectangle"));
         }
         if out.len() != usize::from(w) * usize::from(h) * 4 {
-            return Err(verr("buffer de saida com tamanho incorreto"));
+            return Err(verr("output buffer with wrong size"));
         }
         img.write_rgba8(out);
         Ok(true)
@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_aproximado() {
+    fn approximate_roundtrip() {
         let (w, h) = (64u16, 48u16);
         let mut e = H264Encoder::new(w, h, 2_000_000).unwrap();
         let mut d = H264Decoder::new().unwrap();
@@ -129,25 +129,25 @@ mod tests {
                 .collect();
             let (bs, key) = e.encode(&rgba).unwrap();
             if f == 0 {
-                assert!(key, "o primeiro quadro precisa ser IDR");
+                assert!(key, "the first frame must be an IDR");
             }
             assert!(d.decode(&bs, w, h, &mut out).unwrap());
-            // com perdas: erro medio pequeno
+            // lossy: small mean error
             let err: u64 = rgba
                 .iter()
                 .zip(&out)
                 .map(|(a, b)| u64::from(a.abs_diff(*b)))
                 .sum();
-            assert!(err / rgba.len() as u64 <= 6, "erro medio alto: {err}");
+            assert!(err / rgba.len() as u64 <= 6, "high mean error: {err}");
         }
         assert!(H264Encoder::new(63, 48, 1).is_err());
     }
 
-    /// Mede banda H.264 contra zlib numa cena com movimento (rode com
+    /// Measures H.264 bandwidth against zlib on a scene with motion (run with
     /// `cargo test -p openvnc-codecs --features h264 -- --ignored --nocapture`).
     #[test]
-    #[ignore = "medicao, nao verificacao"]
-    fn medir_banda() {
+    #[ignore = "measurement, not verification"]
+    fn measure_bandwidth() {
         use std::io::Write as _;
         let (w, h) = (640u16, 480u16);
         let mut e = H264Encoder::new(w, h, 8_000_000).unwrap();
@@ -166,7 +166,7 @@ mod tests {
             zb += z.finish().unwrap().len();
         }
         println!(
-            "60 quadros 640x480: h264 {} KiB, zlib {} KiB, razao {:.1}x, {:.1} ms/quadro (gerar + h264 + zlib)",
+            "60 frames 640x480: h264 {} KiB, zlib {} KiB, ratio {:.1}x, {:.1} ms/frame (generate + h264 + zlib)",
             hb / 1024,
             zb / 1024,
             zb as f64 / hb as f64,

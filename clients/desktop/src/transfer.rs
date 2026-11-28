@@ -1,9 +1,9 @@
-//! Transferencia de arquivos do desktop.
+//! Desktop file transfer.
 //!
-//! A tela continua no RFB; os arquivos vao por uma segunda conexao, no
-//! protocolo nativo, aberta em modo "so arquivos" (quadros descartados sem
-//! confirmacao, entao o servidor para de mandar video). A tarefa de rede roda
-//! no runtime tokio e publica o estado num `Mutex` lido pela UI.
+//! The screen stays on RFB; files go over a second connection, on the
+//! native protocol, opened in "files only" mode (frames discarded without
+//! acknowledgment, so the server stops sending video). The network task runs
+//! on the tokio runtime and publishes its state in a `Mutex` read by the UI.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,19 +17,19 @@ use openvnc_protocol::{FsOp, FsReply};
 use openvnc_transport::tls::ClientTls;
 use tokio::sync::{mpsc, oneshot};
 
-/// Tamanho maximo aceito por arquivo recebido.
+/// Maximum size accepted per received file.
 const MAX_DOWNLOAD: u64 = 16 * 1024 * 1024 * 1024;
 
-/// Sentido da transferencia.
+/// Transfer direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
-    /// Deste computador para o servidor.
+    /// From this computer to the server.
     Up,
-    /// Do servidor para este computador.
+    /// From the server to this computer.
     Down,
 }
 
-/// Linha da lista de transferencias.
+/// Row of the transfer list.
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: u32,
@@ -37,31 +37,31 @@ pub struct Item {
     pub name: String,
     pub size: u64,
     pub done: u64,
-    /// Texto de estado ("aguardando", "enviado", motivo da falha...).
+    /// State text ("waiting", "sent", failure reason...).
     pub state: String,
-    /// Terminou (com sucesso ou nao)?
+    /// Finished (successfully or not)?
     pub finished: bool,
-    /// Caminho final de um arquivo recebido.
+    /// Final path of a received file.
     pub path: Option<PathBuf>,
 }
 
-/// Estado lido pela UI.
+/// State read by the UI.
 #[derive(Debug, Default)]
 pub struct Shared {
     pub status: String,
     pub connected: bool,
     pub items: Vec<Item>,
-    /// Ofertas do servidor aguardando decisao: (id, nome, tamanho).
+    /// Server offers awaiting a decision: (id, name, size).
     pub offers: Vec<(u32, String, u64)>,
-    /// Mouse e teclado do computador remoto bloqueados (confirmado pelo
-    /// servidor).
+    /// Remote computer's mouse and keyboard locked (confirmed by the
+    /// server).
     pub lock_on: bool,
-    /// Ultimo motivo informado pelo servidor sobre o bloqueio.
+    /// Last reason reported by the server about the lock.
     pub lock_msg: String,
-    /// Monitor remoto mostrado e total de monitores.
+    /// Remote monitor shown and total number of monitors.
     pub screen: (u8, u8),
-    /// Aviso do servidor ainda nao fechado pelo usuario (ex.: Ctrl+Alt+Del
-    /// recusado pelo Windows).
+    /// Server notice not yet dismissed by the user (e.g. Ctrl+Alt+Del
+    /// refused by Windows).
     pub notice: Option<String>,
 }
 
@@ -74,13 +74,13 @@ enum Cmd {
     Screen(u8),
 }
 
-/// Acesso ao explorador remoto pela conexao de arquivos (clonavel, usado
-/// pelas tarefas de transferencia).
+/// Access to the remote explorer over the file connection (cloneable, used
+/// by the transfer tasks).
 #[derive(Clone)]
 pub struct FsClient(mpsc::UnboundedSender<Cmd>);
 
 impl FsClient {
-    /// Executa uma operacao e espera a resposta.
+    /// Runs an operation and waits for the reply.
     pub async fn call(&self, op: FsOp) -> FsReply {
         let (tx, rx) = oneshot::channel();
         if self.0.send(Cmd::Fs(op, tx)).is_err() {
@@ -92,18 +92,18 @@ impl FsClient {
 
 fn closed() -> FsReply {
     FsReply::Error {
-        message: "conexao de arquivos encerrada".into(),
+        message: "file connection closed".into(),
     }
 }
 
-/// Conexao de arquivos em segundo plano.
+/// Background file connection.
 pub struct FileLink {
     tx: mpsc::UnboundedSender<Cmd>,
     pub shared: Arc<Mutex<Shared>>,
     pub download_dir: PathBuf,
 }
 
-/// Pasta padrao de recebimento: `Downloads\OpenVNC` do usuario.
+/// Default download folder: the user's `Downloads\OpenVNC`.
 pub fn default_download_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -113,7 +113,7 @@ pub fn default_download_dir() -> PathBuf {
 }
 
 impl FileLink {
-    /// Inicia a conexao em `address` (host:porta do protocolo nativo).
+    /// Starts the connection to `address` (native protocol host:port).
     pub fn spawn(
         rt: &tokio::runtime::Handle,
         address: String,
@@ -123,7 +123,7 @@ impl FileLink {
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(Mutex::new(Shared {
-            status: format!("conectando a {address}..."),
+            status: format!("connecting to {address}..."),
             ..Default::default()
         }));
         let download_dir = default_download_dir();
@@ -142,49 +142,49 @@ impl FileLink {
         }
     }
 
-    /// Oferece um arquivo ao servidor.
+    /// Offers a file to the server.
     pub fn offer(&self, path: PathBuf) {
         let _ = self.tx.send(Cmd::Offer(path));
     }
 
-    /// Aceita uma oferta do servidor.
+    /// Accepts an offer from the server.
     pub fn accept(&self, id: u32) {
         let _ = self.tx.send(Cmd::Accept(id));
     }
 
-    /// Recusa uma oferta do servidor.
+    /// Rejects an offer from the server.
     pub fn reject(&self, id: u32) {
         let _ = self.tx.send(Cmd::Reject(id));
     }
 
-    /// Cliente do explorador remoto.
+    /// Remote explorer client.
     pub fn fs(&self) -> FsClient {
         FsClient(self.tx.clone())
     }
 
-    /// Pede para bloquear (ou liberar) mouse e teclado do computador remoto.
+    /// Asks to lock (or unlock) the remote computer's mouse and keyboard.
     pub fn lock(&self, on: bool) {
         let _ = self.tx.send(Cmd::Lock(on));
     }
 
-    /// Pede o proximo monitor do computador remoto.
+    /// Requests the remote computer's next monitor.
     pub fn next_screen(&self) {
         let _ = self.tx.send(Cmd::Screen(u8::MAX));
     }
 
-    /// Aviso do servidor aberto, se houver.
+    /// Open server notice, if any.
     pub fn notice(&self) -> Option<String> {
         self.shared.lock().ok().and_then(|s| s.notice.clone())
     }
 
-    /// O usuario fechou o aviso.
+    /// The user dismissed the notice.
     pub fn clear_notice(&self) {
         if let Ok(mut s) = self.shared.lock() {
             s.notice = None;
         }
     }
 
-    /// Quantos monitores o computador remoto tem (0 se nao informado).
+    /// How many monitors the remote computer has (0 if not reported).
     pub fn screen_count(&self) -> u8 {
         self.shared.lock().map(|s| s.screen.1).unwrap_or(0)
     }
@@ -215,7 +215,7 @@ async fn run(
         Ok(c) => c,
         Err(e) => {
             with(&shared, &ctx, |s| {
-                s.status = format!("arquivos indisponiveis: {e}");
+                s.status = format!("files unavailable: {e}");
             });
             return;
         }
@@ -224,15 +224,15 @@ async fn run(
     c.set_download_dir(dir, MAX_DOWNLOAD);
     with(&shared, &ctx, |s| {
         s.connected = true;
-        s.status = format!("pronto ({})", c.transport());
+        s.status = format!("ready ({})", c.transport());
     });
     let sender = c.sender();
     let mut waiting: std::collections::HashMap<u32, oneshot::Sender<FsReply>> =
         std::collections::HashMap::new();
     let mut next_fs = 0u32;
     let mut locked = false;
-    // sinal de vida: com o bloqueio ligado o servidor solta tudo apos 10 s
-    // sem trafego, entao uma conexao travada nunca prende o usuario remoto
+    // heartbeat: with the lock on, the server releases everything after 10 s
+    // without traffic, so a stuck connection never traps the remote user
     let mut beat = tokio::time::interval(Duration::from_secs(3));
     let mut nonce = 0u64;
     loop {
@@ -258,14 +258,14 @@ async fn run(
                     with(&shared, &ctx, |s| s.screen = (index, count));
                 }
                 Ok(NativeEvent::Notice(text)) => {
-                    // texto da rede: sem controles e limitado
+                    // text from the network: no control chars, length capped
                     let text: String = text
                         .chars()
                         .filter(|c| !c.is_control())
                         .take(300)
                         .collect();
                     with(&shared, &ctx, |s| {
-                        s.status = format!("aviso do servidor: {text}");
+                        s.status = format!("server notice: {text}");
                         s.notice = Some(text);
                     });
                 }
@@ -274,11 +274,11 @@ async fn run(
                     with(&shared, &ctx, |s| {
                         s.connected = false;
                         s.lock_on = false;
-                        s.status = format!("conexao de arquivos encerrada: {e}");
+                        s.status = format!("file connection closed: {e}");
                         s.offers.clear();
                         for i in s.items.iter_mut().filter(|i| !i.finished) {
                             i.finished = true;
-                            i.state = "interrompido".into();
+                            i.state = "interrupted".into();
                         }
                     });
                     return;
@@ -303,11 +303,11 @@ async fn run(
                             name,
                             size,
                             done: 0,
-                            state: "aguardando o servidor".into(),
+                            state: "waiting for the server".into(),
                             finished: false,
                             path: None,
                         }),
-                        Err(e) => s.status = format!("nao foi possivel enviar {name}: {e}"),
+                        Err(e) => s.status = format!("could not send {name}: {e}"),
                     });
                 }
                 Some(Cmd::Accept(id)) => {
@@ -325,7 +325,7 @@ async fn run(
                             done: 0,
                             finished: r.is_err(),
                             state: match &r {
-                                Ok(_) => "recebendo".into(),
+                                Ok(_) => "receiving".into(),
                                 Err(e) => e.to_string(),
                             },
                             path: None,
@@ -341,7 +341,7 @@ async fn run(
                     }
                 }
                 Some(Cmd::Lock(on)) => {
-                    // liga o sinal de vida antes da confirmacao chegar
+                    // start the heartbeat before the confirmation arrives
                     locked = locked || on;
                     let _ = sender.input_lock(on);
                 }
@@ -371,7 +371,7 @@ fn on_event(shared: &Mutex<Shared>, ctx: &egui::Context, ev: NativeEvent) {
             if let Some(i) = item(s, Dir::Down, id) {
                 i.done = size;
                 i.finished = true;
-                i.state = "recebido".into();
+                i.state = "received".into();
                 i.name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -382,10 +382,10 @@ fn on_event(shared: &Mutex<Shared>, ctx: &egui::Context, ev: NativeEvent) {
         NativeEvent::FileAnswer { id, accepted } => with(shared, ctx, |s| {
             if let Some(i) = item(s, Dir::Up, id) {
                 if accepted {
-                    i.state = "enviando".into();
+                    i.state = "sending".into();
                 } else {
                     i.finished = true;
-                    i.state = "recusado pelo servidor".into();
+                    i.state = "rejected by the server".into();
                 }
             }
         }),
@@ -393,22 +393,22 @@ fn on_event(shared: &Mutex<Shared>, ctx: &egui::Context, ev: NativeEvent) {
             if let Some(i) = item(s, Dir::Up, id) {
                 i.done = bytes;
                 i.finished = true;
-                i.state = "enviado".into();
+                i.state = "sent".into();
             }
         }),
         NativeEvent::FileFailed { id, reason } => with(shared, ctx, |s| {
-            // o id pode ser de qualquer sentido: marca o que estiver ativo
+            // the id may belong to either direction: mark whichever is active
             let target = s.items.iter_mut().rev().find(|i| i.id == id && !i.finished);
             if let Some(i) = target {
                 i.finished = true;
-                i.state = format!("falhou: {reason}");
+                i.state = format!("failed: {reason}");
             }
         }),
         _ => {}
     }
 }
 
-/// Formata bytes para leitura humana.
+/// Formats bytes for human reading.
 pub fn human(n: u64) -> String {
     const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
@@ -424,7 +424,7 @@ pub fn human(n: u64) -> String {
     }
 }
 
-/// Host e porta do protocolo nativo a partir do endereco RFB `host:porta`.
+/// Native protocol host and port from the RFB address `host:port`.
 pub fn native_address(rfb: &str, port: u16) -> String {
     let host = rfb.rsplit_once(':').map_or(rfb, |(h, _)| h);
     format!("{host}:{port}")
@@ -435,7 +435,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn endereco_nativo() {
+    fn native_address_and_human() {
         assert_eq!(native_address("pc:5900", 5901), "pc:5901");
         assert_eq!(native_address("[::1]:5900", 5901), "[::1]:5901");
         assert_eq!(human(1536), "1.5 KB");

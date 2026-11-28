@@ -1,8 +1,8 @@
-//! CA propria, certificado HTTPS e chave de assinatura dos tickets.
+//! Own CA, HTTPS certificate and ticket signing key.
 //!
-//! Arquivos em `state_dir`: `ca.pem` (publico, exportavel), `ca.key`,
-//! `tls.pem` (cadeia), `tls.key`, `tls.names` e `signing.key` (PKCS#8 P-256
-//! em base64). Chaves privadas sao gravadas com permissao restrita.
+//! Files in `state_dir`: `ca.pem` (public, exportable), `ca.key`,
+//! `tls.pem` (chain), `tls.key`, `tls.names` and `signing.key` (PKCS#8 P-256
+//! in base64). Private keys are written with restricted permissions.
 
 use std::path::Path;
 
@@ -37,31 +37,31 @@ fn ca_params() -> CertificateParams {
     p
 }
 
-/// Material carregado.
+/// Loaded material.
 pub struct Pki {
-    /// CA em PEM.
+    /// CA in PEM.
     pub ca_pem: String,
-    /// Cadeia HTTPS em PEM (folha + CA).
+    /// HTTPS chain in PEM (leaf + CA).
     pub tls_chain_pem: String,
-    /// Chave HTTPS em PEM.
+    /// HTTPS key in PEM.
     pub tls_key_pem: String,
-    /// Chave de assinatura (PKCS#8 DER).
+    /// Signing key (PKCS#8 DER).
     pub signing_pkcs8: Vec<u8>,
 }
 
-/// Grava arquivo privado (0600 no Unix).
+/// Writes a private file (0600 on Unix).
 pub fn write_private(p: &Path, data: &[u8]) -> Result<()> {
     write_atomic(p, data, true)
 }
 
-/// Garante a CA, a folha HTTPS para `names` e a chave de assinatura.
-/// A folha e refeita quando os nomes mudam.
+/// Ensures the CA, the HTTPS leaf for `names` and the signing key exist.
+/// The leaf is regenerated when the names change.
 pub fn ensure(dir: &Path, names: &[String]) -> Result<Pki> {
-    std::fs::create_dir_all(dir).with_context(|| format!("criando {}", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let ca_key_p = dir.join("ca.key");
     let ca_pem_p = dir.join("ca.pem");
     let ca_kp = if ca_key_p.exists() {
-        KeyPair::from_pem(&std::fs::read_to_string(&ca_key_p)?).context("ca.key invalida")?
+        KeyPair::from_pem(&std::fs::read_to_string(&ca_key_p)?).context("invalid ca.key")?
     } else {
         let kp = KeyPair::generate()?;
         write_private(&ca_key_p, kp.serialize_pem().as_bytes())?;
@@ -69,7 +69,7 @@ pub fn ensure(dir: &Path, names: &[String]) -> Result<Pki> {
         let _ = std::fs::remove_file(dir.join("tls.names"));
         kp
     };
-    // a CA e refeita de forma deterministica (mesmo DN e chave) para assinar
+    // the CA is rebuilt deterministically (same DN and key) for signing
     let ca_cert = ca_params().self_signed(&ca_kp)?;
     if !ca_pem_p.exists() {
         write_atomic(&ca_pem_p, ca_cert.pem().as_bytes(), false)?;
@@ -112,11 +112,11 @@ pub fn ensure(dir: &Path, names: &[String]) -> Result<Pki> {
     let signing_pkcs8 = if sk_p.exists() {
         STANDARD
             .decode(std::fs::read_to_string(&sk_p)?.trim())
-            .context("signing.key invalida")?
+            .context("invalid signing.key")?
     } else {
         let doc =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-                .map_err(|_| anyhow!("falha ao gerar a chave de assinatura"))?;
+                .map_err(|_| anyhow!("failed to generate the signing key"))?;
         write_private(&sk_p, STANDARD.encode(doc.as_ref()).as_bytes())?;
         doc.as_ref().to_vec()
     };
@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cria_e_reaproveita() {
+    fn creates_and_reuses() {
         let d = tempfile::tempdir().unwrap();
         let names = vec!["127.0.0.1".to_string(), "central.test".to_string()];
         let a = ensure(d.path(), &names).unwrap();

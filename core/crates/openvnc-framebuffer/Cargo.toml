@@ -1,6 +1,6 @@
 [package]
 name = "openvnc-framebuffer"
-description = "Framebuffer, regioes sujas e conversao de pixel."
+description = "Framebuffer, dirty regions and pixel conversion."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,9 +1,9 @@
-//! OpenVNC Configuracoes: assistente da primeira execucao e tela de ajustes
-//! do servidor. Edita `%ProgramData%\OpenVNC\openvnc.toml`, ajusta o firewall
-//! e a tarefa agendada e reinicia o servidor. Precisa rodar elevado.
+//! OpenVNC Config: first run wizard and server settings screen. Edits
+//! `%ProgramData%\OpenVNC\openvnc.toml`, adjusts the firewall and the
+//! scheduled task and restarts the server. Must run elevated.
 //!
-//! `openvnc-config --stop` pede a senha de administracao (se houver) e
-//! encerra o servidor; e o que a bandeja chama em "Sair".
+//! `openvnc-config --stop` asks for the admin password (if any) and
+//! stops the server; it is what the tray calls on "Exit".
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -14,7 +14,7 @@ use eframe::egui;
 use openvnc_security::passhash;
 
 const TASK: &str = "OpenVNC Server";
-/// Servico criado pelo setup.ps1 (versoes novas); a tarefa fica de reserva.
+/// Service created by setup.ps1 (newer versions); the task is the fallback.
 const SERVICE: &str = "OpenVNCServer";
 const RULE: &str = "OpenVNC Server";
 
@@ -35,7 +35,7 @@ fn server_exe() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("openvnc-server.exe"))
 }
 
-/// Comando sem janela de console.
+/// Command without a console window.
 fn cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
@@ -47,7 +47,7 @@ fn cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
-/// Roda e devolve a saida padrao; erro com a saida de erro.
+/// Runs and returns stdout; on failure, an error with stderr.
 fn run(c: &mut Command, stdin: Option<&str>) -> anyhow::Result<String> {
     use std::io::Write as _;
     let mut child = c
@@ -83,7 +83,7 @@ fn powershell(script: &str) -> anyhow::Result<String> {
     )
 }
 
-/// Reabre este programa elevado (UAC) se a pasta de dados nao for legivel.
+/// Reopens this program elevated (UAC) if the data folder is not readable.
 fn ensure_elevated() -> bool {
     let p = config_path();
     match std::fs::File::open(&p) {
@@ -100,10 +100,10 @@ fn ensure_elevated() -> bool {
     false
 }
 
-/// Marca da copia reaberta pelo UAC (evita reabrir sem fim).
-const ELEVATED_ARG: &str = "--elevado";
+/// Marks the copy reopened through UAC (prevents endless reopening).
+const ELEVATED_ARG: &str = "--elevated";
 
-/// Este processo roda com token de administrador elevado?
+/// Does this process run with an elevated administrator token?
 fn is_elevated() -> bool {
     powershell(
         "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
@@ -112,9 +112,9 @@ fn is_elevated() -> bool {
     .is_ok_and(|o| o.eq_ignore_ascii_case("true"))
 }
 
-/// `--stop` sem elevacao: reabre elevado (UAC); a copia elevada confere a
-/// senha e para o servico. Erro se o UAC for recusado ou falhar, para a
-/// tela avisar em vez de nao fazer nada.
+/// `--stop` without elevation: reopens elevated (UAC); the elevated copy
+/// checks the password and stops the service. Errors if UAC is declined or
+/// fails, so the screen warns instead of doing nothing.
 fn relaunch_elevated(args: &[&str]) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let list = args
@@ -130,30 +130,28 @@ fn relaunch_elevated(args: &[&str]) -> anyhow::Result<()> {
     powershell(&script).map(|_| ())
 }
 
-/// O servico OpenVNCServer existe (instalacao nova)?
+/// Does the OpenVNCServer service exist (newer install)?
 fn has_service() -> bool {
     run(cmd("sc.exe").args(["query", SERVICE]), None).is_ok()
 }
 
-/// Para o servidor; erro claro (por exemplo sem administrador) em vez de
-/// fingir que parou.
+/// Stops the server; a clear error (for example without administrator)
+/// instead of pretending it stopped.
 fn stop_server() -> anyhow::Result<()> {
     if has_service() {
         if let Err(e) = run(cmd("sc.exe").args(["stop", SERVICE]), None) {
-            // 1062: o servico ja estava parado
+            // 1062: the service was already stopped
             let m = e.to_string();
             let out = run(cmd("sc.exe").args(["query", SERVICE]), None).unwrap_or_default();
             if !out.contains("STOPPED") && !m.contains("1062") {
-                anyhow::bail!(
-                    "nao foi possivel parar o servico {SERVICE} (precisa de administrador): {m}"
-                );
+                anyhow::bail!("could not stop the {SERVICE} service (requires administrator): {m}");
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     } else {
         let _ = run(cmd("schtasks.exe").args(["/End", "/TN", TASK]), None);
     }
-    // sobra de instalacao antiga ou processo travado; sem processo nao e erro
+    // leftover from an old install or a hung process; no process is not an error
     let _ = run(
         cmd("taskkill.exe").args(["/F", "/IM", "openvnc-server.exe"]),
         None,
@@ -164,7 +162,7 @@ fn stop_server() -> anyhow::Result<()> {
 fn restart_server() -> anyhow::Result<()> {
     stop_server()?;
     if has_service() {
-        // desligado no assistente: o servico fica parado ate o proximo ajuste
+        // turned off in the wizard: the service stays stopped until the next change
         if task_enabled() != Some(false) {
             run(cmd("sc.exe").args(["start", SERVICE]), None)?;
         }
@@ -174,7 +172,7 @@ fn restart_server() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Etapas do assistente (e abas da tela de ajustes).
+/// Wizard steps (and tabs of the settings screen).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Intro,
@@ -199,58 +197,58 @@ const PAGES: [Page; 7] = [
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Page::Intro => "Introducao",
-            Page::Password => "Senha de acesso remoto",
-            Page::Admin => "Senha de administracao",
-            Page::Access => "Acesso remoto",
-            Page::Files => "Arquivos",
-            Page::Pair => "Parear dispositivo",
-            Page::Summary => "Resumo",
+            Page::Intro => "Introduction",
+            Page::Password => "Remote access password",
+            Page::Admin => "Admin password",
+            Page::Access => "Remote access",
+            Page::Files => "Files",
+            Page::Pair => "Pair device",
+            Page::Summary => "Summary",
         }
     }
 
-    /// Explicacao do (?) ao lado do titulo da etapa.
+    /// Explanation of the (?) next to the step title.
     fn help(self) -> &'static str {
         match self {
-            Page::Intro => "Visao geral do assistente e de como os ajustes funcionam.",
+            Page::Intro => "Overview of the wizard and of how the settings work.",
             Page::Password => {
-                "A senha que a outra pessoa digita no OpenVNC Cliente para acessar este \
-                 computador. Fica guardada so como hash (Argon2): nem este programa \
-                 consegue mostra-la depois. Se esquecer, basta definir outra aqui."
+                "The password the other person types in OpenVNC Client to access this \
+                 computer. It is stored only as a hash (Argon2): not even this program \
+                 can show it later. If you forget it, just set a new one here."
             }
             Page::Admin => {
-                "Senha local, para quem usa ESTE computador. Sem ela, qualquer usuario \
-                 daqui pode abrir estes ajustes ou encerrar o servidor pela bandeja. \
-                 Nao e usada no acesso remoto; use uma diferente da senha remota."
+                "Local password, for whoever uses THIS computer. Without it, any user \
+                 here can open these settings or stop the server from the tray. \
+                 It is not used for remote access; use one different from the remote password."
             }
             Page::Access => {
-                "Como e de onde as conexoes sao aceitas. Passe o mouse sobre cada (?) \
-                 para ver o que a opcao muda."
+                "How and from where connections are accepted. Hover over each (?) \
+                 to see what the option changes."
             }
             Page::Files => {
-                "Transferencia de arquivos entre o cliente e este computador. Cada \
-                 arquivo, em qualquer sentido, precisa ser aceito por quem recebe."
+                "File transfer between the client and this computer. Every \
+                 file, in either direction, must be accepted by whoever receives it."
             }
             Page::Pair => {
-                "Parear e cadastrar um aparelho especifico (ex.: o notebook do suporte) \
-                 com credencial propria: um usuario e um token gerados aqui. Esse \
-                 aparelho entra com eles em vez da senha de acesso remoto.\n\n\
-                 Vantagem: se o aparelho for perdido ou nao deva mais acessar, voce \
-                 revoga so ele, sem trocar a senha de todo mundo.\n\n\
-                 Como usar: digite um nome, clique em Parear e, no OpenVNC Cliente \
-                 daquele aparelho, informe o usuario no campo Usuario e o token no \
-                 campo Senha. Totalmente opcional: pode pular esta etapa."
+                "Pair and register a specific device (e.g. the support laptop) \
+                 with its own credential: a user and a token generated here. That \
+                 device signs in with them instead of the remote access password.\n\n\
+                 Benefit: if the device is lost or should no longer have access, you \
+                 revoke only that one, without changing everyone's password.\n\n\
+                 How to use: type a name, click Pair and, in OpenVNC Client on \
+                 that device, enter the user in the User field and the token in the \
+                 Password field. Entirely optional: you can skip this step."
             }
             Page::Summary => {
-                "Confira tudo antes de concluir. A impressao digital identifica este \
-                 servidor: na primeira conexao o cliente mostra o mesmo codigo. Se for \
-                 diferente, alguem pode estar interceptando a conexao."
+                "Check everything before finishing. The fingerprint identifies this \
+                 server: on the first connection the client shows the same code. If it \
+                 differs, someone may be intercepting the connection."
             }
         }
     }
 }
 
-/// Marcador (?) com explicacao ao passar o mouse.
+/// (?) marker with an explanation on hover.
 fn tip(ui: &mut egui::Ui, text: &str) {
     let r = ui
         .add(
@@ -278,7 +276,7 @@ fn tip(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// Opcao seguida do (?) na mesma linha.
+/// Option followed by the (?) on the same line.
 fn with_tip<R>(ui: &mut egui::Ui, text: &str, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let r = f(ui);
@@ -292,34 +290,34 @@ struct App {
     table: toml::Table,
     wizard: bool,
     page: Page,
-    /// Tela de ajustes protegida: senha de administracao ainda nao conferida.
+    /// Protected settings screen: admin password not yet checked.
     locked: bool,
     unlock: String,
-    // senha remota
+    // remote password
     pw: String,
     pw2: String,
     show_pw: bool,
     generated: bool,
     legacy: bool,
-    // administracao
+    // administration
     admin: String,
     admin2: String,
-    // acesso
+    // access
     port: String,
     control: bool,
     tls: bool,
     lan_only: bool,
     ask: bool,
     autostart: bool,
-    // arquivos
+    // files
     f_recv: bool,
     f_send: bool,
     f_dir: String,
     f_max: String,
     idle_min: u32,
-    /// Redes que podem conectar (CIDR, separadas por virgula). Vazio = todas.
+    /// Networks allowed to connect (CIDR, comma separated). Empty = all.
     nets: String,
-    // pareamento
+    // pairing
     pair_name: String,
     pair_out: Option<String>,
     fingerprint: Option<String>,
@@ -402,7 +400,7 @@ impl App {
             .any(|k| self.table.contains_key(*k))
     }
 
-    /// Valida a etapa atual; `Err` com a mensagem para o usuario.
+    /// Validates the current step; `Err` with the message for the user.
     fn check(&self, page: Page) -> Result<(), String> {
         match page {
             Page::Password => {
@@ -410,42 +408,40 @@ impl App {
                     if self.has_remote_password() || !self.wizard {
                         return Ok(());
                     }
-                    return Err("defina a senha de acesso remoto".into());
+                    return Err("set the remote access password".into());
                 }
                 if self.pw != self.pw2 {
-                    return Err("as senhas nao conferem".into());
+                    return Err("the passwords do not match".into());
                 }
                 if self.pw.chars().count() < 5 {
-                    return Err("senha curta demais: use pelo menos 5 caracteres".into());
+                    return Err("password too short: use at least 5 characters".into());
                 }
                 Ok(())
             }
             Page::Admin => {
                 if self.admin != self.admin2 {
-                    return Err("as senhas de administracao nao conferem".into());
+                    return Err("the admin passwords do not match".into());
                 }
                 if !self.admin.is_empty() && self.admin == self.pw {
-                    return Err("use uma senha de administracao diferente da remota".into());
+                    return Err("use an admin password different from the remote one".into());
                 }
                 Ok(())
             }
             Page::Access => match self.port.trim().parse::<u16>() {
                 Ok(p) if p > 0 && p < u16::MAX => {
                     if let Some(bad) = net_list(&self.nets).into_iter().find(|n| !valid_cidr(n)) {
-                        return Err(format!("rede invalida: {bad} (use algo como 10.2.0.0/24)"));
+                        return Err(format!("invalid network: {bad} (e.g. 10.2.0.0/24)"));
                     }
                     if !self.tls && !self.legacy {
-                        return Err(
-                            "sem TLS so funciona com a compatibilidade com VNC antigo".into()
-                        );
+                        return Err("no TLS only works with legacy VNC compatibility".into());
                     }
                     Ok(())
                 }
-                _ => Err("porta invalida".into()),
+                _ => Err("invalid port".into()),
             },
             Page::Files => match self.f_max.trim().parse::<u64>() {
                 Ok(n) if n > 0 => Ok(()),
-                _ => Err("tamanho maximo invalido".into()),
+                _ => Err("invalid maximum size".into()),
             },
             Page::Intro | Page::Pair | Page::Summary => Ok(()),
         }
@@ -455,7 +451,7 @@ impl App {
         self.port.trim().parse().unwrap_or(5900)
     }
 
-    /// Grava a configuracao, ajusta firewall e tarefa e reinicia o servidor.
+    /// Writes the config, adjusts the firewall and task and restarts the server.
     fn apply(&mut self) -> anyhow::Result<()> {
         for p in PAGES {
             self.check(p).map_err(anyhow::Error::msg)?;
@@ -484,7 +480,7 @@ impl App {
                 t.insert("password_hash".into(), h.into());
             }
         } else if !self.legacy && t.contains_key("password_protected") {
-            anyhow::bail!("para desligar a compatibilidade, digite a senha novamente");
+            anyhow::bail!("to turn off compatibility, type the password again");
         }
         if !self.admin.is_empty() {
             let h = passhash::hash(&self.admin).map_err(anyhow::Error::msg)?;
@@ -532,7 +528,7 @@ impl App {
             );
         }
         let text = format!(
-            "# OpenVNC Server. Gerado por OpenVNC Configuracoes.\n{}",
+            "# OpenVNC Server. Generated by OpenVNC Config.\n{}",
             toml::to_string(t)?
         );
         std::fs::write(config_path(), text)?;
@@ -577,7 +573,7 @@ fn task_enabled() -> Option<bool> {
     Some(!out.contains("Desabilitad") && !out.contains("Disabled"))
 }
 
-/// Regras de entrada: RFB (TCP) e nativo (TCP e UDP para o QUIC).
+/// Inbound rules: RFB (TCP) and native (TCP, plus UDP for QUIC).
 fn firewall(port: u16, lan_only: bool) -> anyhow::Result<()> {
     let exe = server_exe();
     let (profile, remote) = if lan_only {
@@ -603,22 +599,22 @@ fn strength_bar(ui: &mut egui::Ui, pw: &str) {
     }
     let s = passhash::strength(pw);
     let (txt, color) = match s {
-        0 => ("muito fraca", egui::Color32::from_rgb(200, 60, 60)),
-        1 => ("fraca", egui::Color32::from_rgb(220, 120, 50)),
-        2 => ("razoavel", egui::Color32::from_rgb(210, 180, 40)),
-        3 => ("boa", egui::Color32::from_rgb(120, 180, 60)),
-        _ => ("forte", egui::Color32::from_rgb(60, 170, 80)),
+        0 => ("very weak", egui::Color32::from_rgb(200, 60, 60)),
+        1 => ("weak", egui::Color32::from_rgb(220, 120, 50)),
+        2 => ("fair", egui::Color32::from_rgb(210, 180, 40)),
+        3 => ("good", egui::Color32::from_rgb(120, 180, 60)),
+        _ => ("strong", egui::Color32::from_rgb(60, 170, 80)),
     };
     ui.add(
         egui::ProgressBar::new((s as f32 + 1.0) / 5.0)
             .fill(color)
-            .text(format!("forca: {txt}")),
+            .text(format!("strength: {txt}")),
     );
     if s < 2 {
         ui.colored_label(
             egui::Color32::from_rgb(220, 120, 50),
-            "Altamente NAO recomendado: senhas curtas ou simples podem ser adivinhadas. \
-             Prefira 12 caracteres ou mais, misturando letras, numeros e simbolos.",
+            "Strongly NOT recommended: short or simple passwords can be guessed. \
+             Prefer 12 characters or more, mixing letters, numbers and symbols.",
         );
     }
 }
@@ -642,21 +638,21 @@ impl App {
         match self.page {
             Page::Intro => {
                 ui.label(
-                    "Este assistente configura o OpenVNC Server, que permite acessar e \
-                     controlar este computador a partir de outro, pelo OpenVNC Cliente.",
+                    "This wizard sets up OpenVNC Server, which lets you access and \
+                     control this computer from another one, with OpenVNC Client.",
                 );
                 ui.add_space(6.0);
                 for t in [
-                    "Nada aqui e definitivo: tudo pode ser alterado depois, pelo atalho \
-                     \"OpenVNC Configuracoes\" no menu Iniciar ou pelo icone na bandeja.",
-                    "Os padroes sao os mais seguros: TLS obrigatorio, somente rede local, \
-                     acesso so com senha e arquivos sempre com confirmacao de quem recebe.",
-                    "Opcoes menos seguras (compatibilidade com VNC antigo sem TLS, acesso \
-                     por qualquer rede, conexao sem senha com autorizacao local) existem, \
-                     mas ficam desligadas ate voce ativa-las conscientemente.",
-                    "Cada etapa e cada opcao tem um (?): passe o mouse por cima para ver o \
-                     que ela faz e o que afeta.",
-                    "Nada e aplicado ate voce clicar em Concluir na ultima etapa.",
+                    "Nothing here is final: everything can be changed later, through the \
+                     \"OpenVNC Config\" shortcut in the Start menu or the tray icon.",
+                    "The defaults are the safest: TLS required, local network only, \
+                     password-only access and files always confirmed by the receiver.",
+                    "Less secure options (legacy VNC compatibility without TLS, access \
+                     from any network, passwordless connection with local approval) exist, \
+                     but stay off until you turn them on deliberately.",
+                    "Every step and every option has a (?): hover over it to see \
+                     what it does and what it affects.",
+                    "Nothing is applied until you click Finish on the last step.",
                 ] {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("\u{2022}");
@@ -666,33 +662,33 @@ impl App {
                 }
             }
             Page::Password => {
-                ui.label("Quem se conectar a este computador precisara desta senha.");
+                ui.label("Anyone connecting to this computer will need this password.");
                 if self.has_remote_password() {
                     ui.label(
-                        egui::RichText::new("Ja existe uma senha. Deixe em branco para mante-la.")
+                        egui::RichText::new("A password already exists. Leave blank to keep it.")
                             .weak(),
                     );
                 }
                 ui.add_space(6.0);
-                secret(ui, &mut self.pw, self.show_pw, "senha");
-                secret(ui, &mut self.pw2, self.show_pw, "repita a senha");
+                secret(ui, &mut self.pw, self.show_pw, "password");
+                secret(ui, &mut self.pw2, self.show_pw, "repeat the password");
                 strength_bar(ui, &self.pw);
                 ui.horizontal(|ui| {
-                    if ui.button("Gerar senha forte").clicked() {
+                    if ui.button("Generate strong password").clicked() {
                         self.pw = passhash::generate();
                         self.pw2 = self.pw.clone();
                         self.show_pw = true;
                         self.generated = true;
                     }
-                    ui.checkbox(&mut self.show_pw, "Mostrar");
-                    if self.generated && !self.pw.is_empty() && ui.button("Copiar").clicked() {
+                    ui.checkbox(&mut self.show_pw, "Show");
+                    if self.generated && !self.pw.is_empty() && ui.button("Copy").clicked() {
                         ctx.copy_text(self.pw.clone());
                     }
                 });
                 if self.generated && !self.pw.is_empty() {
                     ui.label(
                         egui::RichText::new(
-                            "Anote ou copie agora: a senha nao fica guardada, so o hash dela.",
+                            "Write down or copy it now: only its hash is stored, not the password.",
                         )
                         .color(egui::Color32::from_rgb(210, 160, 40)),
                     );
@@ -700,58 +696,53 @@ impl App {
                 ui.add_space(8.0);
                 with_tip(
                     ui,
-                    "MENOS SEGURO. Permite clientes VNC comuns (TightVNC, RealVNC...) que \
-                     nao usam TLS: tela e teclado trafegam sem criptografia. A senha passa \
-                     a ser guardada cifrada (DPAPI), nao so como hash, e esses clientes \
-                     usam so os 8 primeiros caracteres. Deixe desligado se usar apenas o \
-                     OpenVNC Cliente.",
+                    "LESS SECURE. Allows common VNC clients (TightVNC, RealVNC...) that \
+                     do not use TLS: screen and keyboard travel unencrypted. The password \
+                     is then stored encrypted (DPAPI), not only as a hash, and these clients \
+                     use only the first 8 characters. Leave it off if you only use \
+                     OpenVNC Client.",
                     |ui| {
                         ui.checkbox(
                             &mut self.legacy,
-                            "Compatibilidade com clientes VNC antigos (sem TLS)",
+                            "Compatibility with legacy VNC clients (no TLS)",
                         )
                     },
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Guarda a senha cifrada com DPAPI em vez de so o hash. Clientes antigos \
-                         usam apenas os 8 primeiros caracteres.",
+                        "Stores the password encrypted with DPAPI instead of only the hash. \
+                         Legacy clients use only the first 8 characters.",
                     )
                     .small()
                     .weak(),
                 );
             }
             Page::Admin => {
-                ui.label("Opcional. Protege esta tela de ajustes e o comando \"Sair\" da bandeja.");
+                ui.label("Optional. Protects this settings screen and the tray \"Exit\" command.");
                 ui.add_space(6.0);
-                secret(
-                    ui,
-                    &mut self.admin,
-                    false,
-                    "senha de administracao (opcional)",
-                );
-                secret(ui, &mut self.admin2, false, "repita");
+                secret(ui, &mut self.admin, false, "admin password (optional)");
+                secret(ui, &mut self.admin2, false, "repeat");
                 strength_bar(ui, &self.admin);
                 if self.table.contains_key("admin_password_hash") {
                     ui.label(
-                        egui::RichText::new("Ja existe uma. Deixe em branco para mante-la.").weak(),
+                        egui::RichText::new("One already exists. Leave blank to keep it.").weak(),
                     );
                 }
             }
             Page::Access => {
                 ui.horizontal(|ui| {
-                    ui.label("Porta:");
+                    ui.label("Port:");
                     ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(70.0));
                     tip(
                         ui,
-                        "Porta TCP onde o servidor escuta (padrao 5900). A seguinte e usada \
-                         pelo protocolo nativo (arquivos e video). So mude se a 5900 ja \
-                         estiver em uso ou por exigencia da sua rede; o cliente precisa \
-                         usar a mesma porta.",
+                        "TCP port the server listens on (default 5900). The next one is used \
+                         by the native protocol (files and video). Only change it if 5900 is \
+                         already in use or your network requires it; the client must \
+                         use the same port.",
                     );
                     ui.label(
                         egui::RichText::new(format!(
-                            "(arquivos e protocolo nativo em {})",
+                            "(files and native protocol on {})",
                             self.port() as u32 + 1
                         ))
                         .weak(),
@@ -760,129 +751,124 @@ impl App {
                 ui.add_space(4.0);
                 with_tip(
                     ui,
-                    "Quem conectar pode mover o mouse e digitar neste computador.",
-                    |ui| ui.radio_value(&mut self.control, true, "Controlar mouse e teclado"),
+                    "Whoever connects can move the mouse and type on this computer.",
+                    |ui| ui.radio_value(&mut self.control, true, "Control mouse and keyboard"),
                 );
                 with_tip(
                     ui,
-                    "Quem conectar so ve a tela; mouse e teclado remotos sao ignorados. \
-                     Bom para demonstracoes e acompanhamento.",
-                    |ui| ui.radio_value(&mut self.control, false, "Somente visualizar"),
-                );
-                ui.add_space(4.0);
-                with_tip(
-                    ui,
-                    "Criptografa toda a conexao (tela, teclado, senha e arquivos) e deixa \
-                     o cliente conferir a identidade deste servidor. Desligar so faz \
-                     sentido com clientes VNC antigos. Pareamento e transferencia de \
-                     arquivos exigem TLS.",
-                    |ui| ui.checkbox(&mut self.tls, "Exigir TLS (recomendado)"),
+                    "Whoever connects only sees the screen; remote mouse and keyboard are \
+                     ignored. Good for demos and monitoring.",
+                    |ui| ui.radio_value(&mut self.control, false, "View only"),
                 );
                 ui.add_space(4.0);
                 with_tip(
                     ui,
-                    "Aceita so enderecos da rede interna (casa ou escritorio). Conexoes \
-                     vindas da internet sao recusadas mesmo que o roteador as encaminhe.",
-                    |ui| ui.radio_value(&mut self.lan_only, true, "Somente a rede local"),
+                    "Encrypts the whole connection (screen, keyboard, password and files) and \
+                     lets the client verify this server's identity. Turning it off only makes \
+                     sense with legacy VNC clients. Pairing and file transfer \
+                     require TLS.",
+                    |ui| ui.checkbox(&mut self.tls, "Require TLS (recommended)"),
+                );
+                ui.add_space(4.0);
+                with_tip(
+                    ui,
+                    "Accepts only internal network addresses (home or office). Connections \
+                     from the internet are refused even if the router forwards them.",
+                    |ui| ui.radio_value(&mut self.lan_only, true, "Local network only"),
                 );
                 with_tip(
                     ui,
-                    "MENOS SEGURO. Aceita conexoes de qualquer endereco. Necessario para \
-                     acesso pela internet (com redirecionamento de porta no roteador ou \
-                     VPN). Use senha forte e mantenha o TLS ligado.",
+                    "LESS SECURE. Accepts connections from any address. Required for \
+                     access over the internet (with port forwarding on the router or a \
+                     VPN). Use a strong password and keep TLS on.",
                     |ui| {
                         ui.radio_value(
                             &mut self.lan_only,
                             false,
-                            "Qualquer rede (inclusive internet, se houver redirecionamento)",
+                            "Any network (including the internet, if forwarded)",
                         )
                     },
                 );
                 ui.add_space(4.0);
                 with_tip(
                     ui,
-                    "Desligado: so entra quem tem a senha (ou um aparelho pareado).\n\n\
-                     Ligado: alem disso, quem NAO tem a senha pode pedir acesso. Aparece \
-                     uma janela neste computador e so conecta se alguem aqui aceitar, \
-                     como no AnyDesk. Quem tem a senha continua entrando direto. Util \
-                     para suporte com alguem presente na frente da tela.",
+                    "Off: only whoever has the password (or a paired device) gets in.\n\n\
+                     On: in addition, whoever does NOT have the password can request access. \
+                     A window appears on this computer and it only connects if someone here \
+                     accepts, as in AnyDesk. Whoever has the password still gets straight in. \
+                     Useful for support with someone in front of the screen.",
                     |ui| {
                         ui.checkbox(
                             &mut self.ask,
-                            "Permitir conexao sem senha, se autorizado aqui",
+                            "Allow passwordless connection, if approved here",
                         )
                     },
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Quem tem a senha entra direto. Sem senha, aparece um pedido \
-                         neste computador e so conecta se alguem aceitar.",
+                        "Whoever has the password gets straight in. Without one, a request \
+                         appears on this computer and it only connects if someone accepts.",
                     )
                     .weak(),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Encerrar conexao sem acao do cliente apos (minutos):");
+                    ui.label("Close the connection after client inactivity (minutes):");
                     ui.add(egui::Slider::new(&mut self.idle_min, 1..=60));
                     tip(
                         ui,
-                        "Se o cliente nao mexer o mouse nem digitar nada por esse tempo, a conexao e encerrada. Padrao 1 minuto, maximo 1 hora.",
+                        "If the client neither moves the mouse nor types anything for this long, the connection is closed. Default 1 minute, maximum 1 hour.",
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Redes permitidas:");
+                    ui.label("Allowed networks:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.nets)
-                            .hint_text("todas (ex.: 10.2.0.0/24, 192.168.1.0/24)")
+                            .hint_text("all (e.g. 10.2.0.0/24, 192.168.1.0/24)")
                             .desired_width(260.0),
                     );
                     tip(
                         ui,
-                        "So aceita conexoes vindas dessas redes (formato CIDR, separe com virgula). Ex.: 10.2.0.0/24 libera de 10.2.0.0 a 10.2.0.255. Um IP sozinho libera so ele. Em branco, aceita de qualquer rede.",
+                        "Only accepts connections from these networks (CIDR format, comma separated). E.g. 10.2.0.0/24 allows 10.2.0.0 to 10.2.0.255. A single IP allows only that IP. Blank accepts any network.",
                     );
                 });
                 with_tip(
                     ui,
-                    "Inicia o servidor automaticamente quando voce entra no Windows. \
-                     Desligado, ele so roda quando aberto manualmente.",
-                    |ui| ui.checkbox(&mut self.autostart, "Iniciar com o Windows"),
+                    "Starts the server automatically when you sign in to Windows. \
+                     When off, it only runs when opened manually.",
+                    |ui| ui.checkbox(&mut self.autostart, "Start with Windows"),
                 );
             }
             Page::Files => {
                 with_tip(
                     ui,
-                    "Quem estiver conectado pode mandar arquivos para este computador. \
-                     Cada um so e salvo depois que alguem aqui aceita, chega na pasta \
-                     abaixo com integridade conferida, e nada e executado sozinho.",
-                    |ui| ui.checkbox(&mut self.f_recv, "Receber arquivos enviados pelos clientes"),
+                    "Whoever is connected can send files to this computer. \
+                     Each one is saved only after someone here accepts it, arrives in the folder \
+                     below with its integrity verified, and nothing runs on its own.",
+                    |ui| ui.checkbox(&mut self.f_recv, "Receive files sent by clients"),
                 );
                 with_tip(
                     ui,
-                    "Permite mandar arquivos daqui para quem esta conectado, pelo menu do \
-                     icone na bandeja. O cliente sempre precisa aceitar antes de receber.",
-                    |ui| {
-                        ui.checkbox(
-                            &mut self.f_send,
-                            "Enviar arquivos aos clientes (pela bandeja)",
-                        )
-                    },
+                    "Allows sending files from here to whoever is connected, through the \
+                     tray icon menu. The client must always accept before receiving.",
+                    |ui| ui.checkbox(&mut self.f_send, "Send files to clients (from the tray)"),
                 );
                 ui.add_space(6.0);
                 with_tip(
                     ui,
-                    "Onde os arquivos recebidos sao salvos. Em branco, usa a pasta \
-                     OpenVNC dentro de Downloads do usuario. O botao de pasta abre o \
-                     Explorer para escolher.",
-                    |ui| ui.label("Pasta de recebimento:"),
+                    "Where received files are saved. When blank, uses the OpenVNC \
+                     folder inside the user's Downloads. The folder button opens \
+                     Explorer to choose one.",
+                    |ui| ui.label("Receive folder:"),
                 );
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.f_dir)
-                            .hint_text("padrao: Downloads\\OpenVNC")
+                            .hint_text("default: Downloads\\OpenVNC")
                             .desired_width(320.0),
                     );
                     if ui
                         .button("\u{1F4C1}")
-                        .on_hover_text("Escolher pasta")
+                        .on_hover_text("Choose folder")
                         .clicked()
                     {
                         if let Some(d) = pick_folder(&self.f_dir) {
@@ -891,48 +877,48 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Tamanho maximo por arquivo (MB):");
+                    ui.label("Maximum size per file (MB):");
                     ui.add(egui::TextEdit::singleline(&mut self.f_max).desired_width(80.0));
                     tip(
                         ui,
-                        "Ofertas maiores que isso sao recusadas automaticamente, para nao \
-                         encher o disco. 1024 MB = 1 GB.",
+                        "Offers larger than this are refused automatically, so the disk \
+                         does not fill up. 1024 MB = 1 GB.",
                     );
                 });
             }
             Page::Pair => {
                 ui.label(
-                    "Opcional, pode pular. Cadastra um aparelho especifico (ex.: o notebook \
-                     do suporte) com usuario e token proprios. Ele entra com essas \
-                     credenciais em vez da senha de acesso remoto e pode ser bloqueado \
-                     sozinho depois, sem trocar a senha de todo mundo.",
+                    "Optional, you can skip it. Registers a specific device (e.g. the support \
+                     laptop) with its own user and token. It signs in with these \
+                     credentials instead of the remote access password and can be blocked \
+                     on its own later, without changing everyone's password.",
                 );
                 ui.label(
                     egui::RichText::new(
-                        "No OpenVNC Cliente do aparelho: usuario no campo Usuario e token no \
-                         campo Senha.",
+                        "In OpenVNC Client on the device: user in the User field and token in \
+                         the Password field.",
                     )
                     .weak(),
                 );
                 ui.add_space(4.0);
                 if !self.tls {
-                    ui.label(egui::RichText::new("O pareamento exige TLS.").weak());
+                    ui.label(egui::RichText::new("Pairing requires TLS.").weak());
                     return;
                 }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.pair_name)
-                            .hint_text("nome do dispositivo")
+                            .hint_text("device name")
                             .desired_width(240.0),
                     );
                     let ok = !self.pair_name.trim().is_empty();
-                    if ui.add_enabled(ok, egui::Button::new("Parear")).clicked() {
+                    if ui.add_enabled(ok, egui::Button::new("Pair")).clicked() {
                         match server(&["pair", "add", self.pair_name.trim()], None) {
                             Ok(o) => {
                                 self.pair_out = Some(o);
                                 self.pair_name.clear();
                             }
-                            Err(e) => self.msg = Some((false, format!("pareamento: {e}"))),
+                            Err(e) => self.msg = Some((false, format!("pairing: {e}"))),
                         }
                     }
                 });
@@ -943,11 +929,11 @@ impl App {
                             .font(egui::TextStyle::Monospace)
                             .desired_width(f32::INFINITY),
                     );
-                    if ui.button("Copiar").clicked() {
+                    if ui.button("Copy").clicked() {
                         ctx.copy_text(o.clone());
                     }
                     ui.label(
-                        egui::RichText::new("O token aparece so agora; entregue-o ao dispositivo.")
+                        egui::RichText::new("The token is shown only now; hand it to the device.")
                             .color(egui::Color32::from_rgb(210, 160, 40)),
                     );
                 }
@@ -955,55 +941,47 @@ impl App {
             Page::Summary => {
                 if self.fingerprint.is_none() {
                     self.fingerprint = Some(
-                        server(&["fingerprint"], None).unwrap_or_else(|e| format!("erro: {e}")),
+                        server(&["fingerprint"], None).unwrap_or_else(|e| format!("error: {e}")),
                     );
                 }
-                let yes = |b: bool| if b { "sim" } else { "nao" };
+                let yes = |b: bool| if b { "yes" } else { "no" };
                 egui::Grid::new("sum").num_columns(2).show(ui, |ui| {
-                    ui.label("Porta");
+                    ui.label("Port");
                     ui.label(format!(
-                        "{} (nativo {})",
+                        "{} (native {})",
                         self.port(),
                         self.port() as u32 + 1
                     ));
                     ui.end_row();
-                    ui.label("Modo");
-                    ui.label(if self.control {
-                        "controle"
-                    } else {
-                        "so visualizacao"
-                    });
+                    ui.label("Mode");
+                    ui.label(if self.control { "control" } else { "view only" });
                     ui.end_row();
-                    ui.label("TLS obrigatorio");
+                    ui.label("TLS required");
                     ui.label(yes(self.tls));
                     ui.end_row();
-                    ui.label("Rede");
-                    ui.label(if self.lan_only {
-                        "somente local"
-                    } else {
-                        "qualquer"
-                    });
+                    ui.label("Network");
+                    ui.label(if self.lan_only { "local only" } else { "any" });
                     ui.end_row();
-                    ui.label("Sem senha, se autorizado");
+                    ui.label("Passwordless, if approved");
                     ui.label(yes(self.ask));
                     ui.end_row();
-                    ui.label("Iniciar com o Windows");
+                    ui.label("Start with Windows");
                     ui.label(yes(self.autostart));
                     ui.end_row();
-                    ui.label("Arquivos");
+                    ui.label("Files");
                     ui.label(format!(
-                        "receber: {}, enviar: {}",
+                        "receive: {}, send: {}",
                         yes(self.f_recv),
                         yes(self.f_send)
                     ));
                     ui.end_row();
                 });
                 ui.add_space(8.0);
-                ui.label("Impressao digital do certificado (confira no cliente):");
+                ui.label("Certificate fingerprint (check it on the client):");
                 if let Some(fp) = &self.fingerprint {
                     ui.horizontal(|ui| {
                         ui.monospace(fp);
-                        if ui.small_button("Copiar").clicked() {
+                        if ui.small_button("Copy").clicked() {
                             ctx.copy_text(fp.clone());
                         }
                     });
@@ -1017,16 +995,16 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.locked {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("OpenVNC Configuracoes");
-                ui.label("Digite a senha de administracao.");
-                let r = secret(ui, &mut self.unlock, false, "senha de administracao");
+                ui.heading("OpenVNC Config");
+                ui.label("Enter the admin password.");
+                let r = secret(ui, &mut self.unlock, false, "admin password");
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Entrar").clicked() || enter {
+                if ui.button("Sign in").clicked() || enter {
                     let h = get_str(&self.table, "admin_password_hash").unwrap_or_default();
                     if passhash::verify(self.unlock.as_bytes(), &h) {
                         self.locked = false;
                     } else {
-                        self.msg = Some((false, "senha incorreta".into()));
+                        self.msg = Some((false, "wrong password".into()));
                     }
                     self.unlock.clear();
                 }
@@ -1036,10 +1014,10 @@ impl eframe::App for App {
         }
         if self.done {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Pronto!");
-                ui.label("O servidor foi configurado e reiniciado.");
-                ui.label("Use o OpenVNC Cliente em outro computador para se conectar.");
-                if ui.button("Fechar").clicked() {
+                ui.heading("Done!");
+                ui.label("The server was configured and restarted.");
+                ui.label("Use OpenVNC Client on another computer to connect.");
+                if ui.button("Close").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -1050,12 +1028,12 @@ impl eframe::App for App {
             .exact_width(190.0)
             .show(ctx, |ui| {
                 ui.add_space(8.0);
-                ui.heading(if self.wizard { "Assistente" } else { "Ajustes" });
+                ui.heading(if self.wizard { "Wizard" } else { "Settings" });
                 ui.add_space(8.0);
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 for (i, p) in PAGES.iter().enumerate() {
                     let label = format!("{i}. {}", p.title());
-                    // no assistente, so volta ou fica na etapa atual
+                    // in the wizard, only go back or stay on the current step
                     let enabled = !self.wizard || i <= cur;
                     if ui
                         .add_enabled(enabled, egui::SelectableLabel::new(*p == self.page, label))
@@ -1071,12 +1049,12 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 if self.wizard {
-                    if cur > 0 && ui.button("Voltar").clicked() {
+                    if cur > 0 && ui.button("Back").clicked() {
                         self.page = PAGES[cur - 1];
                         self.msg = None;
                     }
                     if cur + 1 < PAGES.len() {
-                        if ui.button("Avancar").clicked() {
+                        if ui.button("Next").clicked() {
                             match self.check(self.page) {
                                 Ok(()) => {
                                     self.page = PAGES[cur + 1];
@@ -1085,22 +1063,22 @@ impl eframe::App for App {
                                 Err(e) => self.msg = Some((false, e)),
                             }
                         }
-                    } else if ui.button("Concluir").clicked() {
+                    } else if ui.button("Finish").clicked() {
                         match self.apply() {
                             Ok(()) => self.done = true,
                             Err(e) => self.msg = Some((false, format!("{e:#}"))),
                         }
                     }
                 } else {
-                    if ui.button("Salvar e reiniciar o servidor").clicked() {
+                    if ui.button("Save and restart the server").clicked() {
                         self.msg = Some(match self.apply() {
-                            Ok(()) => (true, "salvo; servidor reiniciado".into()),
+                            Ok(()) => (true, "saved; server restarted".into()),
                             Err(e) => (false, format!("{e:#}")),
                         });
                     }
-                    if ui.button("Reiniciar o servidor").clicked() {
+                    if ui.button("Restart the server").clicked() {
                         self.msg = Some(match restart_server() {
-                            Ok(()) => (true, "servidor reiniciado".into()),
+                            Ok(()) => (true, "server restarted".into()),
                             Err(e) => (false, format!("{e:#}")),
                         });
                     }
@@ -1126,7 +1104,7 @@ fn show_msg(ui: &mut egui::Ui, msg: &Option<(bool, String)>) {
     }
 }
 
-/// `--stop`: confere a senha de administracao e encerra o servidor.
+/// `--stop`: checks the admin password and stops the server.
 struct Stop {
     hash: String,
     pw: String,
@@ -1136,18 +1114,18 @@ struct Stop {
 impl eframe::App for Stop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Encerrar o OpenVNC Server");
-            ui.label("Digite a senha de administracao.");
-            let r = secret(ui, &mut self.pw, false, "senha de administracao");
+            ui.heading("Stop OpenVNC Server");
+            ui.label("Enter the admin password.");
+            let r = secret(ui, &mut self.pw, false, "admin password");
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Encerrar").clicked() || enter {
+            if ui.button("Stop").clicked() || enter {
                 if passhash::verify(self.pw.as_bytes(), &self.hash) {
                     match stop_server() {
                         Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => self.msg = Some((false, format!("{e:#}"))),
                     }
                 } else {
-                    self.msg = Some((false, "senha incorreta".into()));
+                    self.msg = Some((false, "wrong password".into()));
                 }
                 self.pw.clear();
             }
@@ -1174,11 +1152,11 @@ fn window(title: &str, size: [f32; 2]) -> eframe::NativeOptions {
 
 fn fail(msg: String) -> eframe::Result {
     eframe::run_simple_native(
-        "OpenVNC Configuracoes",
+        "OpenVNC Config",
         window("OpenVNC", [460.0, 160.0]),
         move |ctx, _| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.heading("Nao foi possivel abrir a configuracao");
+                ui.heading("Could not open the configuration");
                 ui.label(&msg);
             });
         },
@@ -1191,19 +1169,19 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if stop && !is_elevated() {
-        // parar o servico exige administrador: pede o UAC antes da senha
+        // stopping the service requires administrator: ask for UAC before the password
         if std::env::args().any(|a| a == ELEVATED_ARG) {
             return fail(
-                "Encerrar o OpenVNC Server precisa de administrador, e esta copia \
-                 nao ficou elevada. Abra pelo menu como administrador."
+                "Stopping OpenVNC Server requires administrator, and this copy \
+                 was not elevated. Open it from the menu as administrator."
                     .into(),
             );
         }
         return match relaunch_elevated(&["--stop"]) {
             Ok(()) => Ok(()),
             Err(e) => fail(format!(
-                "Encerrar o OpenVNC Server precisa de administrador e a elevacao (UAC) \
-                 foi recusada ou falhou: {e:#}"
+                "Stopping OpenVNC Server requires administrator and elevation (UAC) \
+                 was declined or failed: {e:#}"
             )),
         };
     }
@@ -1220,7 +1198,7 @@ fn main() -> eframe::Result {
         };
         return eframe::run_native(
             "OpenVNC",
-            window("OpenVNC: encerrar", [440.0, 210.0]),
+            window("OpenVNC: stop", [440.0, 210.0]),
             Box::new(|cc| {
                 ui_style(&cc.egui_ctx);
                 Ok(Box::new(Stop {
@@ -1232,8 +1210,8 @@ fn main() -> eframe::Result {
         );
     }
     eframe::run_native(
-        "OpenVNC Configuracoes",
-        window("OpenVNC Configuracoes", [900.0, 640.0]),
+        "OpenVNC Config",
+        window("OpenVNC Config", [900.0, 640.0]),
         Box::new(|cc| {
             ui_style(&cc.egui_ctx);
             Ok(Box::new(app))
@@ -1241,7 +1219,7 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Textos e campos maiores, com mais respiro.
+/// Larger text and fields, with more breathing room.
 fn ui_style(ctx: &egui::Context) {
     use egui::{FontFamily, FontId, TextStyle};
     ctx.all_styles_mut(|s| {
@@ -1275,11 +1253,11 @@ fn ui_style(ctx: &egui::Context) {
     });
 }
 
-/// Dialogo nativo de selecao de pasta (via PowerShell, sem dependencias).
+/// Native folder picker dialog (via PowerShell, no dependencies).
 fn pick_folder(start: &str) -> Option<String> {
     let script = "Add-Type -AssemblyName System.Windows.Forms; \
         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-        $d.Description = 'Pasta de recebimento do OpenVNC'; \
+        $d.Description = 'OpenVNC receive folder'; \
         $d.SelectedPath = $env:OVNC_START; \
         if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }";
     let mut cmd = std::process::Command::new("powershell");
@@ -1295,7 +1273,7 @@ fn pick_folder(start: &str) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
-/// Separa a lista digitada (virgula, ponto e virgula ou espaco).
+/// Splits the typed list (comma, semicolon or space).
 fn net_list(s: &str) -> Vec<String> {
     s.split([',', ';', ' '])
         .map(str::trim)
@@ -1304,7 +1282,7 @@ fn net_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `10.2.0.0/24`, `fd00::/8` ou um IP sozinho.
+/// `10.2.0.0/24`, `fd00::/8` or a single IP.
 fn valid_cidr(s: &str) -> bool {
     let (a, n) = s.split_once('/').unwrap_or((s, ""));
     let Ok(ip) = a.parse::<std::net::IpAddr>() else {
@@ -1354,15 +1332,15 @@ mod tests {
     }
 
     #[test]
-    fn validacao_das_etapas() {
+    fn step_validation() {
         let mut a = app("");
         assert!(a.check(Page::Password).is_err());
         a.pw = "abcd".into();
         a.pw2 = "abcd".into();
         assert!(a.check(Page::Password).is_err());
-        // 5+ caracteres: permitido, apenas desaconselhado
-        a.pw = "curta".into();
-        a.pw2 = "curta".into();
+        // 5+ characters: allowed, only discouraged
+        a.pw = "short".into();
+        a.pw2 = "short".into();
         assert!(a.check(Page::Password).is_ok());
         a.pw = passhash::generate();
         a.pw2 = a.pw.clone();
@@ -1377,7 +1355,7 @@ mod tests {
         assert!(a.check(Page::Access).is_err());
         a.legacy = true;
         assert!(a.check(Page::Access).is_ok());
-        // senha ja existente pode ser mantida
+        // an existing password can be kept
         let b = app("password_hash = \"x\"");
         assert!(b.check(Page::Password).is_ok());
     }

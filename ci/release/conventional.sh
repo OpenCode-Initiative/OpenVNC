@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Regras de Conventional Commits do projeto (https://www.conventionalcommits.org).
-#   tipo(escopo opcional)!: descricao
-# Tipos: feat fix perf refactor docs style test build ci chore revert
+# The project's Conventional Commits rules (https://www.conventionalcommits.org).
+#   type(optional scope)!: description
+# Types: feat fix perf refactor docs style test build ci chore revert
 #   feat               -> minor
-#   fix, perf, demais  -> patch
-#   "!" no cabecalho ou "BREAKING CHANGE:" no corpo -> major
-# Enquanto a versao for 0.x, uma quebra sobe o minor (0.8.x -> 0.9.0), como
-# manda o SemVer para versoes iniciais.
+#   fix, perf, others  -> patch
+#   "!" in the header or "BREAKING CHANGE:" in the body -> major
+# While the version is 0.x, a breaking change bumps the minor (0.8.x -> 0.9.0),
+# as SemVer prescribes for initial versions.
 CC_TYPES='feat|fix|perf|refactor|docs|style|test|build|ci|chore|revert'
 CC_RE="^(${CC_TYPES})(\([a-zA-Z0-9._/-]+\))?(!)?: .+"
 cc_valid() { [[ "$1" =~ $CC_RE ]]; }
-# Nivel de um commit a partir do cabecalho ($1) e do corpo ($2): major|minor|patch|none
+# Level of a commit from its header ($1) and body ($2): major|minor|patch|none
 cc_level() {
   local h="$1" b="${2:-}"
   [[ "$h" =~ $CC_RE ]] || { echo none; return; }

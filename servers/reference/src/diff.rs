@@ -1,9 +1,9 @@
-//! Deteccao de regioes alteradas entre dois quadros.
+//! Detection of changed regions between two frames.
 
 use openvnc_core::Rect;
 use openvnc_framebuffer::Framebuffer;
 
-/// Lado do tile de comparacao.
+/// Side of the comparison tile.
 pub const TILE: u16 = 64;
 
 fn rows_equal(a: &Framebuffer, b: &Framebuffer, r: Rect) -> bool {
@@ -16,8 +16,8 @@ fn rows_equal(a: &Framebuffer, b: &Framebuffer, r: Rect) -> bool {
     })
 }
 
-/// Tiles diferentes entre `old` e `new` (mesmo tamanho), com tiles
-/// vizinhos na mesma linha unidos num retangulo so.
+/// Tiles that differ between `old` and `new` (same size), with neighboring
+/// tiles on the same row merged into a single rectangle.
 pub fn dirty_tiles(old: &Framebuffer, new: &Framebuffer) -> Vec<Rect> {
     let (w, h) = (new.width(), new.height());
     let mut out = Vec::new();
@@ -48,7 +48,7 @@ pub fn dirty_tiles(old: &Framebuffer, new: &Framebuffer) -> Vec<Rect> {
             break;
         }
     }
-    // une faixas verticais identicas (mesmo x/largura, linhas contiguas)
+    // merges identical vertical strips (same x/width, contiguous rows)
     let mut merged: Vec<Rect> = Vec::with_capacity(out.len());
     for r in out {
         if let Some(m) = merged
@@ -63,7 +63,7 @@ pub fn dirty_tiles(old: &Framebuffer, new: &Framebuffer) -> Vec<Rect> {
     merged
 }
 
-/// Area contida de `rects` (bounding box).
+/// Area enclosing `rects` (bounding box).
 pub fn bounds(rects: &[Rect]) -> Option<Rect> {
     let mut it = rects.iter();
     let first = *it.next()?;
@@ -75,9 +75,9 @@ fn area_row(fb: &Framebuffer, area: Rect, y: u16) -> &[u8] {
     &fb.data()[s..s + usize::from(area.width) * 4]
 }
 
-/// Detecta rolagem vertical dentro de `area`: procura `dy` tal que
-/// `new[y] == old[y - dy]` para toda a regiao sobreposta. Retorna
-/// `(destino, src_y)` para um CopyRect, ou `None`.
+/// Detects vertical scrolling inside `area`: looks for `dy` such that
+/// `new[y] == old[y - dy]` over the whole overlapping region. Returns
+/// `(destination, src_y)` for a CopyRect, or `None`.
 pub fn detect_vertical_scroll(
     old: &Framebuffer,
     new: &Framebuffer,
@@ -88,7 +88,7 @@ pub fn detect_vertical_scroll(
         return None;
     }
     let row = |fb, y| area_row(fb, area, y);
-    // linha de amostra: meio da area
+    // sample row: middle of the area
     let probe = area.y + area.height / 2;
     for d in 1..=max_dy.min(area.height / 2) {
         for dy in [i32::from(d), -i32::from(d)] {
@@ -99,14 +99,14 @@ pub fn detect_vertical_scroll(
             if row(new, probe) != row(old, src as u16) {
                 continue;
             }
-            // regiao sobreposta
+            // overlapping region
             let (dst_y, src_y, h) = if dy > 0 {
                 (area.y + d, area.y, area.height - d)
             } else {
                 (area.y, area.y + d, area.height - d)
             };
             if (0..h).all(|i| row(new, dst_y + i) == row(old, src_y + i)) {
-                // compensa so se a linha nao for trivialmente uniforme
+                // worth it only if the row is not trivially uniform
                 if row(new, probe)
                     .chunks_exact(4)
                     .all(|p| p == &row(new, probe)[..4])
@@ -141,7 +141,7 @@ mod tests {
         let mut b = a.clone();
         b.fill_rect(Rect::new(130, 70, 1, 1), [9, 9, 9, 255]);
         assert_eq!(dirty_tiles(&a, &b), vec![Rect::new(128, 64, 64, 64)]);
-        // tiles da borda sao recortados
+        // edge tiles are clipped
         b.fill_rect(Rect::new(199, 149, 1, 1), [9, 9, 9, 255]);
         let d = dirty_tiles(&a, &b);
         assert!(d.contains(&Rect::new(192, 128, 8, 22)), "{d:?}");
@@ -164,7 +164,7 @@ mod tests {
         }
         let mut b = a.clone();
         b.copy_from(&a, Rect::new(0, 0, 100, 100));
-        b.copy_rect(0, 10, Rect::new(0, 0, 100, 90)); // rolou 10 linhas para cima
+        b.copy_rect(0, 10, Rect::new(0, 0, 100, 90)); // scrolled 10 rows up
         let area = Rect::new(0, 0, 100, 100);
         assert_eq!(
             detect_vertical_scroll(&a, &b, area, 64),

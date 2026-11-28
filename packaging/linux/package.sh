@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Roda dentro do container: compila e gera .tar.gz e .deb em /out.
+# Runs inside the container: builds and produces .tar.gz and .deb in /out.
 set -euo pipefail
 : "${VER:?}"
 mkdir -p /out
@@ -37,7 +37,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: OpenCode Initiative
 Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1
-Description: OpenVNC, acesso remoto compativel com VNC
- Cliente, servidor e configurador do OpenVNC.
+Description: OpenVNC, VNC-compatible remote access
+ OpenVNC client, server and configuration tool.
 C
 dpkg-deb --root-owner-group --build "$P" "/out/openvnc_${VER}_amd64.deb"

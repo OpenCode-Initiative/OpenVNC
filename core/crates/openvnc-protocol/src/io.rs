@@ -1,19 +1,19 @@
-//! Helpers de E/S assincrona sobre qualquer `AsyncRead`/`AsyncWrite`
-//! (TCP, TLS ou um stream QUIC).
+//! Async I/O helpers over any `AsyncRead`/`AsyncWrite`
+//! (TCP, TLS or a QUIC stream).
 
 use openvnc_core::Result;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{decode_payload, encode_with_limit, parse_header, Message, HEADER_LEN};
 
-/// Le exatamente uma mensagem, validando o cabecalho antes de alocar.
+/// Reads exactly one message, validating the header before allocating.
 pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R, max_payload: u32) -> Result<Message> {
     let mut hb = [0u8; HEADER_LEN];
     r.read_exact(&mut hb).await?;
     let h = parse_header(&hb, max_payload)?;
-    // Nao aloca o tamanho anunciado de uma vez: a memoria cresce conforme os
-    // bytes chegam (um peer nao consegue reservar `max_payload` so com o
-    // cabecalho).
+    // Does not allocate the announced size at once: memory grows as the
+    // bytes arrive (a peer cannot reserve `max_payload` with just the
+    // header).
     let len = h.length as usize;
     let mut payload = Vec::with_capacity(len.min(64 * 1024));
     r.take(u64::from(h.length))
@@ -25,7 +25,7 @@ pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R, max_payload: u32) -> 
     decode_payload(h.ty, &payload)
 }
 
-/// Escreve uma mensagem e faz flush.
+/// Writes a message and flushes.
 pub async fn write_message<W: AsyncWrite + Unpin>(
     w: &mut W,
     m: &Message,

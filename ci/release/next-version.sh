@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Calcula a proxima versao a partir dos commits desde a ultima tag vX.Y.Z.
-# Uso: next-version.sh [REV]   (padrao HEAD). Imprime "VERSAO NIVEL".
-#  - Sem tag anterior: usa o arquivo VERSION.
-#  - Sem nenhum commit convencional: patch.
-#  - Se o arquivo VERSION for maior que a versao calculada, ele prevalece
-#    (forma manual de pular para uma versao especifica).
+# Computes the next version from the commits since the last vX.Y.Z tag.
+# Usage: next-version.sh [REV]   (default HEAD). Prints "VERSION LEVEL".
+#  - No previous tag: uses the VERSION file.
+#  - No conventional commit at all: patch.
+#  - If the VERSION file is greater than the computed version, it wins
+#    (manual way to jump to a specific version).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source ci/release/conventional.sh

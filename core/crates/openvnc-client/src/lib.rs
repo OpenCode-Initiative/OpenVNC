@@ -1,9 +1,9 @@
-//! Sessao de cliente VNC assincrona.
+//! Async VNC client session.
 //!
-//! Roda a maquina de estados [`openvnc_rfb::Client`] numa task tokio
-//! separada, de modo que a UI nunca bloqueia em rede. A UI envia
-//! [`Command`]s, recebe [`SessionEvent`]s e le o quadro compartilhado
-//! ([`SharedFrame`]) quando notificada.
+//! Runs the [`openvnc_rfb::Client`] state machine in a separate tokio
+//! task, so the UI never blocks on the network. The UI sends
+//! [`Command`]s, receives [`SessionEvent`]s and reads the shared frame
+//! ([`SharedFrame`]) when notified.
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -16,40 +16,40 @@ use openvnc_transport::{connect_tcp, Backoff, BoxStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc as tmpsc;
 
-/// Versao do crate.
+/// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod files;
 pub mod native;
 
-/// Opcoes de conexao.
+/// Connection options.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
-    /// Endereco `host:porta` (ver `openvnc_transport::parse_address`).
+    /// `host:port` address (see `openvnc_transport::parse_address`).
     pub address: String,
-    /// Configuracao RFB (senha, shared, limites).
+    /// RFB configuration (password, shared, limits).
     pub config: Config,
-    /// Timeout de conexao TCP.
+    /// TCP connection timeout.
     pub connect_timeout: Duration,
-    /// Timeout do handshake RFB.
+    /// RFB handshake timeout.
     pub handshake_timeout: Duration,
-    /// Reconectar apos queda de uma sessao estabelecida.
+    /// Reconnect after an established session drops.
     pub reconnect: bool,
-    /// Politica de backoff.
+    /// Backoff policy.
     pub backoff: Backoff,
-    /// TLS (VeNCrypt). `Some` implica `config.require_tls`: sem fallback
-    /// para conexao em claro.
+    /// TLS (VeNCrypt). `Some` implies `config.require_tls`: no fallback
+    /// to a cleartext connection.
     pub tls: Option<ClientTls>,
 }
 
 impl ConnectOptions {
-    /// Opcoes padrao para um endereco.
+    /// Default options for an address.
     pub fn new(address: impl Into<String>) -> Self {
         ConnectOptions {
             address: address.into(),
             config: Config::default(),
             connect_timeout: Duration::from_secs(10),
-            // > 30 s do pedido de aprovacao no host (ask_before_accept)
+            // > 30 s for the approval prompt on the host (ask_before_accept)
             handshake_timeout: Duration::from_secs(45),
             reconnect: true,
             backoff: Backoff::default(),
@@ -58,87 +58,87 @@ impl ConnectOptions {
     }
 }
 
-/// Comandos da UI para a sessao.
+/// UI commands for the session.
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Tecla.
+    /// Key.
     Key(KeyEvent),
     /// Mouse.
     Pointer(PointerEvent),
-    /// Clipboard local -> servidor.
+    /// Local clipboard -> server.
     CutText(String),
-    /// Liga ou desliga o modo ultra rapido (8 bits de cor), sem reconectar.
-    /// Ignorado no protocolo nativo.
+    /// Turns ultra fast mode (8-bit color) on or off, without reconnecting.
+    /// Ignored in the native protocol.
     SetFast(bool),
-    /// Encerrar.
+    /// Close.
     Close,
 }
 
-/// Eventos da sessao para a UI.
+/// Session events for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
-    /// Conectado (ou reconectado).
+    /// Connected (or reconnected).
     Connected {
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
-        /// Nome do desktop.
+        /// Desktop name.
         name: String,
-        /// Versao RFB.
+        /// RFB version.
         version: ProtocolVersion,
-        /// Transporte criptografado (VeNCrypt/TLS 1.3)?
+        /// Encrypted transport (VeNCrypt/TLS 1.3)?
         encrypted: bool,
-        /// Autenticacao legada VNC Auth (DES) foi usada.
+        /// Legacy VNC Auth (DES) authentication was used.
         legacy_auth: bool,
     },
-    /// Quadro atualizado (ver [`SharedFrame::damage`]).
+    /// Frame updated (see [`SharedFrame::damage`]).
     Updated,
     /// Bell.
     Bell,
-    /// Clipboard remoto.
+    /// Remote clipboard.
     CutText(String),
-    /// A tela remota mudou de tamanho (o quadro compartilhado foi recriado).
+    /// The remote screen changed size (the shared frame was recreated).
     Resized {
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
     },
-    /// Novo formato de cursor (RGBA, `width * height * 4` bytes).
+    /// New cursor shape (RGBA, `width * height * 4` bytes).
     Cursor {
-        /// Ponto quente x.
+        /// Hotspot x.
         hot_x: u16,
-        /// Ponto quente y.
+        /// Hotspot y.
         hot_y: u16,
-        /// Largura.
+        /// Width.
         width: u16,
-        /// Altura.
+        /// Height.
         height: u16,
         /// Pixels.
         rgba: Vec<u8>,
     },
-    /// Conexao perdida/encerrada.
+    /// Connection lost/closed.
     Disconnected {
-        /// Motivo legivel.
+        /// Human-readable reason.
         reason: String,
-        /// Uma reconexao sera tentada.
+        /// A reconnection will be attempted.
         retrying: bool,
     },
 }
 
-/// Quadro compartilhado entre a task de rede e a UI.
+/// Frame shared between the network task and the UI.
 #[derive(Debug, Default)]
 pub struct SharedFrame {
-    /// Framebuffer atual (None antes da conexao).
+    /// Current framebuffer (None before connecting).
     pub fb: Option<Framebuffer>,
-    /// Regioes alteradas ainda nao consumidas pela UI.
+    /// Changed regions not yet consumed by the UI.
     pub damage: Vec<Rect>,
-    /// Incrementado a cada reinicializacao do framebuffer (novo tamanho).
+    /// Incremented on every framebuffer reinitialization (new size).
     pub generation: u64,
 }
 
-/// Handle de uma sessao em execucao.
+/// Handle to a running session.
 pub struct Session {
     cmd: tmpsc::UnboundedSender<Command>,
     events: mpsc::Receiver<SessionEvent>,
@@ -152,8 +152,8 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Inicia a sessao no runtime `rt`. `notify` e chamado (da task de
-    /// rede) sempre que ha evento novo, para acordar a UI.
+    /// Starts the session on runtime `rt`. `notify` is called (from the
+    /// network task) whenever there is a new event, to wake the UI.
     pub fn spawn(
         rt: &tokio::runtime::Handle,
         opts: ConnectOptions,
@@ -175,9 +175,9 @@ impl Session {
         }
     }
 
-    /// Sessao pelo protocolo nativo (TLS/QUIC), com os mesmos eventos e
-    /// quadro compartilhado da sessao RFB. Usada para SSO OIDC, que so
-    /// existe no protocolo nativo. Nao reconecta (o token e de uso unico).
+    /// Session over the native protocol (TLS/QUIC), with the same events and
+    /// shared frame as the RFB session. Used for OIDC SSO, which only
+    /// exists in the native protocol. Does not reconnect (the token is single use).
     pub fn spawn_native(
         rt: &tokio::runtime::Handle,
         opts: native::NativeOptions,
@@ -193,7 +193,7 @@ impl Session {
         };
         rt.spawn(async move {
             let reason = match run_native(opts, cmd_rx, &ctx).await {
-                Ok(()) => "encerrada".to_string(),
+                Ok(()) => "closed".to_string(),
                 Err(e) => e.to_string(),
             };
             ctx.emit(SessionEvent::Disconnected {
@@ -208,22 +208,22 @@ impl Session {
         }
     }
 
-    /// Envia um comando (ignorado se a sessao ja terminou).
+    /// Sends a command (ignored if the session has already ended).
     pub fn send(&self, c: Command) {
         let _ = self.cmd.send(c);
     }
 
-    /// Proximo evento sem bloquear.
+    /// Next event without blocking.
     pub fn try_event(&self) -> Option<SessionEvent> {
         self.events.try_recv().ok()
     }
 
-    /// Proximo evento, bloqueando ate `timeout`.
+    /// Next event, blocking up to `timeout`.
     pub fn wait_event(&self, timeout: Duration) -> Option<SessionEvent> {
         self.events.recv_timeout(timeout).ok()
     }
 
-    /// Quadro compartilhado.
+    /// Shared frame.
     pub fn frame(&self) -> &Arc<Mutex<SharedFrame>> {
         &self.frame
     }
@@ -254,14 +254,14 @@ enum Outcome {
 }
 
 async fn run(mut opts: ConnectOptions, mut cmds: tmpsc::UnboundedReceiver<Command>, ctx: Ctx) {
-    // So reconecta apos perder uma sessao que chegou a ser estabelecida;
-    // falhas na primeira conexao (senha errada, host inexistente) sao finais.
+    // Only reconnects after losing a session that was actually established;
+    // failures on the first connection (wrong password, unknown host) are final.
     let mut in_retry = false;
     loop {
         match session_once(&mut opts, &mut cmds, &ctx).await {
             Outcome::Closed => {
                 ctx.emit(SessionEvent::Disconnected {
-                    reason: "encerrada".into(),
+                    reason: "closed".into(),
                     retrying: false,
                 });
                 return;
@@ -276,7 +276,7 @@ async fn run(mut opts: ConnectOptions, mut cmds: tmpsc::UnboundedReceiver<Comman
                 } else {
                     None
                 };
-                tracing::warn!(error = %err, retrying = delay.is_some(), "sessao perdida");
+                tracing::warn!(error = %err, retrying = delay.is_some(), "session lost");
                 ctx.emit(SessionEvent::Disconnected {
                     reason: err.to_string(),
                     retrying: delay.is_some(),
@@ -327,7 +327,9 @@ async fn drive(
         cfg.require_tls = true;
     }
     if cfg.require_tls && opts.tls.is_none() {
-        return Err(Error::Protocol("require_tls sem configuracao TLS".into()));
+        return Err(Error::Protocol(
+            "require_tls without TLS configuration".into(),
+        ));
     }
     let mut client = Client::new(cfg);
     let mut start_tls = false;
@@ -352,7 +354,7 @@ async fn drive(
             c = cmds.recv() => match c {
                 None | Some(Command::Close) => return Ok(()),
                 Some(Command::SetFast(f)) => {
-                    // vale tambem para as reconexoes
+                    // also applies to reconnections
                     opts.config.fast = f;
                     client.set_fast(f);
                 }
@@ -362,7 +364,7 @@ async fn drive(
                 Some(Command::CutText(t)) => client.send_cut_text(&t),
             },
             _ = tokio::time::sleep_until(deadline), if !*connected => {
-                return Err(Error::Protocol("timeout no handshake".into()));
+                return Err(Error::Protocol("handshake timeout".into()));
             }
         }
         let out = client.take_output();
@@ -370,16 +372,16 @@ async fn drive(
             stream.write_all(&out).await?;
         }
         if std::mem::take(&mut start_tls) {
-            let tls = opts.tls.as_ref().expect("checado acima");
+            let tls = opts.tls.as_ref().expect("checked above");
             stream.flush().await?;
             let host = host_of(&opts.address).to_string();
             let fut = tls.connect(stream, &host, &opts.address);
             stream = Box::new(
                 tokio::time::timeout_at(deadline, fut)
                     .await
-                    .map_err(|_| Error::Protocol("timeout no handshake TLS".into()))??,
+                    .map_err(|_| Error::Protocol("TLS handshake timeout".into()))??,
             );
-            tracing::info!(subtype = ?client.tls_subtype(), "TLS 1.3 estabelecido");
+            tracing::info!(subtype = ?client.tls_subtype(), "TLS 1.3 established");
             client.tls_established()?;
             while let Some(e) = client.poll_event() {
                 handle_event(e, &mut client, ctx, connected);
@@ -392,7 +394,7 @@ async fn drive(
     }
 }
 
-/// Publica o framebuffer nativo inteiro (conexao ou novo tamanho).
+/// Publishes the whole native framebuffer (connection or new size).
 fn publish_full(ctx: &Ctx, fb: &Framebuffer) {
     let mut f = ctx.frame.lock().expect("mutex");
     f.fb = Some(fb.clone());
@@ -485,9 +487,9 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
             version,
             security,
         } => {
-            // so conta como conectado apos o primeiro update: o host pode recusar
-            // (ask_before_accept) logo depois do ServerInit, e isso nao deve
-            // disparar reconexao em loop.
+            // only counts as connected after the first update: the host may reject
+            // (ask_before_accept) right after ServerInit, and that must not
+            // trigger a reconnection loop.
             {
                 let mut f = ctx.frame.lock().expect("mutex");
                 f.fb = client.framebuffer().cloned();
@@ -497,7 +499,7 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
             if let Some(fb) = client.framebuffer_mut() {
                 fb.take_damage();
             }
-            tracing::info!(width, height, ?version, "sessao estabelecida");
+            tracing::info!(width, height, ?version, "session established");
             ctx.emit(SessionEvent::Connected {
                 width,
                 height,
@@ -528,12 +530,12 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
                 }
             }
             client.request_incremental();
-            // updates so com pseudo-encodings (cursor, tamanho) nao mudam pixels
+            // updates with only pseudo-encodings (cursor, size) do not change pixels
             if changed {
                 ctx.emit(SessionEvent::Updated);
             }
         }
-        Event::StartTls => {} // tratado em drive
+        Event::StartTls => {} // handled in drive
         Event::Bell => ctx.emit(SessionEvent::Bell),
         Event::CutText(t) => ctx.emit(SessionEvent::CutText(t)),
         Event::Resized { width, height } => {
@@ -546,7 +548,7 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
             if let Some(fb) = client.framebuffer_mut() {
                 fb.take_damage();
             }
-            tracing::info!(width, height, "tela remota redimensionada");
+            tracing::info!(width, height, "remote screen resized");
             ctx.emit(SessionEvent::Resized { width, height });
         }
         Event::Cursor {

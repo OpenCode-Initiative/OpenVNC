@@ -1,14 +1,14 @@
-//! Backend Wayland: captura pelo portal ScreenCast + PipeWire e entrada
-//! pelo portal RemoteDesktop (feature `wayland`).
+//! Wayland backend: capture through the ScreenCast portal + PipeWire and input
+//! through the RemoteDesktop portal (feature `wayland`).
 //!
-//! O compositor mostra o dialogo de permissao do portal na primeira
-//! chamada. Tenta primeiro uma sessao RemoteDesktop (tela + teclado e
-//! mouse); se o portal nao oferecer RemoteDesktop (ex.: xdg-desktop-portal-wlr),
-//! cai para ScreenCast puro e a entrada fica indisponivel.
+//! The compositor shows the portal permission dialog on the first
+//! call. It first tries a RemoteDesktop session (screen + keyboard and
+//! mouse); if the portal does not offer RemoteDesktop (e.g. xdg-desktop-portal-wlr),
+//! it falls back to plain ScreenCast and input is unavailable.
 //!
-//! Threads: uma com runtime tokio para o D-Bus do portal (atende os
-//! comandos de entrada) e uma com o main loop do PipeWire, que deixa o
-//! quadro mais recente num buffer compartilhado.
+//! Threads: one with a tokio runtime for the portal D-Bus (serves the
+//! input commands) and one with the PipeWire main loop, which leaves the
+//! latest frame in a shared buffer.
 
 use std::os::fd::OwnedFd;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -32,12 +32,12 @@ fn err(e: impl std::fmt::Display) -> Error {
     Error::Unsupported(format!("Wayland: {e}"))
 }
 
-/// Quadro mais recente vindo do PipeWire.
+/// Latest frame coming from PipeWire.
 #[derive(Default)]
 struct Latest {
     w: u16,
     h: u16,
-    /// Posicao de R, G, B num pixel de 4 bytes.
+    /// Position of R, G, B in a 4 byte pixel.
     order: [usize; 3],
     stride: usize,
     data: Vec<u8>,
@@ -52,7 +52,7 @@ enum Input {
     Key(i32, bool),
 }
 
-/// Sessao do portal compartilhada por captura e entrada.
+/// Portal session shared by capture and input.
 struct Portal {
     latest: Arc<Mutex<Latest>>,
     input: Option<tokio::sync::mpsc::UnboundedSender<Input>>,
@@ -80,11 +80,11 @@ async fn open_session(
 ) -> std::result::Result<(), String> {
     drop(tx);
     let sc = Screencast::new().await.map_err(|e| e.to_string())?;
-    // 1) RemoteDesktop + ScreenCast na mesma sessao
+    // 1) RemoteDesktop + ScreenCast in the same session
     let rd = match RemoteDesktop::new().await {
         Ok(rd) => Some(rd),
         Err(e) => {
-            tracing::info!(%e, "portal RemoteDesktop ausente; so captura");
+            tracing::info!(%e, "RemoteDesktop portal missing; capture only");
             None
         }
     };
@@ -141,15 +141,15 @@ async fn open_session(
                         }
                     };
                     if let Err(e) = r {
-                        tracing::debug!(%e, "entrada recusada pelo portal");
+                        tracing::debug!(%e, "input rejected by the portal");
                     }
                 }
                 return Ok(());
             }
-            Err(e) => tracing::info!(%e, "sessao RemoteDesktop falhou; so captura"),
+            Err(e) => tracing::info!(%e, "RemoteDesktop session failed; capture only"),
         }
     }
-    // 2) ScreenCast puro
+    // 2) plain ScreenCast
     let session = sc.create_session().await.map_err(|e| e.to_string())?;
     sc.select_sources(
         &session,
@@ -170,7 +170,7 @@ async fn open_session(
         .streams()
         .first()
         .map(|s| s.pipe_wire_node_id())
-        .ok_or("portal sem stream")?;
+        .ok_or("portal without a stream")?;
     let fd = sc
         .open_pipe_wire_remote(&session)
         .await
@@ -180,7 +180,7 @@ async fn open_session(
         fd,
         input: false,
     }));
-    // mantem a sessao viva
+    // keeps the session alive
     while rx.recv().await.is_some() {}
     std::future::pending::<()>().await;
     Ok(())
@@ -196,13 +196,13 @@ fn state(down: bool) -> KeyState {
 
 impl Portal {
     fn start() -> Result<Portal> {
-        // Diagnostico: `OPENVNC_PIPEWIRE_NODE=<id>` liga direto num no do
-        // PipeWire local, sem portal (e sem entrada).
+        // Diagnostics: `OPENVNC_PIPEWIRE_NODE=<id>` connects straight to a node of the
+        // local PipeWire, without the portal (and without input).
         if let Some(node) = std::env::var("OPENVNC_PIPEWIRE_NODE")
             .ok()
             .and_then(|v| v.parse().ok())
         {
-            tracing::warn!(node, "OPENVNC_PIPEWIRE_NODE: sem portal, sem entrada");
+            tracing::warn!(node, "OPENVNC_PIPEWIRE_NODE: no portal, no input");
             return Ok(Portal {
                 latest: Self::spawn_pipewire(None, node)?,
                 input: None,
@@ -232,7 +232,7 @@ impl Portal {
             .map_err(err)?;
         let started = done_rx
             .recv()
-            .map_err(|_| err("thread do portal terminou"))?
+            .map_err(|_| err("portal thread ended"))?
             .map_err(err)?;
         Ok(Portal {
             latest: Self::spawn_pipewire(Some(started.fd), started.node)?,
@@ -304,7 +304,7 @@ fn run_pipewire(fd: Option<OwnedFd>, node: u32, latest: Arc<Mutex<Latest>>) -> a
                 VideoFormat::xBGR | VideoFormat::ABGR => [3, 2, 1],
                 f => {
                     ud.latest.lock().expect("mutex").error =
-                        Some(format!("formato PipeWire nao suportado: {f:?}"));
+                        Some(format!("unsupported PipeWire format: {f:?}"));
                     return;
                 }
             };
@@ -329,7 +329,7 @@ fn run_pipewire(fd: Option<OwnedFd>, node: u32, latest: Arc<Mutex<Latest>>) -> a
             );
             let Some(bytes) = d.data() else { return };
             if size == 0 || off + size > bytes.len() {
-                return; // quadro so de metadados (ex.: cursor)
+                return; // metadata only frame (e.g. cursor)
             }
             let mut l = ud.latest.lock().expect("mutex");
             let need = usize::from(l.h) * stride;
@@ -395,7 +395,7 @@ fn run_pipewire(fd: Option<OwnedFd>, node: u32, latest: Arc<Mutex<Latest>>) -> a
     )?
     .0
     .into_inner();
-    let mut params = [Pod::from_bytes(&values).ok_or("pod invalido")?];
+    let mut params = [Pod::from_bytes(&values).ok_or("invalid pod")?];
     stream.connect(
         Direction::Input,
         Some(node),
@@ -406,12 +406,12 @@ fn run_pipewire(fd: Option<OwnedFd>, node: u32, latest: Arc<Mutex<Latest>>) -> a
     Ok(())
 }
 
-/// Erro boxed minimo (o crate nao depende de anyhow).
+/// Minimal boxed error (the crate does not depend on anyhow).
 mod anyhow_lite {
     pub type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 }
 
-/// Captura de um monitor escolhido no dialogo do portal.
+/// Capture of a monitor chosen in the portal dialog.
 pub struct WaylandCapture {
     portal: Arc<Portal>,
     seq: u64,
@@ -419,7 +419,7 @@ pub struct WaylandCapture {
 }
 
 impl WaylandCapture {
-    /// Abre (ou reaproveita) a sessao do portal e espera o primeiro quadro.
+    /// Opens (or reuses) the portal session and waits for the first frame.
     pub fn new() -> Result<Self> {
         let portal = portal()?;
         let t = std::time::Instant::now();
@@ -434,7 +434,7 @@ impl WaylandCapture {
                 }
             }
             if t.elapsed() > std::time::Duration::from_secs(10) {
-                return Err(err("nenhum quadro do PipeWire em 10 s"));
+                return Err(err("no PipeWire frame in 10 s"));
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -485,31 +485,29 @@ impl ScreenCapture for WaylandCapture {
     }
 }
 
-/// Entrada pelo portal RemoteDesktop.
+/// Input through the RemoteDesktop portal.
 pub struct PortalInjector {
     tx: tokio::sync::mpsc::UnboundedSender<Input>,
     buttons: u8,
 }
 
 impl PortalInjector {
-    /// Usa a sessao do portal (abrindo-a, se preciso).
+    /// Uses the portal session (opening it, if needed).
     pub fn new() -> Result<Self> {
         let p = portal()?;
         let tx = p
             .input
             .clone()
-            .ok_or_else(|| err("o portal nao oferece RemoteDesktop; entrada indisponivel"))?;
+            .ok_or_else(|| err("the portal does not offer RemoteDesktop; input unavailable"))?;
         Ok(PortalInjector { tx, buttons: 0 })
     }
 
     fn send(&self, i: Input) -> Result<()> {
-        self.tx
-            .send(i)
-            .map_err(|_| err("sessao do portal encerrada"))
+        self.tx.send(i).map_err(|_| err("portal session closed"))
     }
 }
 
-/// Codigos evdev dos botoes (linux/input-event-codes.h).
+/// evdev button codes (linux/input-event-codes.h).
 const BTN_LEFT: i32 = 0x110;
 const BTN_RIGHT: i32 = 0x111;
 const BTN_MIDDLE: i32 = 0x112;

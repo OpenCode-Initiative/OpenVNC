@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# AppImage x86_64 do cliente a partir do .tar.gz gerado por build.sh.
-# O AppImage abre o cliente; "OpenVNC.AppImage server" ou "... config" abre os outros.
-# Uso: appimage.sh VERSAO DIST   (exige appimagetool no PATH ou em APPIMAGETOOL)
+# x86_64 AppImage of the client, built from the .tar.gz produced by build.sh.
+# The AppImage opens the client; "OpenVNC.AppImage server" or "... config" opens the others.
+# Usage: appimage.sh VERSION DIST   (requires appimagetool on PATH or in APPIMAGETOOL)
 set -euo pipefail
 VER="$1"; DIST="$(cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TOOL="${APPIMAGETOOL:-appimagetool}"
 TGZ="$DIST/openvnc-$VER-linux-x86_64.tar.gz"
-[ -f "$TGZ" ] || { echo "falta $TGZ (rode build.sh antes)"; exit 1; }
+[ -f "$TGZ" ] || { echo "missing $TGZ (run build.sh first)"; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 tar -xzf "$TGZ" -C "$W"
 A="$W/OpenVNC.AppDir"; mkdir -p "$A/usr/bin"

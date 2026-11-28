@@ -1,153 +1,153 @@
-//! Configuracao TOML com padroes seguros.
+//! TOML configuration with safe defaults.
 
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-/// Fonte de quadros.
+/// Frame source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaptureKind {
-    /// Tela sintetica animada (padrao: nao expoe a tela real).
+    /// Animated synthetic screen (default: does not expose the real screen).
     TestPattern,
-    /// Captura nativa do SO.
+    /// Native OS capture.
     Native,
 }
 
-/// Arquivo de configuracao. Todos os campos sao opcionais.
+/// Configuration file. All fields are optional.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Endereco de escuta. Padrao: so loopback.
+    /// Listen address. Default: loopback only.
     pub listen: SocketAddr,
-    /// Senha VNC Auth (prefira `password_env`).
+    /// VNC Auth password (prefer `password_env`).
     pub password: Option<String>,
-    /// Variavel de ambiente com a senha.
+    /// Environment variable holding the password.
     pub password_env: Option<String>,
-    /// Aceitar clientes sem senha (inseguro).
+    /// Accept clients without a password (insecure).
     pub allow_no_auth: bool,
-    /// Ignorar teclado/mouse dos clientes.
+    /// Ignore client keyboard/mouse.
     pub view_only: bool,
-    /// Fonte de quadros.
+    /// Frame source.
     pub capture: CaptureKind,
-    /// Tamanho da tela sintetica.
+    /// Size of the synthetic screen.
     pub test_pattern_size: (u16, u16),
-    /// Limite de quadros por segundo.
+    /// Frames per second limit.
     pub max_fps: u32,
-    /// Limite de clientes simultaneos.
+    /// Simultaneous client limit.
     pub max_clients: usize,
-    /// Nome do desktop.
+    /// Desktop name.
     pub name: String,
-    /// Oferecer VeNCrypt (TLS 1.3).
+    /// Offer VeNCrypt (TLS 1.3).
     pub tls: bool,
-    /// Oferecer **somente** VeNCrypt (sem tipos em claro). Implica `tls`.
+    /// Offer **only** VeNCrypt (no cleartext types). Implies `tls`.
     pub require_tls: bool,
-    /// Certificado PEM. Padrao: `<state_dir>/server.crt` (gerado
-    /// autoassinado na primeira execucao).
+    /// PEM certificate. Default: `<state_dir>/server.crt` (generated
+    /// self-signed on the first run).
     pub tls_cert: Option<PathBuf>,
-    /// Chave PEM. Padrao: `<state_dir>/server.key`.
+    /// PEM key. Default: `<state_dir>/server.key`.
     pub tls_key: Option<PathBuf>,
-    /// Nomes (SAN) do certificado autoassinado gerado.
+    /// Names (SAN) of the generated self-signed certificate.
     pub tls_names: Vec<String>,
-    /// Arquivo de dispositivos pareados. Padrao: `<state_dir>/devices`.
-    /// Com `pairing = true`, habilita VeNCrypt X509Plain.
+    /// Paired devices file. Default: `<state_dir>/devices`.
+    /// With `pairing = true`, enables VeNCrypt X509Plain.
     pub devices: Option<PathBuf>,
-    /// Autenticar dispositivos pareados.
+    /// Authenticate paired devices.
     pub pairing: bool,
-    /// Log de auditoria (JSON lines). Padrao: `<state_dir>/audit.log`
-    /// quando `tls` ou `pairing` estao ligados.
+    /// Audit log (JSON lines). Default: `<state_dir>/audit.log`
+    /// when `tls` or `pairing` are on.
     pub audit_log: Option<PathBuf>,
-    /// Endereco do protocolo nativo (QUIC + TCP/TLS na mesma porta).
-    /// Desligado por padrao.
+    /// Native protocol address (QUIC + TCP/TLS on the same port).
+    /// Off by default.
     pub native_listen: Option<SocketAddr>,
-    /// Diretorio de estado. Padrao: `OPENVNC_SERVER_DIR`, senao
-    /// `%APPDATA%/openvnc-server` ou `~/.local/share/openvnc-server`.
+    /// State directory. Default: `OPENVNC_SERVER_DIR`, otherwise
+    /// `%APPDATA%/openvnc-server` or `~/.local/share/openvnc-server`.
     pub state_dir: Option<PathBuf>,
-    /// Hash Argon2id (PHC) da senha de acesso remoto. Conferido no
-    /// X509Plain (usuario [`REMOTE_USER`], dentro do TLS).
+    /// Argon2id (PHC) hash of the remote access password. Checked in
+    /// X509Plain (user [`REMOTE_USER`], inside TLS).
     pub password_hash: Option<String>,
-    /// Senha cifrada com DPAPI da maquina (hex), so para clientes VNC
-    /// antigos (VNC Auth). Ausente = sem compatibilidade.
+    /// Password encrypted with machine DPAPI (hex), only for legacy VNC
+    /// clients (VNC Auth). Absent = no compatibility.
     pub password_protected: Option<String>,
-    /// Hash Argon2id da senha de administracao local (Configuracoes e
-    /// "Parar o servidor").
+    /// Argon2id hash of the local administration password (Settings and
+    /// "Stop the server").
     pub admin_password_hash: Option<String>,
-    /// O assistente de configuracao ja foi concluido.
+    /// The setup wizard has already been completed.
     pub setup_done: bool,
-    /// Aceitar so enderecos de rede local (privados, loopback, link-local).
+    /// Accept only local network addresses (private, loopback, link-local).
     pub lan_only: bool,
-    /// Perguntar ao usuario local antes de aceitar cada conexao.
+    /// Ask the local user before accepting each connection.
     pub ask_before_accept: bool,
-    /// Encerra a sessao sem nenhuma acao do cliente (teclado ou mouse) por
-    /// este tempo, em segundos. Padrao 60; aceito de 60 a 3600.
+    /// Ends the session after this long without any client action (keyboard
+    /// or mouse), in seconds. Default 60; accepted from 60 to 3600.
     pub idle_timeout_secs: u64,
-    /// Permitir conexao sem senha, desde que o usuario local autorize na
-    /// hora (como o AnyDesk). Quem entra com senha ou dispositivo pareado
-    /// nao passa pela pergunta.
+    /// Allow connecting without a password, as long as the local user
+    /// authorizes it on the spot (like AnyDesk). Whoever signs in with a
+    /// password or a paired device skips the prompt.
     pub allow_attended: bool,
-    /// Permitir enviar arquivos deste computador ao cliente.
+    /// Allow sending files from this computer to the client.
     pub files_send: bool,
-    /// Permitir receber arquivos do cliente.
+    /// Allow receiving files from the client.
     pub files_receive: bool,
-    /// Pasta de recebimento. Padrao: `Downloads\OpenVNC` do usuario.
+    /// Receiving folder. Default: the user's `Downloads\OpenVNC`.
     pub files_dir: Option<PathBuf>,
-    /// Tamanho maximo de cada arquivo recebido, em MiB.
+    /// Maximum size of each received file, in MiB.
     pub files_max_mb: u64,
-    /// Explorador de arquivos: se definido, so este diretorio (e o que
-    /// estiver dentro dele) fica visivel ao cliente. Ausente = disco todo,
-    /// com as permissoes do usuario que roda o servidor.
+    /// File explorer: if set, only this directory (and whatever is inside
+    /// it) is visible to the client. Absent = the whole disk, with the
+    /// permissions of the user running the server.
     pub files_root: Option<PathBuf>,
-    /// Redes aceitas (CIDR, ex.: `10.0.0.0/8`, `fd00::/8`). Vazio = todas
-    /// (respeitando `lan_only`). Para uso corporativo so na rede interna.
+    /// Accepted networks (CIDR, e.g. `10.0.0.0/8`, `fd00::/8`). Empty = all
+    /// (honoring `lan_only`). For corporate use on the internal network only.
     pub allowed_networks: Vec<String>,
-    /// Autenticacao externa: programa e argumentos. Recebe a senha no
-    /// stdin e `OPENVNC_USER`/`OPENVNC_PEER` no ambiente; codigo 0 aceita.
-    /// Usado para LDAP/AD, RADIUS, PAM ou ponte para SSO. Ver
+    /// External authentication: program and arguments. Receives the password
+    /// on stdin and `OPENVNC_USER`/`OPENVNC_PEER` in the environment; exit
+    /// code 0 accepts. Used for LDAP/AD, RADIUS, PAM or a bridge to SSO. See
     /// `docs/enterprise.md`.
     pub auth_command: Option<Vec<String>>,
-    /// Tempo limite do `auth_command`, em segundos.
+    /// `auth_command` timeout, in seconds.
     pub auth_timeout_secs: u64,
-    /// SSO OpenID Connect: URL do emissor (ex.:
-    /// `https://login.microsoftonline.com/<tenant>/v2.0`). Liga o login por
-    /// codigo de dispositivo no protocolo nativo. Exige `require_tls`.
+    /// OpenID Connect SSO: issuer URL (e.g.
+    /// `https://login.microsoftonline.com/<tenant>/v2.0`). Enables device
+    /// code login on the native protocol. Requires `require_tls`.
     pub oidc_issuer: Option<String>,
-    /// Client id registrado no provedor (vira o `aud` exigido).
+    /// Client id registered with the provider (becomes the required `aud`).
     pub oidc_client_id: Option<String>,
-    /// Escopos pedidos pelo cliente (alem de `openid`).
+    /// Scopes requested by the client (besides `openid`).
     pub oidc_scope: String,
-    /// Claim com o nome do usuario.
+    /// Claim holding the user name.
     pub oidc_user_claim: String,
-    /// Claim com os grupos.
+    /// Claim holding the groups.
     pub oidc_groups_claim: String,
-    /// Se nao vazio, so membros de algum destes grupos entram.
+    /// If not empty, only members of one of these groups get in.
     pub oidc_allowed_groups: Vec<String>,
-    /// CA (PEM) extra para falar com um provedor interno.
+    /// Extra CA (PEM) for talking to an internal provider.
     pub oidc_ca: Option<PathBuf>,
-    /// Id desta maquina no servidor central. Com ele, tickets emitidos
-    /// para outra maquina sao recusados e as permissoes do ticket valem
-    /// por sessao. Exige `oidc_issuer` apontando para o central.
+    /// Id of this machine on the central server. With it, tickets issued
+    /// for another machine are refused and the ticket permissions apply
+    /// per session. Requires `oidc_issuer` pointing to the central server.
     pub central_machine_id: Option<String>,
-    /// URL do servidor central para encaminhar a auditoria (opcional).
+    /// Central server URL to forward the audit to (optional).
     pub central_url: Option<String>,
-    /// Segredo da maquina no central (prefira `central_secret_env`).
+    /// Machine secret on the central server (prefer `central_secret_env`).
     pub central_secret: Option<String>,
-    /// Variavel de ambiente com o segredo da maquina.
+    /// Environment variable holding the machine secret.
     pub central_secret_env: Option<String>,
-    /// Modo corporativo estrito: so entra quem traz ticket do servidor
-    /// central (OIDC do central com `central_machine_id`). Senha VNC,
-    /// `password_hash`, pareamento, `auth_command`, sem senha e o RFB
-    /// classico sao recusados (e auditados). Exige `oidc_issuer`,
-    /// `oidc_client_id` e `central_machine_id`.
+    /// Strict corporate mode: only those bringing a ticket from the central
+    /// server get in (central OIDC with `central_machine_id`). VNC password,
+    /// `password_hash`, pairing, `auth_command`, no password and classic RFB
+    /// are refused (and audited). Requires `oidc_issuer`, `oidc_client_id`
+    /// and `central_machine_id`.
     pub require_central: bool,
 }
 
-/// Usuario do X509Plain que autentica com a senha de acesso remoto.
+/// X509Plain user that authenticates with the remote access password.
 pub const REMOTE_USER: &str = "openvnc";
 
 impl Default for Config {
     fn default() -> Self {
         Config {
-            listen: "127.0.0.1:5900".parse().expect("endereco fixo"),
+            listen: "127.0.0.1:5900".parse().expect("fixed address"),
             password: None,
             password_env: Some("OPENVNC_PASSWORD".into()),
             allow_no_auth: false,
@@ -200,7 +200,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Segredo da maquina no central (variavel de ambiente primeiro).
+    /// Machine secret on the central server (environment variable first).
     pub fn central_secret(&self) -> Option<String> {
         self.central_secret_env
             .as_ref()
@@ -209,12 +209,12 @@ impl Config {
             .or_else(|| self.central_secret.clone())
     }
 
-    /// Le de um arquivo TOML.
+    /// Reads from a TOML file.
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
         Ok(toml::from_str(s)?)
     }
 
-    /// Senha efetiva (arquivo tem precedencia sobre o ambiente).
+    /// Effective password (the file takes precedence over the environment).
     pub fn resolve_password(&self) -> Option<String> {
         self.password.clone().or_else(|| {
             self.password_env
@@ -224,7 +224,7 @@ impl Config {
         })
     }
 
-    /// Diretorio de estado efetivo.
+    /// Effective state directory.
     pub fn state_dir(&self) -> PathBuf {
         if let Some(d) = &self.state_dir {
             return d.clone();
@@ -244,14 +244,14 @@ impl Config {
         }
     }
 
-    /// Arquivo de dispositivos efetivo.
+    /// Effective devices file.
     pub fn devices_path(&self) -> PathBuf {
         self.devices
             .clone()
             .unwrap_or_else(|| self.state_dir().join("devices"))
     }
 
-    /// Certificado e chave efetivos.
+    /// Effective certificate and key.
     pub fn tls_paths(&self) -> (PathBuf, PathBuf) {
         let d = self.state_dir();
         (
@@ -262,14 +262,14 @@ impl Config {
         )
     }
 
-    /// Log de auditoria efetivo (`None` = desligado).
+    /// Effective audit log (`None` = off).
     pub fn audit_path(&self) -> Option<PathBuf> {
         self.audit_log
             .clone()
             .or_else(|| (self.tls || self.pairing).then(|| self.state_dir().join("audit.log")))
     }
 
-    /// Pasta de recebimento efetiva.
+    /// Effective receiving folder.
     pub fn files_dir(&self) -> PathBuf {
         if let Some(d) = &self.files_dir {
             return d.clone();
@@ -281,7 +281,7 @@ impl Config {
         home.join("Downloads").join("OpenVNC")
     }
 
-    /// `ip` e aceito com `lan_only`?
+    /// Is `ip` accepted with `lan_only`?
     pub fn peer_allowed(&self, ip: std::net::IpAddr) -> bool {
         use std::net::IpAddr;
         if !self.allowed_networks.is_empty()
@@ -305,34 +305,34 @@ impl Config {
         }
     }
 
-    /// `auth_command` configurado e nao vazio?
+    /// Is `auth_command` configured and not empty?
     pub fn ext_auth(&self) -> Option<&[String]> {
         self.auth_command.as_deref().filter(|c| !c.is_empty())
     }
 
-    /// Valida combinacoes perigosas. Normaliza `require_tls -> tls`.
+    /// Validates dangerous combinations. Normalizes `require_tls -> tls`.
     pub fn validate(&mut self, password: &Option<String>) -> anyhow::Result<()> {
         self.idle_timeout_secs = self.idle_timeout_secs.clamp(60, 3600);
         self.tls |= self.require_tls;
         if self.password.is_some() {
             tracing::warn!(
-                "`password` em texto puro no arquivo de configuracao: prefira `password_hash` (gere com `openvnc-server hash-password`) e remova a senha do arquivo"
+                "plain text `password` in the configuration file: prefer `password_hash` (generate it with `openvnc-server hash-password`) and remove the password from the file"
             );
         }
         if self.require_central {
             if self.oidc_issuer.is_none() || self.oidc_client_id.is_none() {
                 anyhow::bail!(
-                    "require_central exige oidc_issuer (URL do servidor central) e oidc_client_id"
+                    "require_central requires oidc_issuer (central server URL) and oidc_client_id"
                 );
             }
             if self.central_machine_id.is_none() {
                 anyhow::bail!(
-                    "require_central exige central_machine_id (id desta maquina no central)"
+                    "require_central requires central_machine_id (id of this machine on the central server)"
                 );
             }
             if self.allow_no_auth || self.allow_attended {
                 anyhow::bail!(
-                    "require_central nao combina com allow_no_auth nem allow_attended (so ticket do central)"
+                    "require_central cannot be combined with allow_no_auth or allow_attended (central ticket only)"
                 );
             }
             if password.is_some()
@@ -342,45 +342,45 @@ impl Config {
                 || self.ext_auth().is_some()
             {
                 tracing::warn!(
-                    "require_central ligado: senha, password_hash, pareamento e auth_command configurados serao recusados"
+                    "require_central on: configured password, password_hash, pairing and auth_command will be refused"
                 );
             }
         }
         for n in &self.allowed_networks {
-            parse_cidr(n).ok_or_else(|| anyhow::anyhow!("allowed_networks: CIDR invalido: {n}"))?;
+            parse_cidr(n).ok_or_else(|| anyhow::anyhow!("allowed_networks: invalid CIDR: {n}"))?;
         }
         if self.ext_auth().is_some() && !self.require_tls {
             anyhow::bail!(
-                "auth_command exige require_tls (a senha so pode trafegar dentro do TLS)"
+                "auth_command requires require_tls (the password may only travel inside TLS)"
             );
         }
         match (&self.oidc_issuer, &self.oidc_client_id) {
             (None, None) => {}
             (Some(_), Some(_)) if !self.require_tls => anyhow::bail!(
-                "oidc_issuer exige require_tls (o token so pode trafegar dentro do TLS)"
+                "oidc_issuer requires require_tls (the token may only travel inside TLS)"
             ),
             (Some(i), Some(_)) if !i.starts_with("https://") => {
-                anyhow::bail!("oidc_issuer precisa ser https://")
+                anyhow::bail!("oidc_issuer must be https://")
             }
             (Some(_), Some(_)) => {}
-            _ => anyhow::bail!("oidc_issuer e oidc_client_id vao juntos"),
+            _ => anyhow::bail!("oidc_issuer and oidc_client_id go together"),
         }
         if self.central_machine_id.is_some() && self.oidc_issuer.is_none() {
-            anyhow::bail!("central_machine_id exige oidc_issuer (URL do servidor central)");
+            anyhow::bail!("central_machine_id requires oidc_issuer (central server URL)");
         }
         if let Some(u) = &self.central_url {
             if !u.starts_with("https://") {
-                anyhow::bail!("central_url precisa ser https://");
+                anyhow::bail!("central_url must be https://");
             }
             if self.central_machine_id.is_none() || self.central_secret().is_none() {
-                anyhow::bail!("central_url exige central_machine_id e central_secret");
+                anyhow::bail!("central_url requires central_machine_id and central_secret");
             }
         }
         if self.pairing && !self.tls {
-            anyhow::bail!("pairing exige tls (o token so trafega dentro do TLS)");
+            anyhow::bail!("pairing requires tls (the token only travels inside TLS)");
         }
         if self.password_hash.is_some() && !self.tls {
-            anyhow::bail!("password_hash exige tls (a senha so trafega dentro do TLS)");
+            anyhow::bail!("password_hash requires tls (the password only travels inside TLS)");
         }
         let has_auth = password.is_some()
             || self.pairing
@@ -389,39 +389,41 @@ impl Config {
             || self.ext_auth().is_some()
             || self.oidc_issuer.is_some();
         if self.oidc_issuer.is_some() && self.native_listen.is_none() {
-            anyhow::bail!("oidc_issuer exige native_listen (SSO so existe no protocolo nativo)");
+            anyhow::bail!(
+                "oidc_issuer requires native_listen (SSO only exists on the native protocol)"
+            );
         }
         if !has_auth && !self.allow_no_auth {
             anyhow::bail!(
-                "sem senha: defina OPENVNC_PASSWORD (ou `password`), use pairing = true ou allow_no_auth = true"
+                "no password: set OPENVNC_PASSWORD (or `password`), use pairing = true or allow_no_auth = true"
             );
         }
         if self.allow_no_auth && !self.listen.ip().is_loopback() {
-            anyhow::bail!("recuso escutar fora do loopback com allow_no_auth");
+            anyhow::bail!("refusing to listen outside loopback with allow_no_auth");
         }
         if self.allow_no_auth && self.native_listen.is_some_and(|a| !a.ip().is_loopback()) {
-            anyhow::bail!("recuso o protocolo nativo fora do loopback com allow_no_auth");
+            anyhow::bail!("refusing the native protocol outside loopback with allow_no_auth");
         }
         if !self.listen.ip().is_loopback() && !self.require_tls {
             tracing::warn!(
-                "escutando fora do loopback sem require_tls: senhas VNC Auth sao fracas e o trafego vai em claro"
+                "listening outside loopback without require_tls: VNC Auth passwords are weak and the traffic is in cleartext"
             );
         }
         if password.as_ref().is_some_and(|p| p.len() > 8) {
-            tracing::warn!("VNC Auth usa so os 8 primeiros caracteres da senha");
+            tracing::warn!("VNC Auth only uses the first 8 characters of the password");
         }
         if !(1..=120).contains(&self.max_fps) {
-            anyhow::bail!("max_fps deve estar entre 1 e 120");
+            anyhow::bail!("max_fps must be between 1 and 120");
         }
         Ok(())
     }
 }
 
-/// Variavel de ambiente que aponta o arquivo de configuracao quando o
-/// servidor roda sem `-c`.
+/// Environment variable pointing to the configuration file when the server
+/// runs without `-c`.
 pub const CONFIG_ENV: &str = "OPENVNC_CONFIG";
 
-/// Caminho padrao do arquivo de configuracao da maquina.
+/// Default path of the machine configuration file.
 pub fn system_config_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -446,9 +448,9 @@ pub fn system_config_path() -> Option<PathBuf> {
     }
 }
 
-/// Escolhe o arquivo de configuracao: `-c` > `OPENVNC_CONFIG` (mesmo que
-/// nao exista, para o erro aparecer) > padrao da maquina, se existir.
-/// `None` = usar `Config::default()`. Funcao pura para os testes.
+/// Picks the configuration file: `-c` > `OPENVNC_CONFIG` (even if it does
+/// not exist, so the error shows up) > machine default, if it exists.
+/// `None` = use `Config::default()`. Pure function for the tests.
 pub fn resolve_config_path(
     cli: Option<PathBuf>,
     env: Option<std::ffi::OsString>,
@@ -464,7 +466,7 @@ pub fn resolve_config_path(
     system.filter(|p| exists(p))
 }
 
-/// `a.b.c.d/n` ou `x::/n` (sem `/n` = endereco unico).
+/// `a.b.c.d/n` or `x::/n` (no `/n` = single address).
 fn parse_cidr(s: &str) -> Option<(std::net::IpAddr, u8)> {
     let (a, n) = match s.trim().split_once('/') {
         Some((a, n)) => (a, Some(n)),
@@ -479,7 +481,7 @@ fn parse_cidr(s: &str) -> Option<(std::net::IpAddr, u8)> {
     Some((ip, n))
 }
 
-/// `ip` pertence a rede `cidr`? (IPv4 mapeado em IPv6 conta como IPv4.)
+/// Does `ip` belong to the `cidr` network? (IPv4-mapped IPv6 counts as IPv4.)
 fn cidr_contains(cidr: &str, ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     let Some((net, n)) = parse_cidr(cidr) else {
@@ -511,29 +513,29 @@ mod tests {
         let cli = Some(PathBuf::from("cli.toml"));
         let env = Some(std::ffi::OsString::from("env.toml"));
         let sys = Some(PathBuf::from("sys.toml"));
-        let sim = |_: &std::path::Path| true;
-        let nao = |_: &std::path::Path| false;
+        let yes = |_: &std::path::Path| true;
+        let no = |_: &std::path::Path| false;
         assert_eq!(
-            resolve_config_path(cli.clone(), env.clone(), sys.clone(), sim),
+            resolve_config_path(cli.clone(), env.clone(), sys.clone(), yes),
             cli
         );
         assert_eq!(
-            resolve_config_path(None, env.clone(), sys.clone(), nao),
+            resolve_config_path(None, env.clone(), sys.clone(), no),
             Some(PathBuf::from("env.toml")),
-            "OPENVNC_CONFIG vale mesmo sem o arquivo (erro visivel)"
+            "OPENVNC_CONFIG applies even without the file (visible error)"
         );
         assert_eq!(
-            resolve_config_path(None, Some("".into()), sys.clone(), sim),
+            resolve_config_path(None, Some("".into()), sys.clone(), yes),
             sys,
-            "variavel vazia e ignorada"
+            "empty variable is ignored"
         );
-        assert_eq!(resolve_config_path(None, None, sys.clone(), sim), sys);
-        assert_eq!(resolve_config_path(None, None, sys, nao), None);
-        assert_eq!(resolve_config_path(None, None, None, sim), None);
+        assert_eq!(resolve_config_path(None, None, sys.clone(), yes), sys);
+        assert_eq!(resolve_config_path(None, None, sys, no), None);
+        assert_eq!(resolve_config_path(None, None, None, yes), None);
     }
 
     #[test]
-    fn system_config_path_por_plataforma() {
+    fn system_config_path_per_platform() {
         let p = system_config_path().unwrap();
         assert!(p.ends_with("openvnc.toml"), "{}", p.display());
         #[cfg(windows)]
@@ -546,7 +548,7 @@ mod tests {
         Config {
             require_tls: true,
             native_listen: Some("127.0.0.1:0".parse().unwrap()),
-            oidc_issuer: Some("https://central.exemplo".into()),
+            oidc_issuer: Some("https://central.example".into()),
             oidc_client_id: Some("openvnc".into()),
             central_machine_id: Some("m-1".into()),
             require_central: true,
@@ -555,10 +557,10 @@ mod tests {
     }
 
     #[test]
-    fn require_central_validacao() {
-        // completo: valido mesmo sem nenhum metodo local
+    fn require_central_validation() {
+        // complete: valid even without any local method
         central_cfg().validate(&None).unwrap();
-        // senha configurada: carrega (sera recusada em tempo de conexao)
+        // configured password: loads (it will be refused at connection time)
         central_cfg().validate(&Some("x".into())).unwrap();
         let mut c = central_cfg();
         c.central_machine_id = None;
@@ -568,14 +570,14 @@ mod tests {
         c.oidc_issuer = None;
         c.oidc_client_id = None;
         let e = c.validate(&None).unwrap_err().to_string();
-        assert!(e.contains("require_central exige oidc_issuer"), "{e}");
+        assert!(e.contains("require_central requires oidc_issuer"), "{e}");
         let mut c = central_cfg();
         c.allow_no_auth = true;
         assert!(c.validate(&None).is_err());
         let mut c = central_cfg();
         c.allow_attended = true;
         assert!(c.validate(&None).is_err());
-        // o padrao continua desligado
+        // the default stays off
         assert!(!Config::default().require_central);
         let c = Config::from_toml("require_central = true").unwrap();
         assert!(c.require_central);
@@ -602,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_command_exige_tls() {
+    fn auth_command_requires_tls() {
         let mut c = Config {
             auth_command: Some(vec!["/usr/bin/true".into()]),
             ..Default::default()
@@ -631,7 +633,7 @@ mod tests {
             listen: "0.0.0.0:5900".parse().unwrap(),
             ..Default::default()
         };
-        // so pareamento, fora do loopback, TLS obrigatorio: ok
+        // pairing only, outside loopback, TLS required: ok
         assert!(c.validate(&None).is_ok());
         assert!(c.tls);
         let mut c = Config {
@@ -646,7 +648,7 @@ mod tests {
         let c = Config::from_toml("capture = \"native\"\nmax_fps = 15\nview_only = false").unwrap();
         assert_eq!(c.capture, CaptureKind::Native);
         assert_eq!(c.max_fps, 15);
-        assert!(Config::from_toml("senha = \"x\"").is_err());
+        assert!(Config::from_toml("passwd = \"x\"").is_err());
     }
 
     #[test]

@@ -1,21 +1,21 @@
-//! Controles para celular no estilo do RDP: a imagem remota ocupa a tela
-//! toda e fica so um botao flutuante, que o usuario arrasta para onde
-//! quiser. Um toque nele abre o menu com teclado, mouse, arquivos, abas e
-//! o resto.
+//! RDP-style phone controls: the remote image fills the whole screen and
+//! only a floating button remains, which the user can drag anywhere.
+//! Tapping it opens the menu with keyboard, mouse, files, tabs and
+//! everything else.
 
 use eframe::egui;
 
 use crate::transfer;
 
-/// Campos da aba e do app que o menu altera.
+/// Tab and app fields that the menu changes.
 pub struct Hud<'a> {
     pub disconnect: &'a mut bool,
     pub fit: &'a mut bool,
     pub touchpad: &'a mut bool,
     pub osk: &'a mut bool,
-    /// Barra de teclas extras (Ctrl, Alt, Win, Tab, setas, F1 a F12).
+    /// Extra key bar (Ctrl, Alt, Win, Tab, arrows, F1 to F12).
     pub keybar: &'a mut bool,
-    /// Modo ultra rapido (256 cores) da conexao atual.
+    /// Ultra fast mode (256 colors) for the current connection.
     pub fast: &'a mut bool,
     pub show_files: &'a mut bool,
     pub show_explorer: &'a mut bool,
@@ -23,23 +23,23 @@ pub struct Hud<'a> {
     pub title: &'a str,
     pub status: &'a str,
     pub encrypted: bool,
-    /// Rotulos das abas abertas e se cada uma esta conectada.
+    /// Labels of the open tabs and whether each one is connected.
     pub tabs: Vec<(String, bool)>,
     pub active: usize,
-    /// Aba escolhida no menu (troca de conexao).
+    /// Tab chosen in the menu (switches connection).
     pub switch_to: &'a mut Option<usize>,
-    /// Abrir a tela de nova conexao.
+    /// Open the new connection screen.
     pub new_conn: &'a mut bool,
-    /// Pedido de trocar o monitor remoto, se o servidor tiver mais de um.
+    /// Request to switch the remote monitor, if the server has more than one.
     pub next_screen: Option<&'a mut bool>,
 }
 
-/// Desenha o botao flutuante e, se aberto, o menu.
+/// Draws the floating button and, if open, the menu.
 pub fn show(ctx: &egui::Context, h: Hud<'_>) {
     let id = egui::Id::new("openvnc_fab");
     let mut open: bool = ctx.data(|d| d.get_temp(id.with("open"))).unwrap_or(false);
     let screen = ctx.screen_rect();
-    // Area movel: arrastar move, toque abre. A posicao fica na memoria do egui
+    // Movable area: drag moves, tap opens. The position lives in egui memory
     let fab = egui::Area::new(id)
         .movable(true)
         .constrain(true)
@@ -55,14 +55,14 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                 .fill(egui::Color32::from_black_alpha(150))
                 .corner_radius(24.0)
                 .min_size(egui::vec2(48.0, 48.0));
-            ui.add(b).on_hover_text("Menu (arraste para mover)")
+            ui.add(b).on_hover_text("Menu (drag to move)")
         });
     if fab.inner.clicked() {
         open = !open;
     }
     if open {
         let anchor = fab.response.rect;
-        // abre para o lado com mais espaco
+        // opens toward the side with more space
         let left = anchor.center().x > screen.center().x;
         let up = anchor.center().y > screen.center().y;
         let pivot = match (left, up) {
@@ -87,7 +87,7 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(240.0);
-                    // tela deitada do celular e baixa: o menu rola
+                    // a phone in landscape is short: the menu scrolls
                     egui::ScrollArea::vertical()
                         .max_height((screen.height() - 24.0).max(120.0))
                         .show(ui, |ui| {
@@ -95,36 +95,36 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                             ui.label(egui::RichText::new(h.status).small().weak());
                             ui.separator();
                             let mut close = false;
-                            if ui.toggle_value(h.osk, "Teclado").clicked() {
+                            if ui.toggle_value(h.osk, "Keyboard").clicked() {
                                 close = true;
                             }
                             if ui
-                                .toggle_value(h.keybar, "Teclas (Ctrl, Alt, Win, F1...)")
+                                .toggle_value(h.keybar, "Keys (Ctrl, Alt, Win, F1...)")
                                 .clicked()
                             {
                                 close = true;
                             }
-                            ui.toggle_value(h.touchpad, "Mouse virtual");
-                            ui.checkbox(h.fit, "Ajustar a tela");
-                            ui.checkbox(h.fast, "Modo ultra rapido (256 cores)");
+                            ui.toggle_value(h.touchpad, "Virtual mouse");
+                            ui.checkbox(h.fit, "Fit to screen");
+                            ui.checkbox(h.fast, "Ultra fast mode (256 colors)");
                             if let Some(ns) = h.next_screen {
-                                if ui.button("Trocar tela").clicked() {
+                                if ui.button("Switch screen").clicked() {
                                     *ns = true;
                                     close = true;
                                 }
                             }
                             if h.files.is_some() {
-                                if ui.toggle_value(h.show_explorer, "Arquivos").clicked() {
+                                if ui.toggle_value(h.show_explorer, "Files").clicked() {
                                     close = true;
                                 }
-                                ui.checkbox(h.show_files, "Envio rapido de arquivos");
+                                ui.checkbox(h.show_files, "Quick file transfer");
                             }
                             if let Some(link) = h.files {
                                 crate::explorer::lock_toggle(ui, link, false);
                             }
                             ui.separator();
                             if h.tabs.len() > 1 {
-                                ui.label(egui::RichText::new("Conexoes").small().weak());
+                                ui.label(egui::RichText::new("Connections").small().weak());
                                 for (i, (label, up)) in h.tabs.iter().enumerate() {
                                     let mark = if *up { "\u{25CF} " } else { "\u{25CB} " };
                                     if ui
@@ -136,11 +136,11 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                                     }
                                 }
                             }
-                            if ui.button("Nova conexao").clicked() {
+                            if ui.button("New connection").clicked() {
                                 *h.new_conn = true;
                                 close = true;
                             }
-                            if ui.button("Desconectar").clicked() {
+                            if ui.button("Disconnect").clicked() {
                                 *h.disconnect = true;
                                 close = true;
                             }
@@ -150,7 +150,7 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                         });
                 });
             });
-        // toque fora do menu e do botao fecha
+        // a tap outside the menu and the button closes it
         let outside = ctx.input(|i| i.pointer.any_pressed())
             && !menu.response.contains_pointer()
             && !fab.response.contains_pointer()
