@@ -2004,6 +2004,23 @@ impl eframe::App for App {
             let osk = self.osk;
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
         }
+        // aviso do servidor (ex.: Ctrl+Alt+Del recusado): fica ate fechar
+        if let Some(f) = &remote.files {
+            if let Some(text) = f.notice() {
+                let mut close = false;
+                egui::Window::new("Aviso do servidor")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+                    .show(ctx, |ui| {
+                        ui.label(text);
+                        close = ui.button("OK").clicked();
+                    });
+                if close {
+                    f.clear_notice();
+                }
+            }
+        }
         // barra de teclas extras: ligada no menu ou junto com o teclado
         if self.keybar || (self.osk && self.touch_seen) {
             for k in keybar::show(ctx, &mut remote.latch) {

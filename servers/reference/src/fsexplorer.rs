@@ -11,7 +11,9 @@
 //!   validam o nome final; destinos que ja sao links nao sao seguidos;
 //! - apagar nunca segue links: remove o proprio link.
 //! - sem `files_root`, a raiz padrao e a pasta do usuario (USERPROFILE/HOME),
-//!   nunca o disco todo;
+//!   nunca o disco todo; no auxiliar SYSTEM do servico, e o perfil do
+//!   usuario logado no console e cada operacao roda personificando esse
+//!   usuario (veja [`crate::userctx`]);
 //! - escrita/apagar e sempre negada em pastas do sistema (ProgramData\OpenVNC,
 //!   Program Files, Windows, pasta de instalacao), mesmo que a raiz as inclua.
 //!
@@ -40,10 +42,12 @@ type Res<T> = Result<T, String>;
 
 impl Explorer {
     /// Cria a partir da configuracao. `allowed` = capability negociada e
-    /// permissao `files` da sessao.
-    pub fn new(cfg: &crate::Config, allowed: bool) -> Self {
+    /// permissao `files` da sessao. `profile` = perfil do usuario
+    /// personificado (auxiliar do servico), raiz quando nao ha `files_root`.
+    pub fn new(cfg: &crate::Config, allowed: bool, profile: Option<&Path>) -> Self {
+        let root = crate::userctx::explorer_root(cfg.files_root.as_deref(), profile);
         Explorer::with(
-            cfg.files_root.as_deref(),
+            root.as_deref(),
             allowed && cfg.files_send,
             allowed && cfg.files_receive,
             cfg.files_max_mb.saturating_mul(1024 * 1024),

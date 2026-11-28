@@ -60,6 +60,9 @@ pub struct Shared {
     pub lock_msg: String,
     /// Monitor remoto mostrado e total de monitores.
     pub screen: (u8, u8),
+    /// Aviso do servidor ainda nao fechado pelo usuario (ex.: Ctrl+Alt+Del
+    /// recusado pelo Windows).
+    pub notice: Option<String>,
 }
 
 enum Cmd {
@@ -169,6 +172,18 @@ impl FileLink {
         let _ = self.tx.send(Cmd::Screen(u8::MAX));
     }
 
+    /// Aviso do servidor aberto, se houver.
+    pub fn notice(&self) -> Option<String> {
+        self.shared.lock().ok().and_then(|s| s.notice.clone())
+    }
+
+    /// O usuario fechou o aviso.
+    pub fn clear_notice(&self) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.notice = None;
+        }
+    }
+
     /// Quantos monitores o computador remoto tem (0 se nao informado).
     pub fn screen_count(&self) -> u8 {
         self.shared.lock().map(|s| s.screen.1).unwrap_or(0)
@@ -241,6 +256,18 @@ async fn run(
                 }
                 Ok(NativeEvent::ScreenInfo { index, count }) => {
                     with(&shared, &ctx, |s| s.screen = (index, count));
+                }
+                Ok(NativeEvent::Notice(text)) => {
+                    // texto da rede: sem controles e limitado
+                    let text: String = text
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(300)
+                        .collect();
+                    with(&shared, &ctx, |s| {
+                        s.status = format!("aviso do servidor: {text}");
+                        s.notice = Some(text);
+                    });
                 }
                 Ok(ev) => on_event(&shared, &ctx, ev),
                 Err(e) => {

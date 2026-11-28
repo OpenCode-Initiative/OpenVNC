@@ -159,6 +159,7 @@ auditoria, com limite de frequência (os excedentes são contados em
 
 ```toml
 # local_users = true   # padrão: false quando há [ldap] (ligue só para uma conta de emergência)
+# user_precedence = "ad"   # "ad" (padrao), "local" ou "deny": nome igual no local e no AD
 
 [ldap]
 url = "ldaps://dc01.empresa.local:636"     # só ldaps:// (ldap:// e StartTLS são recusados)
@@ -170,6 +171,7 @@ bind_dn = "svc-openvnc@empresa.local"       # conta de serviço, só leitura
 bind_password_env = "OPENVNC_LDAP_PASSWORD" # a senha fica na variável, nunca no arquivo
 group_cache_ttl = 300                       # segundos; 0 = consulta o AD sempre
 timeout = 5                                 # segundos por operação (1 a 20)
+upn_suffixes = ["empresa.com.br"]           # opcional; sufixos UPN alternativos aceitos
 
 [[ldap.group_map]]
 ad_group = "CN=Suporte N1,OU=Grupos,DC=empresa,DC=local"
@@ -204,6 +206,45 @@ admin = true
   (`local`, `ldap` ou `kerberos`), `flow` (`api` ou `device`), `result` e
   `reason`. A senha nunca é registrada.
 
+#### Login por UPN
+
+- O usuario pode entrar com o UPN (`joao.silva@empresa.com.br`) mesmo
+  quando ele difere do sAMAccountName (`jsilva`). O central busca a conta
+  pela conta de servico com
+  `(&(objectCategory=person)(objectClass=user)(userPrincipalName=...))`
+  (valor escapado conforme RFC 4515) e usa o sAMAccountName encontrado.
+  A identidade canonica continua `jsilva@empresa.local`.
+- Sufixos aceitos: o proprio `domain` e os de `upn_suffixes` (sem `@`,
+  comparados sem caixa). UPN com outro sufixo e recusado.
+- UPN que nao existe no AD e recusado (`nao_encontrada`); UPN repetido em
+  mais de uma conta e recusado (`upn_ambiguo`).
+- Sem `bind_password_env` definido (sem conta de servico), so o sufixo do
+  proprio dominio funciona, usando a parte antes do `@` como
+  sAMAccountName (comportamento antigo). Sufixo alternativo exige a conta
+  de servico.
+- No Kerberos vale o mesmo: um principal enterprise
+  (`joao.silva\@empresa.com.br@EMPRESA.LOCAL`) e resolvido pelo UPN.
+
+#### Usuario local com o mesmo nome de uma conta do AD (`user_precedence`)
+
+Com `local_users = true`, um nome pode existir nos dois lados. A chave
+`user_precedence` (no topo do arquivo, padrao `"ad"`) decide:
+
+- `"ad"` (padrao): o central consulta o AD. Se a conta existe no AD, o
+  login vai para o AD; o usuario local so e usado quando o AD responde que
+  a conta nao existe. Se o AD estiver fora do ar, o login e negado
+  (HTTP 503, `ad_indisponivel`): nunca cai para o local na duvida.
+- `"local"`: o usuario local vence sem consultar o AD (comportamento
+  antigo). Use so quando a conta local e intencionalmente uma sombra.
+- `"deny"`: se o nome existe nos dois lados, o login e recusado (HTTP 401,
+  motivo `colisao`). Se o AD responder que a conta nao existe, vale o
+  local; AD fora do ar tambem nega.
+
+Cada decisao gera o evento `central_user_precedence` na auditoria, com
+`user`, `ip`, `flow`, `precedence`, `decision` e `reason`
+(`existe_no_ad`, `ausente_no_ad`, `colisao`, `ad_indisponivel` ou
+`local_explicito`). A senha nunca e registrada.
+
 Conta de serviço: crie um usuário comum (por exemplo `svc-openvnc`), sem
 privilégios além de leitura do diretório, senha longa e sem expiração
 interativa. Não use uma conta administrativa.
@@ -226,6 +267,21 @@ Exige `[ldap]` (status e grupos vêm do AD). O cliente envia
 - 401 com `WWW-Authenticate: Negotiate` e `{"error"}` em falha; NTLM ou
   troca em várias etapas recebe "apenas Kerberos e aceito";
 - 404 quando o Kerberos não está ligado.
+
+`spn` e opcional. Sem ele o central aceita qualquer servico da keytab (ou
+da conta do servico no Windows), como antes. Com ele:
+
+- o valor precisa ter a forma `HTTP/<fqdn>` (o `@REALM` e opcional e, se
+  presente, tem de ser o `realm`); valor invalido impede a partida;
+- no Linux o central adquire credencial de aceitacao so para
+  `HTTP/<fqdn>@REALM`: ticket emitido para outro SPN da keytab e recusado.
+  Se a credencial nao puder ser obtida, o central nao sobe;
+- no Windows o central confere o nome do servidor do contexto
+  (`SECPKG_ATTR_NATIVE_NAMES`) contra o `spn`, sem caixa e com `@REALM`
+  opcional. Divergencia e recusada; se o Windows nao informar o nome, o
+  login e negado (fecha na duvida);
+- o cliente precisa acessar o central pelo mesmo FQDN do SPN (nao use IP
+  nem nome curto, senao o ticket sai para outro SPN e e recusado).
 
 Registre o SPN na conta de serviço que roda o central:
 
@@ -256,11 +312,39 @@ Cuidados:
 ## Limitacoes
 
 - Sem pagina web de administracao (so a CLI).
-- O servidor da maquina guarda os `jti` usados so em memoria: apos
-  reiniciar, um ticket ainda valido poderia ser reaproveitado. Mantenha
-  `ticket_ttl` baixo.
+- O servidor da maquina guarda os `jti` usados em disco
+  (`<state_dir>/oidc-replay`, com validade e limpeza): reiniciar nao permite
+  reuso. Se o arquivo nao puder ser lido ou gravado, o ticket e recusado.
+- O caminho GSSAPI (central no Linux com keytab) nao foi testado em dominio
+  real nesta versao; o SSPI (central no Windows) e o caminho principal.
 - `clipboard` ainda nao e aplicada (nao ha canal de area de transferencia).
 - Sessoes de login ficam em memoria: reiniciar o central encerra todas.
+
+## Testes manuais em dominio real
+
+Precisam de um dominio AD de teste (nao rodam na CI). Acompanhe a auditoria
+do central (eventos `central_login`, `central_user_precedence`).
+
+1. **UPN diferente do `sAMAccountName`.** Crie um usuario com
+   `sAMAccountName = fsilva` e UPN `fulano.silva@empresa.com.br` (sufixo em
+   `upn_suffixes`). Entre por senha com o UPN e pela sessao do Windows
+   (Kerberos): os dois resolvem para `fsilva` pelo LDAP e recebem as
+   permissoes dos grupos dele. Um UPN com sufixo fora da lista e recusado.
+2. **SPN.** Com `spn = "HTTP/central.empresa.local"`, conecte pelo nome
+   certo: aceito. Registre um segundo SPN na mesma conta
+   (`setspn -S HTTP/outro.empresa.local ...`) e acesse pelo outro nome: o
+   central recusa (SPN do ticket diferente do configurado). Um `spn` que
+   nao seja `HTTP/<host>` faz o central recusar a configuracao ao subir.
+3. **Precedencia local x AD.** Crie um usuario local `ana` e uma conta
+   `ana` no AD, com `local_users = true`:
+   - `user_precedence = "ad"` (padrao): a senha do AD entra, a local nao;
+   - `"local"`: a senha local entra; o evento registra a escolha;
+   - `"deny"`: o login e recusado ("colisao"), conta para o bloqueio por
+     forca bruta e gera evento.
+   Com o AD fora do ar, o login de `ana` e recusado com 503 (nunca cai para
+   a conta local por falta do AD).
+4. **Conta desabilitada no meio.** Desabilite a conta no AD e peca outro
+   ticket: recusado.
 
 ## Teste ponta a ponta
 

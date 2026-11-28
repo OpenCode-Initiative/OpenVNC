@@ -34,6 +34,9 @@ pub struct Config {
     /// Usuarios locais do `store.json` podem entrar. Padrao: sim sem
     /// `[ldap]`, nao com `[ldap]` (ligue para ter uma conta de emergencia).
     pub local_users: Option<bool>,
+    /// Quem ganha quando o mesmo nome existe como usuario local e no AD
+    /// (so importa com `local_users` ligado e `[ldap]`). Padrao: `ad`.
+    pub user_precedence: UserPrecedence,
     /// Redes aceitas (CIDR IPv4/IPv6). Vazio: todas.
     pub allowed_networks: Vec<String>,
     /// Active Directory (LDAPS).
@@ -43,6 +46,31 @@ pub struct Config {
     /// `allowed_networks` ja interpretado.
     #[serde(skip)]
     pub networks: Networks,
+}
+
+/// Precedencia entre usuario local e conta do AD com o mesmo nome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserPrecedence {
+    /// AD primeiro; o usuario local so vale se a conta nao existir no AD.
+    /// AD indisponivel: falha fechada (nao cai para o local).
+    #[default]
+    Ad,
+    /// Usuario local primeiro (comportamento antigo).
+    Local,
+    /// Nome que existe nos dois e recusado (motivo `colisao`).
+    Deny,
+}
+
+impl UserPrecedence {
+    /// Nome para log e auditoria.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UserPrecedence::Ad => "ad",
+            UserPrecedence::Local => "local",
+            UserPrecedence::Deny => "deny",
+        }
+    }
 }
 
 /// Mapeia um grupo do AD para um grupo do central.
@@ -86,6 +114,10 @@ pub struct LdapConfig {
     /// Grupos mapeados.
     #[serde(default)]
     pub group_map: Vec<GroupMap>,
+    /// Sufixos UPN alternativos aceitos no login (`empresa.com`), alem do
+    /// `domain`. O `sAMAccountName` e resolvido pela conta de servico.
+    #[serde(default)]
+    pub upn_suffixes: Vec<String>,
 }
 
 fn d_cache() -> u64 {
@@ -106,8 +138,50 @@ pub struct KerberosConfig {
     pub keytab: Option<PathBuf>,
     /// Realm (`EMPRESA.LOCAL`).
     pub realm: String,
-    /// SPN (`HTTP/central.empresa.local`).
-    pub spn: String,
+    /// SPN (`HTTP/central.empresa.local`, `@REALM` opcional). Definido:
+    /// Linux adquire a credencial so desse principal; Windows confere o
+    /// SPN do ticket. Ausente: qualquer SPN da keytab ou da conta do servico.
+    pub spn: Option<String>,
+}
+
+impl KerberosConfig {
+    /// Principal completo do SPN (`HTTP/host@REALM`), se configurado.
+    /// Usado pelo GSSAPI (Unix); no Windows o SSPI compara o nome nativo.
+    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
+    pub fn spn_principal(&self) -> Option<String> {
+        let s = self.spn.as_deref()?;
+        Some(match s.split_once('@') {
+            Some((h, _)) => format!("{h}@{}", self.realm),
+            None => format!("{s}@{}", self.realm),
+        })
+    }
+}
+
+/// `HTTP/<host>` com `@REALM` opcional (igual ao `realm`). Devolve o SPN
+/// sem espacos nas pontas.
+pub fn check_spn(spn: &str, realm: &str) -> Result<String> {
+    let spn = spn.trim();
+    let (svc, r) = match spn.split_once('@') {
+        Some((s, r)) => (s, Some(r)),
+        None => (spn, None),
+    };
+    let Some(host) = svc.strip_prefix("HTTP/") else {
+        bail!("[kerberos] spn precisa ser HTTP/<host>");
+    };
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+    {
+        bail!("[kerberos] spn com host invalido");
+    }
+    if let Some(r) = r {
+        if !r.eq_ignore_ascii_case(realm) {
+            bail!("[kerberos] spn com realm diferente do realm configurado");
+        }
+    }
+    Ok(spn.to_owned())
 }
 
 impl Default for Config {
@@ -124,6 +198,7 @@ impl Default for Config {
             lockout_free: 5,
             max_connections: 256,
             local_users: None,
+            user_precedence: UserPrecedence::Ad,
             allowed_networks: vec![],
             ldap: None,
             kerberos: None,
@@ -196,8 +271,11 @@ impl Config {
                     bail!("[kerberos] exige [ldap] (grupos e status da conta vem do AD)");
                 }
                 k.realm = k.realm.trim().to_ascii_uppercase();
-                if k.realm.is_empty() || !k.spn.starts_with("HTTP/") {
-                    bail!("[kerberos] precisa de realm e de spn HTTP/<host>");
+                if k.realm.is_empty() {
+                    bail!("[kerberos] precisa de realm");
+                }
+                if let Some(s) = &k.spn {
+                    k.spn = Some(check_spn(s, &k.realm)?);
                 }
             }
         }
@@ -266,6 +344,18 @@ impl LdapConfig {
         if self.group_map.is_empty() {
             bail!("[ldap] precisa de ao menos um [[ldap.group_map]]");
         }
+        let mut sufs: Vec<String> = Vec::new();
+        for s in &self.upn_suffixes {
+            let s = s.trim().trim_start_matches('@').to_ascii_lowercase();
+            if s.is_empty() || !s.contains('.') || s.contains('@') || !crate::store::valid_name(&s)
+            {
+                bail!("[ldap] upn_suffixes com sufixo invalido: {s}");
+            }
+            if s != self.domain && !sufs.contains(&s) {
+                sufs.push(s);
+            }
+        }
+        self.upn_suffixes = sufs;
         for g in &mut self.group_map {
             g.ad_group = g.ad_group.trim().to_owned();
             if !g.ad_group.to_ascii_lowercase().starts_with("cn=") {
@@ -365,5 +455,111 @@ mod tests {
             toml::from_str("[kerberos]\nenabled = true\nrealm = \"A\"\nspn = \"HTTP/x\"\n")
                 .unwrap();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn precedencia_padrao_e_parse() {
+        assert_eq!(Config::default().user_precedence, UserPrecedence::Ad);
+        let c: Config = toml::from_str("").unwrap();
+        assert_eq!(c.user_precedence, UserPrecedence::Ad);
+        for (t, p) in [
+            ("ad", UserPrecedence::Ad),
+            ("local", UserPrecedence::Local),
+            ("deny", UserPrecedence::Deny),
+        ] {
+            let c: Config = toml::from_str(&format!(
+                "user_precedence = \"{t}\"
+"
+            ))
+            .unwrap();
+            assert_eq!(c.user_precedence, p);
+            assert_eq!(p.as_str(), t);
+        }
+        assert!(toml::from_str::<Config>(
+            "user_precedence = \"AD\"
+"
+        )
+        .is_err());
+        assert!(toml::from_str::<Config>(
+            "user_precedence = \"outro\"
+"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn spn_opcional_e_validado() {
+        let krb = |spn: &str| {
+            format!(
+                "[kerberos]
+enabled = true
+realm = \"empresa.local\"
+{spn}{}",
+                ldap_toml("ldaps://dc01")
+            )
+        };
+        let mut c: Config = toml::from_str(&krb("")).unwrap();
+        c.validate().unwrap();
+        let k = c.kerberos.as_ref().unwrap();
+        assert!(k.spn.is_none() && k.spn_principal().is_none());
+        for (s, p) in [
+            (
+                "HTTP/central.empresa.local",
+                "HTTP/central.empresa.local@EMPRESA.LOCAL",
+            ),
+            (
+                " HTTP/central.empresa.local@empresa.local ",
+                "HTTP/central.empresa.local@EMPRESA.LOCAL",
+            ),
+        ] {
+            let mut c: Config = toml::from_str(&krb(&format!(
+                "spn = \"{s}\"
+"
+            )))
+            .unwrap();
+            c.validate().unwrap();
+            assert_eq!(c.kerberos.as_ref().unwrap().spn_principal().unwrap(), p);
+        }
+        for s in [
+            "",
+            "central.empresa.local",
+            "http/central",
+            "HTTP/",
+            "HTTP/a b",
+            "HTTP/a/b",
+            "HTTP/central@OUTRO.LOCAL",
+        ] {
+            let mut c: Config = toml::from_str(&krb(&format!(
+                "spn = \"{s}\"
+"
+            )))
+            .unwrap();
+            assert!(c.validate().is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn sufixos_upn_normalizados() {
+        let txt = ldap_toml("ldaps://dc01").replacen(
+            "[[ldap.group_map]]",
+            "upn_suffixes = [\"Empresa.COM\", \"@empresa.com\", \"empresa.local\"]
+[[ldap.group_map]]",
+            1,
+        );
+        let mut c: Config = toml::from_str(&txt).unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.ldap.as_ref().unwrap().upn_suffixes, vec!["empresa.com"]);
+        for bad in ["semponto", "a@b.com", "a b.com", ""] {
+            let txt = ldap_toml("ldaps://dc01").replacen(
+                "[[ldap.group_map]]",
+                &format!(
+                    "upn_suffixes = [\"{bad}\"]
+[[ldap.group_map]]"
+                ),
+                1,
+            );
+            let mut c: Config = toml::from_str(&txt).unwrap();
+            assert!(c.validate().is_err(), "{bad}");
+        }
     }
 }

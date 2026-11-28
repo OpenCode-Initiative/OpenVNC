@@ -51,7 +51,9 @@ No cliente desktop, o botão **Explorador** abre dois painéis: este computador 
 No servidor:
 
 - `files_send = false` desliga listar e baixar; `files_receive = false` desliga criar, renomear, enviar e apagar. Sem nenhum dos dois o recurso nem é oferecido.
-- `files_root = "C:\Compartilhado"` restringe o explorador a uma pasta. Se a pasta não existir, o explorador fica desligado (falha fechada). Sem `files_root`, todas as unidades do usuário do serviço ficam acessíveis.
+- `files_root = "C:\Compartilhado"` restringe o explorador a uma pasta. Se a pasta não existir, o explorador fica desligado (falha fechada). Sem `files_root`, a raiz é a pasta do usuário (perfil), nunca o disco todo.
+- Todo caminho é resolvido (`canonicalize`) e recusado se cair fora da raiz; junções e links simbólicos que levam para fora também são recusados.
+- **Serviço do Windows:** o auxiliar roda como SYSTEM, mas o explorador e o recebimento de arquivos **nunca acessam o disco como SYSTEM**. Cada operação personifica o usuário logado no console (token de `WTSQueryUserToken`, só na thread da operação, `RevertToSelf` garantido; se ele falhar, o auxiliar encerra). Valem as permissões NTFS desse usuário, arquivos criados ficam com ele como dono, a raiz padrão é o perfil dele e a pasta de recebimento padrão é `<perfil>\Downloads\OpenVNC`. Sem usuário logado (tela de login) as operações de arquivo são recusadas; se outro usuário fizer logon durante a conexão, também (é preciso reconectar).
 - `files_max_mb` também limita cada arquivo enviado.
 - A raiz nunca pode ser apagada; uma pasta não pode ser movida para dentro dela mesma.
 
@@ -74,9 +76,9 @@ Lista completa e integração com SIEM em [enterprise.md](enterprise.md#5-log-de
 
 - VNC Auth (DES) considera só os 8 primeiros caracteres da senha, usa chave de 56 bits e não cifra o tráfego. Mantenha desligada (é o padrão onde há opção de configuração) e use `password_hash` ou `auth_command`; ligue só para clientes VNC legados, em rede confiável.
 - SSO OIDC só no protocolo nativo; sem SAML direto; ver as pontes em [enterprise.md](enterprise.md#sso-oidc-saml-entra-id-okta-keycloak). Kerberos só pelo servidor central ([central.md](central.md#active-directory-e-kerberos)).
-- No serviço do Windows o auxiliar roda como SYSTEM: o explorador de arquivos e a transferência alcançam todo o disco. Use `files_root`, ou desligue `files_send`/`files_receive`, nas máquinas onde isso não for aceitável.
+- No serviço do Windows a pasta de recebimento padrão é `<perfil>\Downloads\OpenVNC`; um redirecionamento da pasta Downloads (pasta conhecida movida por GPO) não é seguido. Defina `files_dir` se precisar de outro lugar.
 - `require_central` fecha toda conexão RFB (o RFB não carrega ticket): use o cliente OpenVNC no protocolo nativo.
-- O host guarda os `jti` usados só em memória: reiniciar permite reuso de um ticket ainda válido (mantenha `ticket_ttl` baixo).
+- Um administrador local (ou qualquer processo com `SeDebugPrivilege`) consegue abrir a bandeja e o auxiliar apesar das DACLs; isso não é uma fronteira contra o administrador da máquina.
 
 ## SSO OIDC: reuso de token entre hosts
 
@@ -85,6 +87,21 @@ Lista completa e integração com SIEM em [enterprise.md](enterprise.md#5-log-de
 - Mitigação: defina `OPENVNC_OIDC_HOST_ID=<id do host>` no ambiente do servidor (ou `Verifier::require_host_binding` no código). O token passa a precisar de `openvnc_machine` igual ao id ou de `aud` contendo `<id>` ou `<client_id>:<id>`; configure o IdP para emitir esse claim/audiência por máquina. Sem isso o servidor registra um aviso na inicialização e mantém o comportamento antigo (compatibilidade).
 - Alternativa: um client id (audiência) diferente por host ou por grupo de hosts de mesmo nível de confiança, e validade curta do token.
 - O cache de reuso usa `iss` + `jti` quando há `jti`; sem `jti`, o hash de `cabeçalho.payload` (a assinatura fica de fora porque ES256 é maleável: `(r, s)` e `(r, n - s)` são ambas válidas).
+- O cache de reuso é **persistido** em `<state_dir>\oidc-replay` (uma linha `<chave> <exp>` por token, gravada com `sync_data` antes de aceitar). Ao abrir, entradas vencidas são descartadas e o arquivo é compactado (gravação em `.tmp` e troca atômica); também é compactado quando as linhas passam do dobro das entradas vivas. Reiniciar o host não permite reuso de um ticket ainda válido. Se o arquivo existir e não puder ser lido, ou se a gravação falhar, o token é recusado (falha fechada). Limite de 100 000 entradas vivas.
+
+## Riscos do serviço do Windows e da integração com o AD
+
+| Risco | Situação |
+|---|---|
+| Explorador e transferência como SYSTEM alcançando todo o disco | Resolvido: personificação do usuário logado por operação, raiz no perfil, recusa sem usuário (veja [Explorador de arquivos](#explorador-de-arquivos)) |
+| Kerberos: `spn` ignorado, UPN diferente do `sAMAccountName`, usuário local vencendo o AD | Resolvido no central (veja [central.md](central.md#active-directory-e-kerberos)) |
+| `jti` só em memória | Resolvido: cache em disco com validade e limpeza (acima) |
+| Falha do `SendSAS` sem aviso | Resolvido: log, aviso ao cliente (mensagem `NOTICE`, capability `0x0060`) e caixa na bandeja |
+| `openvnc-config --stop` sem elevação | Resolvido: pede o UAC; recusado, mostra erro claro |
+| Outro processo do usuário se passando pela bandeja | Mitigado: conferência de executável e processo pai, DACL da bandeja (veja [enterprise.md](enterprise.md#7-serviço-do-windows)) |
+| Logoff e logon reaproveitando o número da sessão | Resolvido: bandeja relançada e pipe recriado com a DACL do usuário novo |
+
+Os procedimentos de teste manual (precisam de Windows real, domínio e console) estão em [enterprise.md](enterprise.md#testes-manuais-do-serviço) e [central.md](central.md#testes-manuais-em-dominio-real).
 
 ## Testes de segurança
 

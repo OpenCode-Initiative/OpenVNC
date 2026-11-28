@@ -67,6 +67,29 @@ pub fn parse_header(h: Option<&str>) -> Result<Vec<u8>, NegError> {
     Ok(raw)
 }
 
+/// O SPN do ticket (`got`) e o configurado? Sem diferenca de caixa;
+/// `@REALM` opcional dos dois lados, mas se vier precisa ser o `realm`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn spn_matches(configured: &str, got: &str, realm: &str) -> bool {
+    fn split(s: &str) -> (&str, Option<&str>) {
+        match s.trim().rsplit_once('@') {
+            Some((a, r)) => (a, Some(r)),
+            None => (s.trim(), None),
+        }
+    }
+    let (want, wr) = split(configured);
+    let (have, hr) = split(got);
+    if want.is_empty() || have.is_empty() {
+        return false;
+    }
+    for r in [wr, hr].into_iter().flatten() {
+        if !r.eq_ignore_ascii_case(realm) {
+            return false;
+        }
+    }
+    want.eq_ignore_ascii_case(have)
+}
+
 /// Valor de `WWW-Authenticate` com o token mutuo.
 pub fn mutual_header(tok: &[u8]) -> String {
     format!(
@@ -107,18 +130,21 @@ mod sspi {
     use windows_sys::Win32::Security::Authentication::Identity::{
         AcceptSecurityContext, AcquireCredentialsHandleW, DeleteSecurityContext, FreeContextBuffer,
         FreeCredentialsHandle, QueryContextAttributesW, SecBuffer, SecBufferDesc,
-        SecPkgContext_NamesW, SecPkgContext_NegotiationInfoW, ASC_REQ_ALLOCATE_MEMORY,
-        ASC_REQ_MUTUAL_AUTH, SECBUFFER_TOKEN, SECBUFFER_VERSION, SECPKG_ATTR_NAMES,
-        SECPKG_ATTR_NEGOTIATION_INFO, SECPKG_CRED_INBOUND, SECURITY_NATIVE_DREP,
+        SecPkgContext_NamesW, SecPkgContext_NativeNamesW, SecPkgContext_NegotiationInfoW,
+        ASC_REQ_ALLOCATE_MEMORY, ASC_REQ_MUTUAL_AUTH, SECBUFFER_TOKEN, SECBUFFER_VERSION,
+        SECPKG_ATTR_NAMES, SECPKG_ATTR_NATIVE_NAMES, SECPKG_ATTR_NEGOTIATION_INFO,
+        SECPKG_CRED_INBOUND, SECURITY_NATIVE_DREP,
     };
     use windows_sys::Win32::Security::Credentials::SecHandle;
 
-    use super::{Accepted, NegError};
+    use super::{spn_matches, Accepted, NegError};
     use crate::config::KerberosConfig;
 
     /// Credencial de entrada do pacote Negotiate.
     pub struct Acceptor {
         cred: SecHandle,
+        /// SPN exigido no ticket (`[kerberos] spn`) e realm.
+        spn: Option<(String, String)>,
     }
 
     // SAFETY: o handle de credencial do SSPI pode ser usado por varias
@@ -160,7 +186,7 @@ mod sspi {
 
     impl Acceptor {
         /// Pega a credencial de entrada (conta do servico, SPN registrado nela).
-        pub fn new(_cfg: &KerberosConfig) -> anyhow::Result<Self> {
+        pub fn new(cfg: &KerberosConfig) -> anyhow::Result<Self> {
             let pkg = wide("Negotiate");
             let mut cred = SecHandle {
                 dwLower: 0,
@@ -185,7 +211,35 @@ mod sspi {
             if st != SEC_E_OK {
                 anyhow::bail!("AcquireCredentialsHandleW falhou (0x{:08x})", st as u32);
             }
-            Ok(Self { cred })
+            let spn = cfg.spn.clone().map(|s| (s, cfg.realm.clone()));
+            Ok(Self { cred, spn })
+        }
+
+        /// SPN do servidor no ticket aceito (`SECPKG_ATTR_NATIVE_NAMES`).
+        fn server_name(ctx: &SecHandle) -> Result<String, NegError> {
+            let mut nn = SecPkgContext_NativeNamesW {
+                sClientName: null_mut(),
+                sServerName: null_mut(),
+            };
+            // SAFETY: contexto valido; nn recebe dois ponteiros do SSPI.
+            let st = unsafe {
+                QueryContextAttributesW(ctx, SECPKG_ATTR_NATIVE_NAMES, &mut nn as *mut _ as *mut _)
+            };
+            // SAFETY: strings UTF-16 terminadas em zero do SSPI (ou nulas).
+            let server = unsafe { from_wide(nn.sServerName) };
+            for p in [nn.sClientName, nn.sServerName] {
+                if !p.is_null() {
+                    // SAFETY: liberado uma vez, com a funcao do SSPI.
+                    unsafe { FreeContextBuffer(p as *mut _) };
+                }
+            }
+            if st != SEC_E_OK {
+                return Err(NegError::Unavailable(format!(
+                    "SECPKG_ATTR_NATIVE_NAMES sem suporte (0x{:08x})",
+                    st as u32
+                )));
+            }
+            Ok(server)
         }
 
         /// Aceita um token de uma ida.
@@ -283,6 +337,16 @@ mod sspi {
             if !pkg.eq_ignore_ascii_case("Kerberos") {
                 return Err(NegError::NotKerberos);
             }
+            // SPN configurado: o ticket precisa ser para ele (falha fechada;
+            // sem suporte a consulta tambem recusa)
+            if let Some((spn, realm)) = &self.spn {
+                let got = Self::server_name(&guard.0)?;
+                if !spn_matches(spn, &got, realm) {
+                    return Err(NegError::Rejected(format!(
+                        "SPN do ticket ({got}) diferente do configurado ({spn})"
+                    )));
+                }
+            }
             let mut names = SecPkgContext_NamesW {
                 sUserName: null_mut(),
             };
@@ -350,9 +414,29 @@ mod gss {
     type RelBuf = unsafe extern "C" fn(*mut u32, *mut Buffer) -> u32;
     type RelName = unsafe extern "C" fn(*mut u32, *mut *mut c_void) -> u32;
     type DelCtx = unsafe extern "C" fn(*mut u32, *mut *mut c_void, *mut Buffer) -> u32;
+    type ImportName =
+        unsafe extern "C" fn(*mut u32, *const Buffer, *const Oid, *mut *mut c_void) -> u32;
+    type AcquireCred = unsafe extern "C" fn(
+        *mut u32,
+        *mut c_void,
+        u32,
+        *const c_void,
+        i32,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut u32,
+    ) -> u32;
+    type RelCred = unsafe extern "C" fn(*mut u32, *mut *mut c_void) -> u32;
 
     const COMPLETE: u32 = 0;
     const CONTINUE_NEEDED: u32 = 1;
+    /// `GSS_C_INDEFINITE`.
+    const INDEFINITE: u32 = 0xffff_ffff;
+    /// `GSS_C_ACCEPT`.
+    const ACCEPT: i32 = 2;
+    /// `GSS_KRB5_NT_PRINCIPAL_NAME` (1.2.840.113554.1.2.2.1) em DER.
+    const NT_KRB5_PRINCIPAL: [u8; 10] =
+        [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02, 0x01];
 
     /// Funcoes da GSSAPI (validas enquanto `_lib` viver).
     pub struct Acceptor {
@@ -361,7 +445,29 @@ mod gss {
         rel_buf: RelBuf,
         rel_name: RelName,
         del_ctx: DelCtx,
+        import_name: ImportName,
+        acquire_cred: AcquireCred,
+        rel_cred: RelCred,
+        /// `HTTP/host@REALM` quando `[kerberos] spn` esta definido.
+        spn: Option<String>,
         _lib: Library,
+    }
+
+    /// Credencial de aceitacao liberada ao sair do escopo (nula: keytab
+    /// inteira).
+    struct Cred {
+        h: *mut c_void,
+        rel: RelCred,
+    }
+
+    impl Drop for Cred {
+        fn drop(&mut self) {
+            if !self.h.is_null() {
+                let mut minor = 0u32;
+                // SAFETY: credencial de gss_acquire_cred, liberada uma vez.
+                unsafe { (self.rel)(&mut minor, &mut self.h) };
+            }
+        }
     }
 
     impl Acceptor {
@@ -386,15 +492,81 @@ mod gss {
                 let rel_buf = *lib.get::<RelBuf>(b"gss_release_buffer\0")?;
                 let rel_name = *lib.get::<RelName>(b"gss_release_name\0")?;
                 let del_ctx = *lib.get::<DelCtx>(b"gss_delete_sec_context\0")?;
-                Ok(Self {
+                let import_name = *lib.get::<ImportName>(b"gss_import_name\0")?;
+                let acquire_cred = *lib.get::<AcquireCred>(b"gss_acquire_cred\0")?;
+                let rel_cred = *lib.get::<RelCred>(b"gss_release_cred\0")?;
+                let me = Self {
                     accept,
                     display,
                     rel_buf,
                     rel_name,
                     del_ctx,
+                    import_name,
+                    acquire_cred,
+                    rel_cred,
+                    spn: cfg.spn_principal(),
                     _lib: lib,
-                })
+                };
+                // SPN definido: a keytab precisa ter a chave dele ja na partida
+                if me.spn.is_some() {
+                    me.cred()
+                        .map_err(|e| anyhow::anyhow!("[kerberos] spn: {e:?}"))?;
+                }
+                Ok(me)
             }
+        }
+
+        /// Credencial de aceitacao so do SPN configurado (sem SPN: nula,
+        /// aceita qualquer principal da keytab).
+        fn cred(&self) -> Result<Cred, NegError> {
+            let mut c = Cred {
+                h: null_mut(),
+                rel: self.rel_cred,
+            };
+            let Some(spn) = &self.spn else {
+                return Ok(c);
+            };
+            let mut minor = 0u32;
+            let buf = Buffer {
+                length: spn.len(),
+                value: spn.as_ptr() as *mut c_void,
+            };
+            let mut oid_bytes = NT_KRB5_PRINCIPAL;
+            let oid = Oid {
+                length: oid_bytes.len() as u32,
+                elements: oid_bytes.as_mut_ptr() as *mut c_void,
+            };
+            let mut name: *mut c_void = null_mut();
+            // SAFETY: buffer e OID vivos durante a chamada; a GSSAPI copia.
+            let major = unsafe { (self.import_name)(&mut minor, &buf, &oid, &mut name) };
+            if major != COMPLETE || name.is_null() {
+                return Err(NegError::Unavailable(format!(
+                    "gss_import_name 0x{major:08x}/{minor}"
+                )));
+            }
+            // SAFETY: nome importado acima; sem conjunto de mecanismos (nulo
+            // = padrao); so aceitacao; saidas opcionais nulas.
+            let major = unsafe {
+                (self.acquire_cred)(
+                    &mut minor,
+                    name,
+                    INDEFINITE,
+                    null(),
+                    ACCEPT,
+                    &mut c.h,
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            let mut m2 = 0u32;
+            // SAFETY: nome de gss_import_name, liberado uma vez.
+            unsafe { (self.rel_name)(&mut m2, &mut name) };
+            if major != COMPLETE || c.h.is_null() {
+                return Err(NegError::Unavailable(format!(
+                    "gss_acquire_cred para o SPN 0x{major:08x}/{minor}"
+                )));
+            }
+            Ok(c)
         }
 
         /// Aceita um token de uma ida.
@@ -413,13 +585,14 @@ mod gss {
             };
             let mut flags = 0u32;
             let mut time = 0u32;
-            // SAFETY: argumentos conforme RFC 2744; credencial nula usa a
-            // keytab; sem channel bindings; sem credencial delegada.
+            let cred = self.cred()?;
+            // SAFETY: argumentos conforme RFC 2744; credencial do SPN ou nula
+            // (keytab inteira); sem channel bindings; sem credencial delegada.
             let major = unsafe {
                 (self.accept)(
                     &mut minor,
                     &mut ctx,
-                    null_mut(),
+                    cred.h,
                     &input,
                     null(),
                     &mut name,
@@ -537,5 +710,32 @@ mod tests {
         let ok = base64::engine::general_purpose::STANDARD.encode(vec![1u8; MAX_TOKEN]);
         assert!(parse_header(Some(&format!("Negotiate {ok}"))).is_ok());
         assert_eq!(mutual_header(b"abc"), "Negotiate YWJj");
+    }
+
+    #[test]
+    fn spn_comparado_sem_caixa_e_realm_opcional() {
+        let r = "EMPRESA.LOCAL";
+        let spn = "HTTP/central.empresa.local";
+        assert!(spn_matches(spn, "HTTP/central.empresa.local", r));
+        assert!(spn_matches(
+            spn,
+            "http/CENTRAL.empresa.local@empresa.local",
+            r
+        ));
+        assert!(spn_matches(
+            "HTTP/central.empresa.local@EMPRESA.LOCAL",
+            "HTTP/central.empresa.local",
+            r
+        ));
+        assert!(!spn_matches(spn, "HTTP/outro.empresa.local", r));
+        assert!(!spn_matches(
+            spn,
+            "HTTP/central.empresa.local@OUTRO.LOCAL",
+            r
+        ));
+        assert!(!spn_matches(spn, "HTTP/central", r));
+        assert!(!spn_matches(spn, "host/central.empresa.local", r));
+        assert!(!spn_matches(spn, "", r));
+        assert!(!spn_matches(spn, "@EMPRESA.LOCAL", r));
     }
 }

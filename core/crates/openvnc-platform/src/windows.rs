@@ -288,8 +288,13 @@ impl InputInjector for SendInputInjector {
     fn key(&mut self, ev: KeyEvent) -> Result<()> {
         crate::windesk::sync_thread_desktop();
         // Ctrl+Alt+Del nao passa por SendInput: pede o SAS ao Windows
-        if self.sas.on_key(ev) && crate::windesk::send_sas() {
-            return Ok(());
+        if self.sas.on_key(ev) {
+            // Delete nao segue para o SendInput: Ctrl+Alt+Del sintetico nao
+            // funciona e so deixaria a tecla presa no destino
+            return crate::windesk::send_sas().map_err(|m| {
+                tracing::warn!("Ctrl+Alt+Del falhou: {m}");
+                Error::Unsupported(format!("{}: {m}", crate::SAS_FAILED))
+            });
         }
         let up = if ev.down { 0 } else { KEYEVENTF_KEYUP };
         if let Some((vk, ext)) = keysym_to_vk(ev.keysym) {

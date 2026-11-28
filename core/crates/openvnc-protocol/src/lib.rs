@@ -79,6 +79,8 @@ pub mod msg_type {
     // varios monitores no servidor
     pub const SCREEN_SELECT: u16 = 0x0070;
     pub const SCREEN_INFO: u16 = 0x0071;
+    // aviso do servidor para o operador (ex.: Ctrl+Alt+Del recusado)
+    pub const NOTICE: u16 = 0x0080;
     pub const PING: u16 = 0x00F0;
     pub const PONG: u16 = 0x00F1;
     pub const CLOSE: u16 = 0x00FF;
@@ -103,6 +105,8 @@ pub mod capability {
     pub const INPUT_LOCK: u32 = 0x0040;
     /// Escolha do monitor capturado (SCREEN_SELECT/SCREEN_INFO).
     pub const SCREEN_SELECT: u32 = 0x0050;
+    /// Avisos do servidor para o operador ([`super::Message::Notice`]).
+    pub const NOTICE: u32 = 0x0060;
     /// Video H.264: retangulos `encoding::H264` de tela inteira, fluxo continuo.
     pub const VIDEO_H264: u32 = 0x0100;
     /// Video AV1 (reservado; ainda nao implementado).
@@ -349,6 +353,11 @@ pub enum Message {
         /// Total de monitores.
         count: u8,
     },
+    /// Aviso do servidor para o operador (so com a capability `NOTICE`).
+    Notice {
+        /// Texto curto para mostrar ao usuario.
+        text: String,
+    },
     /// Keepalive.
     Ping {
         /// Valor ecoado.
@@ -394,6 +403,7 @@ impl Message {
             Message::InputLockState { .. } => INPUT_LOCK_STATE,
             Message::ScreenSelect { .. } => SCREEN_SELECT,
             Message::ScreenInfo { .. } => SCREEN_INFO,
+            Message::Notice { .. } => NOTICE,
             Message::Ping { .. } => PING,
             Message::Pong { .. } => PONG,
             Message::Close { .. } => CLOSE,
@@ -595,6 +605,7 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
             w.u8(u8::from(*on));
             w.str(reason)?;
         }
+        Message::Notice { text } => w.str(text)?,
         Message::Ping { nonce } | Message::Pong { nonce } => w.u64(*nonce),
         Message::Close { code, reason } => {
             w.u16(*code);
@@ -858,6 +869,7 @@ pub fn decode_payload(ty: u16, payload: &[u8]) -> Result<Message> {
             on: r.bool()?,
             reason: r.str()?,
         },
+        NOTICE => Message::Notice { text: r.str()? },
         PING => Message::Ping { nonce: r.u64()? },
         PONG => Message::Pong { nonce: r.u64()? },
         CLOSE => Message::Close {

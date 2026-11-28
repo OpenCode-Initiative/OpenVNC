@@ -35,6 +35,10 @@ pub mod wayland;
 /// Versao do crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Inicio da mensagem de [`Error::Unsupported`] quando o Ctrl+Alt+Del
+/// remoto nao aconteceu; o servidor usa para avisar o operador e a bandeja.
+pub const SAS_FAILED: &str = "Ctrl+Alt+Del nao enviado";
+
 /// Fonte de quadros da tela.
 pub trait ScreenCapture: Send {
     /// Tamanho atual da tela.

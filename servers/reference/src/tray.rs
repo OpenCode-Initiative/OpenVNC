@@ -51,6 +51,12 @@ pub fn ask_dialog(label: &str) -> bool {
     imp::ask(label, ASK_TIMEOUT)
 }
 
+/// Aviso do servidor (texto ja sanitizado), sem resposta.
+#[cfg(windows)]
+pub fn notice_dialog(text: &str) {
+    imp::notice(text)
+}
+
 /// Envio habilitado (no agente, segundo o auxiliar).
 #[cfg(windows)]
 fn send_enabled() -> bool {
@@ -427,6 +433,20 @@ mod imp {
         let c = w("OpenVNC");
         unsafe {
             MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION);
+        }
+    }
+
+    /// Aviso do servidor ao usuario local (ex.: Ctrl+Alt+Del recusado).
+    pub fn notice(text: &str) {
+        let t = w(text);
+        let c = w("OpenVNC: aviso");
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                t.as_ptr(),
+                c.as_ptr(),
+                MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
+            );
         }
     }
 
