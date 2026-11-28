@@ -46,6 +46,8 @@ configuration that says otherwise.
   the owner (CODEOWNERS) and a green CI. The merge is always done by a human.
 - The PR title and commits follow Conventional Commits, in English (see
   `CONTRIBUTING.md`); the title defines the next version.
-- CI does not run on its own for PRs: trigger it in Actions > CI > Run workflow
-  on the branch, or with `gh workflow run CI --ref <branch>`.
+- CI runs only on pull requests open against `main` (automatically, on open
+  and on every push). It only tests: no release, no release candidate, no
+  uploaded artifacts. Only the merge of a PR into `main` generates a release
+  (use `[skip release]` in the PR description to skip it).
 - Never log passwords, tokens or screen content.

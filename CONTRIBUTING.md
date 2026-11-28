@@ -40,11 +40,13 @@ last tag:
 - Format: `type(optional scope): description`.
 - In PRs with squash merge, the **PR title** becomes the commit and must follow the pattern.
   The CI `lint` job validates the title and commits.
-- CI **does not run on its own for PRs**. After opening the PR (and on every new push to the
-  branch), trigger it manually: Actions > CI > Run workflow > pick the branch, or
-  `gh workflow run CI --ref my-branch`. The merge is only allowed with a green CI and the
-  owner's approval. PRs from forks are validated by a maintainer.
+- CI runs **only on pull requests open against `main`**, automatically when the PR is opened
+  and on every new push to it. It is test-only: it lints, builds and tests everything, but
+  publishes nothing (no release, no release candidate, no uploaded artifacts). The merge is
+  only allowed with a green CI and the owner's approval. PRs from forks are validated by a
+  maintainer.
 - To validate locally before committing: `git config core.hooksPath .githooks`.
 - To force a specific version, change the `VERSION` file (it applies if it is greater than the computed one).
-- When it reaches `main` with a green CI, the `Release` workflow builds the installers and publishes the release.
-  Use `[skip release]` in the message to skip publishing.
+- Only the merge of a PR into `main` generates a release: the `Release` workflow builds the
+  installers and publishes it. It cannot be triggered manually. Use `[skip release]` in the
+  PR description (it becomes the squash commit message) to skip publishing.

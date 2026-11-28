@@ -1,48 +1,389 @@
 # OpenVNC
 
-Open-source, modern, community-driven remote access, compatible with the VNC ecosystem (RFB 3.3/3.7/3.8, RFC 6143) and with an evolving secure native protocol (TLS 1.3 / QUIC).
+Open-source, modern remote access, compatible with the whole VNC ecosystem
+(RFB 3.3/3.7/3.8, RFC 6143) and with a secure native protocol (TLS 1.3 over
+QUIC, with TCP fallback). It runs 100% on your own network: no cloud, no
+account with a third party, no outbound connections.
 
-> **Status:** Phase 1 (v0.1): legacy RFB client (CLI + desktop) implemented; interoperability with real servers still being validated. See [PLAN.md](PLAN.md).
+- **Client** for Windows, Linux, macOS and Android (graphical) plus a command
+  line client for scripts and automation.
+- **Server** for Windows (as a service, with a tray icon), Linux (X11 and
+  Wayland) and macOS.
+- **Central server** (optional, on-premises) with users, groups, machines and
+  per-machine permissions, Active Directory login (LDAPS) and passwordless
+  Kerberos login.
+- Works with existing VNC servers and viewers (TigerVNC, TightVNC, RealVNC,
+  UltraVNC, macOS Screen Sharing and others; see
+  [docs/compatibility.md](docs/compatibility.md)).
 
-## Principles
-- Compatibility before innovation: implement RFB correctly, without inventing versions.
-- No homegrown cryptography or codecs: rustls, quinn, H.264/AV1.
-- No cloud dependency: direct connection by IP.
-- Language-independent protocol + C ABI for any language.
+Current version: see [VERSION](VERSION) and the
+[GitHub releases](https://github.com/OpenCode-Initiative/OpenVNC/releases).
 
-## Layout
+## Contents
+
+- [Features](#features)
+- [Components](#components)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Using the clients](#using-the-clients)
+- [Configuring the server](#configuring-the-server)
+- [Security](#security)
+- [Enterprise and Active Directory](#enterprise-and-active-directory)
+- [Building from source](#building-from-source)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Features
+
+**Compatibility**
+
+- RFB 3.3, 3.7 and 3.8 client and server, with None, VNC Auth and VeNCrypt
+  (TLS 1.3) security types.
+- Encodings: Raw, CopyRect, Hextile, ZRLE and Tight (including JPEG), plus the
+  Cursor, DesktopSize and ExtendedDesktopSize pseudo-encodings.
+- Keyboard, mouse and clipboard; automatic reconnect with backoff.
+
+**Native protocol** ([docs/protocol-native.md](docs/protocol-native.md))
+
+- QUIC with TCP+TLS fallback on the same port, TLS 1.3 only.
+- Multiple sessions in tabs, file transfer and a remote file explorer.
+- SSO with OpenID Connect (device code flow) and tickets from the central
+  server.
+
+**Security**
+
+- TLS 1.3 everywhere it is enabled, with certificate pinning (`--pin`), trust
+  on first use (`known_hosts`) or an internal CA.
+- Passwords stored as Argon2id hashes, never accepted on the command line.
+- Paired devices (per-device tokens that can be revoked).
+- Brute-force lockout per IP, network allow list (`allowed_networks`,
+  `lan_only`), approval by whoever is at the machine (`ask_before_accept`),
+  idle timeout.
+- Audit log in JSON lines, ready for a SIEM. Passwords, tokens and screen
+  content are never logged.
+
+**Enterprise**
+
+- External authentication through any program (`auth_command`): LDAP, Active
+  Directory, RADIUS with MFA, PAM, Kerberos.
+- OIDC SSO with Entra ID, Okta, Keycloak, Google Workspace, Authentik and
+  others.
+- On-premises central server with AD groups, Kerberos SSO and per-machine
+  permissions (`view`, `control`, `files`).
+- Strict mode (`require_central`): the machine only accepts tickets from the
+  central server.
+
+## Components
+
+| Binary | What it is |
+|---|---|
+| `openvnc-desktop` | Graphical client (egui). Tabs, saved connections, file explorer, central server catalog. Also built as the Android app. |
+| `openvnc` | Command line client: `info`, `screenshot`, `type`, `native`, `central-login`. |
+| `openvnc-server` | Reference server. RFB on port 5900 and the native protocol on 5901. On Windows it runs as the `OpenVNCServer` service with a tray icon. |
+| `openvnc-config` | Setup wizard and settings screen for the server (Windows, Linux, macOS). |
+| `openvnc-central` | Optional on-premises central server: users, groups, machines, grants, AD and Kerberos. |
+
+Repository layout:
+
 | Path | Contents |
 |---|---|
-| `core/crates/` | Rust libraries (reference implementation) |
-| `clients/cli`, `clients/desktop` | Command-line and graphical client (egui; OpenGL/glow by default, `OPENVNC_RENDERER=wgpu` optional) |
-| `fuzz/` | cargo-fuzz targets (outside the workspace) |
-| `docs/` | Architecture, protocols, security, compatibility |
-| `PLAN.md` | Phased implementation plan |
+| `core/crates/` | Rust libraries: protocol, RFB, codecs, transport, security, platform capture and input, C ABI (`openvnc-ffi`) |
+| `clients/` | `cli`, `desktop` and `android` |
+| `servers/` | `reference` (openvnc-server), `config-app` (openvnc-config), `central` (openvnc-central) |
+| `packaging/` | Installers and packages per platform |
+| `tests/`, `fuzz/` | Interoperability, security and end-to-end tests; cargo-fuzz targets |
+| `docs/` | Architecture, protocols, security, compatibility and manuals |
 
-## Building
+## Installation
+
+Download the package for your platform from the
+[releases page](https://github.com/OpenCode-Initiative/OpenVNC/releases).
+
+### Windows
+
+Run `OpenVNC-Setup-X.exe` (requires administrator rights). The installer:
+
+- copies `openvnc-desktop.exe`, `openvnc.exe`, `openvnc-server.exe` and
+  `openvnc-config.exe` to `C:\Program Files\OpenVNC`;
+- writes a base configuration to `%ProgramData%\OpenVNC\openvnc.toml` (only if
+  it does not exist yet, with no password);
+- opens the firewall for the server ports;
+- creates and starts the **OpenVNCServer** service (LocalSystem, automatic
+  start, restarts on failure);
+- offers to open the **OpenVNC Config** wizard at the end.
+
+Uninstalling stops and removes the service and the firewall rules.
+
+### Linux
+
+- Debian and Ubuntu: `sudo apt install ./openvnc_X_amd64.deb`
+- Any distribution: extract `openvnc-X-linux-x86_64.tar.gz`, or run the
+  AppImage.
+
+The packages install `openvnc-desktop`, `openvnc-server` and `openvnc-config`
+in `/usr/bin` with desktop entries. The server is not started automatically on
+Linux: run it from your session or from a service manager (see
+[Running the server](#running-the-server)). Screen capture supports X11 (with
+MIT-SHM) and Wayland (through the desktop portal and PipeWire).
+
+### macOS
+
+Open `OpenVNC-X-macos-x86_64.dmg` and drag the apps to Applications. Grant
+**Screen Recording** and **Accessibility** permissions to the server when
+macOS asks (System Settings, Privacy and Security).
+
+### Android
+
+Install `OpenVNC-X-android.apk` (allow installation from this source when
+asked). The app is the same client as the desktop version, with a virtual
+mouse and the system keyboard.
+
+## Quick start
+
+1. On the machine to be accessed, open **OpenVNC Config** and finish the
+   wizard: set a remote access password, an administration password, the
+   allowed networks and whether the local user must approve each connection.
+2. On the other machine, open **OpenVNC Client**, type the address (for
+   example `10.0.0.5`) and the password, and click **Connect**.
+3. On the first TLS connection the client shows the server certificate
+   fingerprint. Compare it with the one shown on the server
+   (`openvnc-server fingerprint`) and click **Accept and connect**. From then
+   on the client requires the same certificate.
+
+## Using the clients
+
+### Addresses
+
+| Format | Meaning |
+|---|---|
+| `host` | port 5900 |
+| `host:N` | VNC display N, port 5900+N (`host:1` is 5901) |
+| `host::port` | explicit port |
+
+The native protocol listens by default on the VNC port + 1 (5901).
+
+### Desktop and Android
+
+- **New connection** (Ctrl+T) opens a tab; each tab is an independent session.
+- **Saved connections** keeps your hosts; the password is stored only if you
+  check **Store the password on this device**.
+- **Advanced options**: TLS mode (pinning, TOFU, internal CA), exclusive
+  access, **Sign in with your company account (SSO)** and the SSO provider CA.
+- **Company central server**: sign in once and pick a machine from the list.
+  On a domain-joined computer with Kerberos enabled, the sign in uses your
+  Windows (or Linux domain) session, with no password.
+- File explorer and file transfer (when the server allows them).
+
+Rendering uses OpenGL (glow) by default; set `OPENVNC_RENDERER=wgpu` to use
+wgpu instead.
+
+### Command line (`openvnc`)
+
+The password never goes on the command line: use the `OPENVNC_PASSWORD`
+variable or `--password-stdin`.
+
 ```sh
+openvnc info host:1                                  # server information
+openvnc screenshot host:1 -o screen.png              # saves the framebuffer as PNG
+openvnc type host:1 --at 100,100 "text"              # clicks at 100,100 and types
+openvnc native host:5901 -o screen.png               # native protocol (QUIC, falls back to TCP)
+openvnc native host:5901 --transport tcp -o s.png    # forces TCP+TLS
+openvnc native host:5901 --sso                       # OIDC SSO: shows a URL and a code
+openvnc central-login https://central.corp.local:8443 --ca ca.pem
+openvnc native pc-01 --central https://central.corp.local:8443 --central-ca ca.pem -o s.png
+```
+
+Connection options common to `info`, `screenshot`, `type` and `native`:
+
+| Option | Effect |
+|---|---|
+| `--password-stdin` | reads the password from the first line of standard input |
+| `--user NAME` | user name (directory account, or paired device id `dev-...`) |
+| `--tls` | requires VeNCrypt (TLS 1.3), no downgrade to plaintext |
+| `--pin SHA256` | pins the certificate fingerprint (implies `--tls`) |
+| `--tofu-accept` | trust on first use: records a new host in `known_hosts` |
+| `--tofu` | uses `known_hosts` without accepting new hosts |
+| `--ca PEM` | extra CA to validate the certificate |
+| `--exclusive` | asks for exclusive access (disconnects other clients) |
+| `--timeout SECS` | total timeout, default 45 (covers the 30 s approval window) |
+
+Run `openvnc <command> --help` for the full list.
+
+## Configuring the server
+
+### Configuration file
+
+`openvnc-server` reads a TOML file. Without `--config`, it uses the
+`OPENVNC_CONFIG` variable and then the default path:
+
+| System | Default path |
+|---|---|
+| Windows | `%ProgramData%\OpenVNC\openvnc.toml` |
+| Linux | `/etc/openvnc/openvnc.toml` |
+| macOS | `/Library/Application Support/OpenVNC/openvnc.toml` |
+
+Every key is optional and the defaults are safe: loopback only, view only, a
+synthetic test screen instead of the real one, no password-less access.
+Unknown keys are rejected, so a typo stops the server with a clear error. On
+Windows, prefer editing through **OpenVNC Config**, which also adjusts the
+firewall and restarts the service.
+
+A typical configuration for a machine on the internal network:
+
+```toml
+listen = "0.0.0.0:5900"           # RFB (classic VNC clients)
+native_listen = "0.0.0.0:5901"    # native protocol (QUIC + TCP/TLS)
+capture = "native"                # real screen (default: "test-pattern")
+view_only = false                 # accept keyboard and mouse
+require_tls = true                # offer only TLS (VeNCrypt / native)
+password_hash = "$argon2id$..."   # from: openvnc-server hash-password
+allowed_networks = ["10.0.0.0/8"] # or lan_only = true
+ask_before_accept = true          # the local user approves each session
+max_clients = 2
+```
+
+### Main keys
+
+| Key | Default | Description |
+|---|---|---|
+| `listen` | `127.0.0.1:5900` | RFB listen address |
+| `native_listen` | off | native protocol address (QUIC and TCP/TLS on the same port) |
+| `capture` | `test-pattern` | `native` captures the real screen |
+| `view_only` | `true` | ignore client keyboard and mouse |
+| `max_fps`, `max_clients` | `30`, `8` | frame rate and simultaneous clients |
+| `name` | `OpenVNC` | desktop name shown to clients |
+| `state_dir` | per user | certificate, paired devices, audit log, replay cache |
+| `tls`, `require_tls` | `false` | offer TLS, or offer only TLS |
+| `tls_cert`, `tls_key`, `tls_names` | self-signed | certificate from your CA, or SAN names of the generated one |
+| `password_hash` | none | Argon2id hash of the remote access password |
+| `password_env` | `OPENVNC_PASSWORD` | variable holding a plaintext password |
+| `password_protected` | none | DPAPI-encrypted password for legacy VNC Auth clients (Windows) |
+| `admin_password_hash` | none | protects the settings and "Stop the server" in the tray |
+| `pairing`, `devices` | off | paired device authentication (requires TLS) |
+| `allow_no_auth` | `false` | no password (loopback only) |
+| `allow_attended` | `false` | no password, but the local user must accept on the spot |
+| `ask_before_accept` | `false` | the local user approves every session |
+| `idle_timeout_secs` | `60` | ends idle sessions (60 to 3600) |
+| `lan_only`, `allowed_networks` | off, empty | accepted networks |
+| `files_send`, `files_receive` | `false` | allow file transfer in each direction |
+| `files_dir`, `files_max_mb`, `files_root` | Downloads, 1024, whole disk | receiving folder, size limit, explorer root |
+| `audit_log` | `<state_dir>/audit.log` | JSON lines audit log |
+| `auth_command`, `auth_timeout_secs` | none, 10 | external authentication program |
+| `oidc_*` | none | OIDC SSO (see the enterprise manual) |
+| `central_*`, `require_central` | none | central server integration |
+
+The full reference, with every key, is in
+[servers/reference/src/config.rs](servers/reference/src/config.rs).
+
+### Server commands
+
+```sh
+openvnc-server --config openvnc.toml              # runs with a file
+openvnc-server --listen 0.0.0.0:5900 --capture native --require-tls
+openvnc-server hash-password                      # reads a password on stdin, prints the Argon2id hash
+openvnc-server protect-password                   # Windows: DPAPI-encrypts a password for password_protected
+openvnc-server fingerprint                        # SHA-256 of the TLS certificate (generates it if needed)
+openvnc-server pair add "Alice laptop"            # pairs a device and shows its token once
+openvnc-server pair list
+openvnc-server pair revoke dev-...
+```
+
+Command line flags (`--listen`, `--capture`, `--max-fps`, `--tls`,
+`--require-tls`, `--pairing`, `--native`, `--state-dir`, `--tray`) override the
+file.
+
+### Running the server
+
+- **Windows**: the installer runs it as the **OpenVNCServer** service. Use
+  `sc.exe query|stop|start OpenVNCServer`. Logs are in
+  `C:\ProgramData\OpenVNC\logs`. Details in
+  [docs/enterprise.md, section 7](docs/enterprise.md#7-windows-service).
+- **Linux and macOS**: run `openvnc-server --config <file>` inside the graphical
+  session that will be shared (screen capture needs access to the display).
+  Use your desktop's autostart, or a user-level service (for example a
+  `systemd --user` unit), to start it at login.
+
+## Security
+
+- Classic VNC (RFB without VeNCrypt) is **not encrypted** and VNC Auth uses
+  only the first 8 characters of the password. Use `require_tls = true` on the
+  server, and `--tls`, `--pin`, `--tofu` or `--ca` on the client. With legacy
+  viewers on untrusted networks, use an SSH tunnel:
+
+  ```sh
+  ssh -L 5901:localhost:5901 user@server
+  openvnc screenshot localhost:1 -o screen.png
+  ```
+
+- Never expose the ports to the internet: use a VPN for outside access, plus
+  `allowed_networks` and the system firewall.
+- Prefer `password_hash`, paired devices, `auth_command` or the central server
+  over a shared plaintext password.
+
+Threat model and details: [docs/security.md](docs/security.md). To report a
+vulnerability, follow [SECURITY.md](SECURITY.md).
+
+## Enterprise and Active Directory
+
+Two dedicated manuals cover corporate deployments step by step:
+
+- **[Active Directory manual](docs/manual-active-directory.md)**: AD login
+  through the central server (LDAPS, group mapping, UPN, Kerberos SSO with SPN
+  and keytab), AD login directly on each machine with `auth_command`, and
+  rollout with GPO.
+- **[Enterprise services manual](docs/manual-enterprise.md)**: central server
+  deployment, OIDC SSO, strict central mode, the Windows service, auditing and
+  SIEM, network restrictions and the production checklist.
+
+Reference documents: [docs/central.md](docs/central.md) (central server) and
+[docs/enterprise.md](docs/enterprise.md) (server features for enterprises).
+
+## Building from source
+
+Requires stable Rust 1.85 or newer.
+
+```sh
+cargo build --workspace --release
 cargo test --workspace
-cargo run -p openvnc-desktop                      # graphical client
-cargo run -p openvnc-cli -- info host:1           # server info
-cargo run -p openvnc-cli -- screenshot host:1 -o screen.png
+cargo run -p openvnc-desktop                        # graphical client
+cargo run -p openvnc-cli -- info host:1             # command line client
+cargo run -p openvnc-server -- --capture native     # server
 ```
-Requires stable Rust (MSRV 1.80). Addresses: `host:N` = display (port 5900+N), `host::port` = explicit port.
-The password comes from `OPENVNC_PASSWORD` or `--password-stdin` (never from an argument).
 
-## Security: use an SSH tunnel
-Legacy VNC is **not encrypted** and VNC Auth (DES) is weak; the clients warn about this. On untrusted networks:
+Packages and installers (output in `dist/`, see
+[packaging/README.md](packaging/README.md)):
+
 ```sh
-ssh -L 5901:localhost:5901 user@server
-openvnc screenshot localhost:1 -o screen.png
-openvnc type localhost:1 --at 100,100 "text"   # clicks and types (input test)
+make all        # Windows, Linux, macOS and Android
+make linux      # a single platform: windows, linux, macos, android
 ```
 
-## Supported in v0.1
-RFB 3.3/3.7/3.8 · None and VNC Auth security · Raw, CopyRect, Hextile, ZRLE encodings · keyboard/mouse/clipboard (Latin-1) · reconnect with backoff.
-Fuzzing: `cd fuzz && cargo +nightly fuzz run rfb_feed` (targets `rfb_feed`, `codecs`).
+Fuzzing: `cd fuzz && cargo +nightly fuzz run rfb_feed` (targets `rfb_feed`,
+`codecs`).
+
+## Documentation
+
+| Document | Topic |
+|---|---|
+| [docs/manual-active-directory.md](docs/manual-active-directory.md) | Active Directory integration manual |
+| [docs/manual-enterprise.md](docs/manual-enterprise.md) | Enterprise services manual |
+| [docs/central.md](docs/central.md) | Central server reference |
+| [docs/enterprise.md](docs/enterprise.md) | Enterprise features of the server |
+| [docs/security.md](docs/security.md) | Security model |
+| [docs/compatibility.md](docs/compatibility.md) | Tested VNC servers and viewers |
+| [docs/architecture.md](docs/architecture.md), [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture |
+| [docs/protocol-rfb.md](docs/protocol-rfb.md), [docs/protocol-native.md](docs/protocol-native.md), [PROTOCOL.md](PROTOCOL.md) | Protocols |
+| [docs/abi/c-api.md](docs/abi/c-api.md) | C ABI for other languages |
+| [docs/ROADMAP.md](docs/ROADMAP.md), [PLAN.md](PLAN.md) | Roadmap |
 
 ## Contributing
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).
+Every change goes in through a pull request against `main`; CI runs
+automatically on the pull request and only tests (nothing is published).
+Releases are generated only when a pull request is merged into `main`.
 
 ## License
+
 [Apache-2.0](LICENSE).

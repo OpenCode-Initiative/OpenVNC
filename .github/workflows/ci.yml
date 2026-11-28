@@ -1,13 +1,17 @@
 name: CI
 
-# Automatic only on push to main (the merge of a PR). On PRs, CI is manual:
-# Actions > CI > Run workflow, picking the PR branch (or
-# `gh workflow run CI --ref my-branch`). The checks stay on the branch commit
-# and unlock the merge.
+# Test-only pipeline. It runs only on pull requests open against main: it
+# lints, builds and tests everything, but publishes nothing (no release, no
+# release candidate, no uploaded artifacts). Releases come only from the merge
+# of a PR into main (see release.yml).
 on:
-  push:
+  pull_request:
     branches: [main]
-  workflow_dispatch:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,26 +27,21 @@ defaults:
 
 jobs:
   lint:
-    # Conventional Commits: PR title (becomes the commit on squash) and branch commits
-    if: github.ref != 'refs/heads/main'
+    # Conventional Commits: PR title (becomes the commit on squash) and PR commits
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: PR title and commits
         env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.ref_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          BASE="$(git merge-base origin/main HEAD)"
-          PR_TITLE="$(gh pr list --head "$BRANCH" --base main --state open --json title -q '.[0].title' || true)"
-          if [ -n "$PR_TITLE" ]; then
-            PR_TITLE="$PR_TITLE" bash ci/release/lint-commits.sh --title
-          else
-            echo "::notice::no open PR for $BRANCH: validating only the commits"
-          fi
+          BASE="$(git merge-base "$BASE_SHA" HEAD)"
+          bash ci/release/lint-commits.sh --title
           bash ci/release/lint-commits.sh "$BASE" HEAD
           read -r VER LEVEL < <(bash ci/release/next-version.sh HEAD)
           echo "### On merge, the expected release is v$VER ($LEVEL)" >> "$GITHUB_STEP_SUMMARY"
@@ -103,16 +102,13 @@ jobs:
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: cargo install cargo-apk --version 0.10.0 --locked
-      - name: Build the APK
+      - name: Build the APK (test only, not uploaded)
         env:
           # the CI APK is for testing: no warnings as errors (NDK deps)
           RUSTFLAGS: ""
-        run: bash packaging/android/build.sh "$(cat VERSION)" dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OpenVNC-android-apk
-          path: dist/*.apk
-          if-no-files-found: error
+        run: |
+          bash packaging/android/build.sh "$(cat VERSION)" dist
+          ls dist/*.apk
 
   deny:
     runs-on: ubuntu-latest
