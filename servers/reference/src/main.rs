@@ -271,7 +271,11 @@ fn init_tracing(quiet: bool, config: Option<&std::path::Path>) {
             return;
         }
     }
-    tracing_subscriber::fmt().with_env_filter(filter()).init();
+    // stderr: o stdout fica so para a saida dos subcomandos (ex.: `fingerprint`)
+    tracing_subscriber::fmt()
+        .with_env_filter(filter())
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 /// Arquivo de log do servico/auxiliar; recomeca acima de 5 MB.
