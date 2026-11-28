@@ -18,3 +18,22 @@
 - Logs com `tracing`, sem dados sensíveis.
 
 Siga o [Código de Conduta](CODE_OF_CONDUCT.md).
+
+## Mensagens de commit e versionamento
+
+O projeto usa [Conventional Commits](https://www.conventionalcommits.org). A versao
+de cada release e calculada automaticamente a partir dos commits desde a ultima tag:
+
+| Commit | Exemplo | Versao |
+|---|---|---|
+| `fix`, `perf`, `refactor`, `docs`, `style`, `test`, `build`, `ci`, `chore`, `revert` | `fix(tls): rejeita pin invalido` | patch (0.8.1 para 0.8.2) |
+| `feat` | `feat(central): login por Kerberos` | minor (0.8.1 para 0.9.0) |
+| `!` apos o tipo, ou `BREAKING CHANGE:` no corpo | `feat(protocolo)!: novo handshake` | major (1.2.3 para 2.0.0; em 0.x sobe o minor) |
+
+- Formato: `tipo(escopo opcional): descricao`.
+- Em PRs com squash merge, o **titulo do PR** vira o commit e precisa seguir o padrao.
+  O workflow `Conventional Commits` valida titulo e commits.
+- Para validar localmente antes de commitar: `git config core.hooksPath .githooks`.
+- Para forcar uma versao especifica, altere o arquivo `VERSION` (vale se for maior que a calculada).
+- Ao chegar na `main` com o CI verde, o workflow `Release` gera os instaladores e publica a release.
+  Use `[skip release]` na mensagem para nao publicar.

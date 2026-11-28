@@ -1,0 +1,261 @@
+name: Release
+
+# Publicacao em producao: quando o CI termina com sucesso num push na main
+# (por exemplo, o merge de um PR), gera todos os instaladores, cria a tag
+# vX.Y.Z e publica a release no GitHub com os arquivos.
+#
+# Versao: Conventional Commits desde a ultima tag (ci/release/next-version.sh):
+#   feat -> minor, fix e demais -> patch, "!" ou "BREAKING CHANGE:" -> major
+#   (em 0.x a quebra sobe o minor). O arquivo VERSION, se maior, prevalece.
+# Para nao publicar um merge, coloque [skip release] na mensagem do commit.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       !contains(github.event.workflow_run.head_commit.message, '[skip release]'))
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: v
+        run: |
+          set -euo pipefail
+          read -r VER LEVEL < <(bash ci/release/next-version.sh HEAD)
+          SHA="$(git rev-parse HEAD)"
+          echo "versao: $VER ($LEVEL), commit $SHA"
+          echo "### Versao $VER ($LEVEL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - name: Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Instalador .exe
+        run: bash packaging/windows/build.sh "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - name: .tar.gz e .deb (container)
+        env:
+          ENGINE: docker
+        run: bash packaging/linux/build.sh "${{ needs.version.outputs.version }}" dist
+      - name: appimagetool
+        run: |
+          curl -fsSL -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /usr/local/bin/appimagetool
+      - name: .AppImage
+        run: bash packaging/linux/appimage.sh "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+      - name: .dmg universal (Apple Silicon + Intel)
+        env:
+          SRC: ${{ github.workspace }}
+          OUT: ${{ github.workspace }}/dist
+          ST: ${{ runner.temp }}/stage
+          UNIVERSAL: "1"
+        run: bash packaging/macos/build-dmg.sh "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+      - name: SDK e NDK do Android
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Versao do APK
+        run: sed -i -E '0,/^version = ".*"/s//version = "${{ needs.version.outputs.version }}"/' clients/android/Cargo.toml
+      - name: Chave de assinatura (se configurada)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 nao configurado: APK assinado com chave de depuracao"
+          fi
+      - name: .apk
+        run: bash packaging/android/build.sh "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  ios:
+    # So roda quando existir o cliente iOS e os segredos de assinatura da Apple.
+    needs: version
+    runs-on: macos-latest
+    env:
+      HAS_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - name: Verificar pre-requisitos
+        id: pre
+        run: |
+          if [ ! -d clients/ios ]; then
+            echo "::notice::cliente iOS (clients/ios) ainda nao existe: sem .ipa nesta release"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_CERT" != "true" ]; then
+            echo "::notice::segredos da Apple nao configurados: sem .ipa nesta release"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Certificado e perfil de provisionamento
+        if: steps.pre.outputs.ok == 'true'
+        env:
+          P12: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          P12_PASS: ${{ secrets.APPLE_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.APPLE_PROVISION_PROFILE_BASE64 }}
+        run: |
+          KC="$RUNNER_TEMP/build.keychain-db"; KP="$(openssl rand -hex 16)"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          echo "$P12" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KC"
+          security list-keychain -d user -s "$KC"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$PROFILE" | base64 -d > "$HOME/Library/MobileDevice/Provisioning Profiles/openvnc.mobileprovision"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.pre.outputs.ok == 'true'
+        with:
+          targets: aarch64-apple-ios
+      - name: .ipa
+        if: steps.pre.outputs.ok == 'true'
+        run: bash packaging/ios/build.sh "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        if: steps.pre.outputs.ok == 'true'
+        with:
+          name: pkg-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+
+  publish:
+    needs: [version, windows, linux, macos, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        run: cd dist && sha256sum * | tee SHA256SUMS.txt
+      - name: Tag e release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
+        run: |
+          set -euo pipefail
+          bash ci/release/notes.sh "$VER" "$SHA" > "$RUNNER_TEMP/notes.md"
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            echo "release v$VER ja existe: atualizando os arquivos"
+            gh release upload "v$VER" dist/* --clobber
+          else
+            gh release create "v$VER" dist/* --target "$SHA" \
+              --title "OpenVNC $VER" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          fi

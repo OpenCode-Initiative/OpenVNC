@@ -1,13 +1,33 @@
 #!/bin/bash
-# Uso: build-dmg.sh VERSAO   (codigo em ~/openvnc-build/src, saida em ~/openvnc-build/out)
+# Uso: build-dmg.sh VERSAO
+#   Padrao (Mac remoto): codigo em ~/openvnc-build/src, saida em ~/openvnc-build/out.
+#   Variaveis opcionais:
+#     SRC, OUT, ST   diretorios de codigo, saida e montagem
+#     UNIVERSAL=1    gera binarios universais (Apple Silicon + Intel) com lipo
 set -euo pipefail
 V="${1:?uso: build-dmg.sh VERSAO}"
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
-SRC="$HOME/openvnc-build/src"; OUT="$HOME/openvnc-build/out"; ST="$HOME/openvnc-build/stage"
+SRC="${SRC:-$HOME/openvnc-build/src}"; OUT="${OUT:-$HOME/openvnc-build/out}"; ST="${ST:-$HOME/openvnc-build/stage}"
+mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 cd "$SRC"
-cargo build --release -p openvnc-desktop -p openvnc-server -p openvnc-config
-R="$SRC/target/release"; rm -rf "$ST"; mkdir -p "$ST" "$OUT"
+PKGS=(-p openvnc-desktop -p openvnc-server -p openvnc-config)
+BINS="openvnc-desktop openvnc-server openvnc-config"
+TGT="${CARGO_TARGET_DIR:-$SRC/target}"
+if [ "${UNIVERSAL:-}" = 1 ]; then
+  ARCH=universal
+  cargo build --release --locked --target aarch64-apple-darwin "${PKGS[@]}"
+  cargo build --release --locked --target x86_64-apple-darwin "${PKGS[@]}"
+  R="$TGT/universal"; mkdir -p "$R"
+  for b in $BINS; do
+    lipo -create "$TGT/aarch64-apple-darwin/release/$b" "$TGT/x86_64-apple-darwin/release/$b" -output "$R/$b"
+  done
+else
+  ARCH=x86_64
+  cargo build --release "${PKGS[@]}"
+  R="$TGT/release"
+fi
+rm -rf "$ST"; mkdir -p "$ST"
 # icone .icns a partir do PNG da marca
 IS="$ST/openvnc.iconset"; mkdir -p "$IS"
 for s in 16 32 128 256 512; do
@@ -36,7 +56,7 @@ mk "OpenVNC Server" openvnc-server server
 mk "OpenVNC Config" openvnc-config config
 rm -f "$ST/openvnc.icns"
 ln -s /Applications "$ST/Applications"
-D="$OUT/OpenVNC-$V-macos-x86_64.dmg"; rm -f "$D"
+D="$OUT/OpenVNC-$V-macos-$ARCH.dmg"; rm -f "$D"
 hdiutil create -volname "OpenVNC $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
 hdiutil verify "$D" >/dev/null
 echo "$D"
