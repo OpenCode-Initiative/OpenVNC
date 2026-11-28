@@ -16,6 +16,9 @@ mod inputlock;
 mod lockout;
 mod native;
 mod tray;
+mod trayipc;
+#[cfg(windows)]
+mod winsvc;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
@@ -73,6 +76,12 @@ struct Cli {
     /// Mostra um icone na bandeja do sistema (Windows).
     #[arg(long)]
     tray: bool,
+    /// Uso interno: auxiliar lancado pelo servico na sessao do console.
+    #[arg(long, hide = true)]
+    session_helper: bool,
+    /// Uso interno: bandeja do modo servico, com o token do usuario.
+    #[arg(long, hide = true)]
+    tray_agent: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -92,6 +101,8 @@ enum Cmd {
     /// Le uma senha da entrada padrao e imprime cifrada com DPAPI da
     /// maquina (para `password_protected`).
     ProtectPassword,
+    /// Roda como servico do Windows (so pelo Gerenciador de Servicos).
+    Service,
 }
 
 #[derive(Subcommand, Debug)]
@@ -207,18 +218,108 @@ struct Shared {
     oidc: Option<openvnc_security::oidc::Verifier>,
 }
 
-fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+fn main() {
     let cli = Cli::parse();
-    let mut cfg = match &cli.config {
-        Some(p) => Config::from_toml(
-            &std::fs::read_to_string(p).with_context(|| format!("lendo {}", p.display()))?,
-        )?,
-        None => Config::default(),
+    if cli.tray_agent {
+        // bandeja do usuario no modo servico: nao le a configuracao nem
+        // escuta nada; so fala com o auxiliar pelo pipe
+        init_tracing(true, None);
+        #[cfg(windows)]
+        let r = trayipc::run_agent();
+        #[cfg(not(windows))]
+        let r: anyhow::Result<()> = Err(anyhow::anyhow!("--tray-agent so existe no Windows"));
+        if let Err(e) = r {
+            tracing::error!("bandeja do servico: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // servico e auxiliar nao tem console nem usuario olhando: log em arquivo
+    // e nunca caixa de mensagem
+    let quiet = matches!(cli.cmd, Some(Cmd::Service)) || cli.session_helper;
+    let path = config::resolve_config_path(
+        cli.config.clone(),
+        std::env::var_os(config::CONFIG_ENV),
+        config::system_config_path(),
+        |p| p.is_file(),
+    );
+    init_tracing(quiet, path.as_deref());
+    if let Err(e) = real_main(cli, path) {
+        let msg = format!("OpenVNC Server nao iniciou: {e:#}");
+        tracing::error!("{msg}");
+        eprintln!("{msg}");
+        #[cfg(windows)]
+        if !quiet {
+            winsvc::error_box(&msg);
+        }
+        std::process::exit(1);
+    }
+}
+
+/// Liga o log: console normalmente; em servico/auxiliar no Windows, em
+/// `logs\service.log` (ou `helper.log`) ao lado da configuracao.
+fn init_tracing(quiet: bool, config: Option<&std::path::Path>) {
+    let filter =
+        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    if quiet {
+        if let Some(f) = quiet_log_file(config) {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter())
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(f))
+                .init();
+            return;
+        }
+    }
+    tracing_subscriber::fmt().with_env_filter(filter()).init();
+}
+
+/// Arquivo de log do servico/auxiliar; recomeca acima de 5 MB.
+fn quiet_log_file(config: Option<&std::path::Path>) -> Option<std::fs::File> {
+    let dir = config
+        .and_then(|c| c.parent())
+        .map(|d| d.join("logs"))
+        .or_else(|| {
+            config::system_config_path()?
+                .parent()
+                .map(|d| d.join("logs"))
+        })?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let name = if std::env::args().any(|a| a == "--session-helper") {
+        "helper.log"
+    } else {
+        "service.log"
+    };
+    let file = dir.join(name);
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+        let _ = std::fs::rename(&file, dir.join(format!("{name}.old")));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .ok()
+}
+
+fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    if matches!(cli.cmd, Some(Cmd::Service)) {
+        #[cfg(windows)]
+        return winsvc::run_service(path);
+        #[cfg(not(windows))]
+        anyhow::bail!("o subcomando `service` so existe no Windows (use systemd/launchd)");
+    }
+    let mut cfg = match &path {
+        Some(p) => {
+            tracing::info!(config = %p.display(), "usando configuracao");
+            Config::from_toml(
+                &std::fs::read_to_string(p).with_context(|| format!("lendo {}", p.display()))?,
+            )
+            .with_context(|| format!("configuracao {}", p.display()))?
+        }
+        None => {
+            tracing::info!("nenhum arquivo de configuracao encontrado; usando padroes");
+            Config::default()
+        }
     };
     if let Some(l) = cli.listen {
         cfg.listen = l;
@@ -256,7 +357,7 @@ fn main() -> anyhow::Result<()> {
             println!("{}", dpapi::protect(read_stdin_secret()?.as_bytes())?);
             return Ok(());
         }
-        None => {}
+        Some(Cmd::Service) | None => {}
     }
     let mut password = cfg.resolve_password();
     if password.is_none() {
@@ -265,14 +366,27 @@ fn main() -> anyhow::Result<()> {
         }
     }
     cfg.validate(&password)?;
+    if cfg.require_central {
+        // so ticket do central: a senha configurada nunca e oferecida
+        password = None;
+    }
 
-    if cli.tray && !single_instance() {
+    #[cfg(windows)]
+    if cli.session_helper {
+        // auxiliar do servico: segue a area de trabalho de entrada (login,
+        // UAC) e nao disputa o mutex da bandeja com instancias do usuario
+        openvnc_platform::windesk::set_follow_input_desktop(true);
+    }
+    if cli.tray && !cli.session_helper && !single_instance() {
         tracing::warn!("ja existe um OpenVNC Server com bandeja rodando; saindo");
         return Ok(());
     }
     let rt = tokio::runtime::Runtime::new()?;
-    let tray = cli.tray;
+    // o auxiliar SYSTEM nunca mostra interface, mesmo com --tray
+    let tray = cli.tray && !cli.session_helper;
+    let helper = cli.session_helper;
     let admin = cfg.admin_password_hash.is_some();
+    let outbox = cfg.state_dir().join("outbox");
     rt.block_on(async move {
         let listener = TcpListener::bind(cfg.listen).await?;
         tracing::info!(addr = %listener.local_addr()?, capture = ?cfg.capture, "escutando");
@@ -280,6 +394,18 @@ fn main() -> anyhow::Result<()> {
         if tray {
             tray::spawn(listener.local_addr()?.port(), cfg.name.clone(), admin);
         }
+        if helper {
+            tray::set_helper_mode();
+            #[cfg(windows)]
+            trayipc::serve_helper(trayipc::HelperInfo {
+                name: cfg.name.clone(),
+                port: listener.local_addr()?.port(),
+                admin,
+                outbox,
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = outbox;
         run(listener, cfg, password).await
     })
 }
@@ -361,6 +487,7 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
 
 /// Sobe captura, entrada e aceita conexoes para sempre.
 async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> anyhow::Result<()> {
+    let password = password.filter(|_| !cfg.require_central);
     let capture: Box<dyn ScreenCapture> = match cfg.capture {
         CaptureKind::TestPattern => {
             let (w, h) = cfg.test_pattern_size;
@@ -386,7 +513,8 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     } else {
         None
     };
-    let devices = cfg.pairing.then(|| DeviceStore::new(cfg.devices_path()));
+    let devices =
+        (cfg.pairing && !cfg.require_central).then(|| DeviceStore::new(cfg.devices_path()));
     let audit = Arc::new(match cfg.audit_path() {
         Some(p) => AuditLog::open(&p)?,
         None => AuditLog::disabled(),
@@ -467,6 +595,15 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             shared.audit.record(
                 "rejected",
                 &[("peer", &peer.to_string()), ("reason", "lan_only")],
+            );
+            continue;
+        }
+        if shared.cfg.require_central {
+            // RFB nao transporta ticket do central: so o protocolo nativo
+            tracing::warn!(%peer, "require_central: RFB recusado");
+            shared.audit.record(
+                "rejected",
+                &[("peer", &peer.to_string()), ("reason", "require_central")],
             );
             continue;
         }
@@ -1434,6 +1571,29 @@ mod tests {
         assert!(log.contains("\"device_auth\""), "{log}");
         assert!(log.contains("revoked"), "{log}");
         assert!(log.contains("bad_token"), "{log}");
+    }
+
+    /// require_central: a senha certa e recusada no RFB e a recusa vai
+    /// para a auditoria (sem a senha).
+    #[tokio::test]
+    async fn require_central_recusa_senha() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.native_listen = Some("127.0.0.1:0".parse().unwrap());
+        cfg.oidc_issuer = Some("https://central.exemplo".into());
+        cfg.oidc_client_id = Some("openvnc".into());
+        cfg.central_machine_id = Some("m-1".into());
+        cfg.require_central = true;
+        let fp = identity(&cfg).unwrap().fingerprint();
+        let addr = start(cfg, Some("certa")).await;
+        let cc = CConfig {
+            password: Some(Password::new("certa")),
+            ..Default::default()
+        };
+        assert!(tls_session(addr, fp, cc).await.is_err());
+        let log = std::fs::read_to_string(dir.path().join("audit.log")).unwrap();
+        assert!(log.contains("\"reason\":\"require_central\""), "{log}");
+        assert!(!log.contains("certa"), "senha vazou na auditoria");
     }
 
     /// Ponta a ponta: 5 senhas erradas bloqueiam o IP, inclusive a senha

@@ -4,9 +4,12 @@
 //! emite tickets curtos (JWT ES256) que os servidores OpenVNC conferem como
 //! tokens OIDC. So fala HTTPS, com CA propria.
 
+mod ad;
 mod api;
 mod config;
 mod http;
+mod negotiate;
+mod net;
 mod pki;
 mod store;
 mod token;
@@ -610,6 +613,8 @@ fn serve(cfg: Config) -> Result<()> {
         );
         log.record("central_start", &[("listen", &l.local_addr()?.to_string())]);
         let sem = Arc::new(tokio::sync::Semaphore::new(max));
+        let nets = app.cfg.networks.clone();
+        let denied = Arc::new(net::DenyLog::new(20, Duration::from_secs(60)));
         loop {
             let (tcp, peer) = match l.accept().await {
                 Ok(x) => x,
@@ -619,6 +624,24 @@ fn serve(cfg: Config) -> Result<()> {
                     continue;
                 }
             };
+            // allowed_networks: antes do TLS (nem handshake para fora da faixa)
+            if !nets.allows(peer.ip()) {
+                drop(tcp);
+                let ip = net::canonical(peer.ip()).to_string();
+                match denied.note() {
+                    net::DenyNote::Log => {
+                        log.record("central_net_denied", &[("ip", &ip)]);
+                    }
+                    net::DenyNote::LogWithSuppressed(n) => {
+                        log.record(
+                            "central_net_denied",
+                            &[("ip", &ip), ("suppressed", &n.to_string())],
+                        );
+                    }
+                    net::DenyNote::Skip => {}
+                }
+                continue;
+            }
             let Ok(permit) = sem.clone().try_acquire_owned() else {
                 drop(tcp);
                 continue;
@@ -627,9 +650,17 @@ fn serve(cfg: Config) -> Result<()> {
             let app = app.clone();
             tokio::spawn(async move {
                 let _permit = permit;
+                let t = Duration::from_secs(10);
                 let fut = async {
-                    let mut s = acceptor.accept(tcp).await.ok()?;
-                    let resp = match http::read_request(&mut s, peer.ip()).await {
+                    // handshake e leitura com teto proprio; o tratamento (que
+                    // pode consultar o AD) tem o limite do [ldap] timeout
+                    let read = async {
+                        let mut s = acceptor.accept(tcp).await.ok()?;
+                        let r = http::read_request(&mut s, peer.ip()).await;
+                        Some((s, r))
+                    };
+                    let (mut s, r) = tokio::time::timeout(t, read).await.ok()??;
+                    let resp = match r {
                         Ok(req) => {
                             let app = app.clone();
                             tokio::task::spawn_blocking(move || {
@@ -642,9 +673,12 @@ fn serve(cfg: Config) -> Result<()> {
                         }
                         Err(code) => http::Response::error(code, "requisicao invalida"),
                     };
-                    http::write_response(&mut s, &resp).await.ok()
+                    tokio::time::timeout(t, http::write_response(&mut s, &resp))
+                        .await
+                        .ok()?
+                        .ok()
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(10), fut).await;
+                let _ = tokio::time::timeout(Duration::from_secs(180), fut).await;
             });
         }
         #[allow(unreachable_code)]

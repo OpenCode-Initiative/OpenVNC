@@ -2,8 +2,13 @@
 //! conectados e oferece atalhos para o cliente, as configuracoes, o envio de
 //! arquivos e parar o servidor. Tambem pergunta ao usuario local se aceita
 //! uma conexao (`ask_before_accept`).
+//!
+//! No modo servico do Windows ha dois papeis: o auxiliar (SYSTEM, sem
+//! interface) pergunta pela bandeja do usuario via [`crate::trayipc`]; o
+//! agente (`--tray-agent`, token do usuario) mostra o icone, os menus e as
+//! perguntas, e le com o proprio token o arquivo a enviar.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -18,6 +23,43 @@ struct Info {
     admin: bool,
 }
 static INFO: OnceLock<Info> = OnceLock::new();
+/// Este processo e o agente da bandeja do modo servico.
+static AGENT: AtomicBool = AtomicBool::new(false);
+/// Este processo e o auxiliar SYSTEM: perguntas vao pelo pipe.
+static HELPER: AtomicBool = AtomicBool::new(false);
+
+/// Marca o processo como auxiliar SYSTEM (sem interface propria).
+pub fn set_helper_mode() {
+    HELPER.store(true, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+fn is_agent() -> bool {
+    AGENT.load(Ordering::Relaxed)
+}
+
+/// Agente da bandeja: interface do usuario ligada ao auxiliar pelo pipe.
+#[cfg(windows)]
+pub fn run_agent_ui() -> Result<(), String> {
+    AGENT.store(true, Ordering::Relaxed);
+    imp::run()
+}
+
+/// Pergunta do agente (texto ja sanitizado) com o mesmo prazo de sempre.
+#[cfg(windows)]
+pub fn ask_dialog(label: &str) -> bool {
+    imp::ask(label, ASK_TIMEOUT)
+}
+
+/// Envio habilitado (no agente, segundo o auxiliar).
+#[cfg(windows)]
+fn send_enabled() -> bool {
+    if is_agent() {
+        crate::trayipc::remote_status().is_some_and(|s| s.send)
+    } else {
+        crate::files::sending_enabled()
+    }
+}
 
 /// Tempo para o usuario local responder; sem resposta, a conexao e negada.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,11 +78,22 @@ pub fn spawn(port: u16, name: String, admin: bool) {
 }
 
 fn tooltip() -> String {
+    #[cfg(windows)]
+    if AGENT.load(Ordering::Relaxed) {
+        return match crate::trayipc::remote_status() {
+            Some(s) => status_text(&s.name, s.port, s.clients as usize),
+            None => "OpenVNC Server: aguardando o servico".to_string(),
+        };
+    }
     let (name, port) = INFO
         .get()
         .map(|i| (i.name.as_str(), i.port))
         .unwrap_or(("", 0));
-    let c = match CLIENTS.load(Ordering::Relaxed) {
+    status_text(name, port, CLIENTS.load(Ordering::Relaxed))
+}
+
+fn status_text(name: &str, port: u16, clients: usize) -> String {
+    let c = match clients {
         0 => "nenhum cliente".to_string(),
         1 => "1 cliente conectado".to_string(),
         n => format!("{n} clientes conectados"),
@@ -64,6 +117,10 @@ pub fn who_label(user: &str, peer: &str) -> String {
 /// Pergunta ao usuario local se aceita a conexao de `peer`. Nega se ninguem
 /// responder em 30 s ou se nao houver como perguntar.
 pub async fn ask_accept(peer: &str) -> bool {
+    if HELPER.load(Ordering::Relaxed) {
+        // auxiliar SYSTEM: nunca abre janela; pergunta a bandeja do usuario
+        return crate::trayipc::ask_with(&crate::trayipc::ASKS, peer, ASK_TIMEOUT).await;
+    }
     let peer = peer.to_string();
     let task = tokio::task::spawn_blocking(move || imp::ask(&peer, ASK_TIMEOUT));
     matches!(task.await, Ok(true))
@@ -215,7 +272,7 @@ pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<App
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
-    use super::{tooltip, INFO};
+    use super::{is_agent, send_enabled, tooltip, INFO};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::time::Duration;
@@ -385,7 +442,7 @@ mod imp {
                 let b = w("Configuracoes...");
                 AppendMenuW(menu, MF_STRING, ID_CONFIG, b.as_ptr());
                 let s = w("Enviar arquivo ao cliente...");
-                let flags = if crate::files::sending_enabled() {
+                let flags = if send_enabled() {
                     MF_STRING
                 } else {
                     MF_STRING | MF_GRAYED
@@ -418,6 +475,20 @@ mod imp {
                             open(&p, "");
                         }
                     }
+                    ID_SEND if is_agent() => {
+                        // o arquivo e lido aqui, com o token do usuario, e
+                        // so o conteudo vai ao auxiliar
+                        if let Some(f) = pick_file(hwnd) {
+                            std::thread::spawn(move || match crate::trayipc::send_file(&f) {
+                                Ok(0) => info(
+                                    null_mut(),
+                                    "Nenhum cliente conectado recebe arquivos agora.",
+                                ),
+                                Ok(_) => {}
+                                Err(e) => info(null_mut(), &format!("Envio falhou: {e}")),
+                            });
+                        }
+                    }
                     ID_SEND => {
                         if let Some(f) = pick_file(hwnd) {
                             let n = crate::files::offer_file(f);
@@ -427,8 +498,9 @@ mod imp {
                         }
                     }
                     ID_EXIT => {
-                        if INFO.get().is_some_and(|i| i.admin) {
-                            // a senha de administracao e conferida pelo app
+                        if is_agent() || INFO.get().is_some_and(|i| i.admin) {
+                            // modo servico ou senha de administracao: quem
+                            // para e o app (confere a senha e o servico)
                             if let Some(p) = sibling("openvnc-config.exe") {
                                 open(&p, "--stop");
                             }
@@ -630,7 +702,7 @@ mod imp {
     }
 
     pub fn run() -> Result<(), String> {
-        let _ = super::tooltip;
+        let _ = (super::tooltip, &super::AGENT);
         Err("so no Windows".into())
     }
 }

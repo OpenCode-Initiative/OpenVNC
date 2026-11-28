@@ -6,8 +6,9 @@
 # Na instalacao: gera a config base (so se nao existir, sem senha: quem define
 # e o assistente "OpenVNC Configuracoes"), restringe a pasta de dados a
 # Administradores e SYSTEM, gera o certificado TLS, libera as portas no
-# firewall e cria a tarefa agendada que inicia o servidor no logon. O servidor roda na sessao do usuario (nao como servico),
-# porque um servico fica na sessao 0, que nao tem acesso a tela.
+# firewall e cria o servico OpenVNCServer (LocalSystem, inicio automatico).
+# O servico fica na sessao 0, sem tela: ele lanca um auxiliar na sessao do
+# console, que alcanca a area de trabalho, a tela de login e o UAC.
 param(
     [switch]$Install,
     [switch]$Uninstall,
@@ -19,7 +20,8 @@ $Data = Join-Path $env:ProgramData 'OpenVNC'
 $State = Join-Path $Data 'state'
 $Config = Join-Path $Data 'openvnc.toml'
 $Cred = Join-Path $Data 'credenciais.txt'
-$Task = 'OpenVNC Server'
+$Task = 'OpenVNC Server'   # tarefa agendada das versoes anteriores
+$Svc = 'OpenVNCServer'
 $Rule = 'OpenVNC Server'
 
 # UTF-8 sem BOM (o Windows PowerShell 5.1 grava BOM, que o TOML rejeita)
@@ -28,6 +30,10 @@ function Write-Utf8([string]$Path, [Parameter(ValueFromPipeline)][string]$Text) 
 }
 
 if ($Uninstall) {
+    if (Get-Service $Svc -ErrorAction SilentlyContinue) {
+        sc.exe stop $Svc | Out-Null
+        sc.exe delete $Svc | Out-Null
+    }
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
     Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -82,17 +88,28 @@ if (-not $SetupDone) {
         -RemoteAddress LocalSubnet | Out-Null
 }
 
-# conhost --headless: console sem janela, na sessao interativa do usuario
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" `
-    -Argument "--headless `"$server`" --config `"$Config`" --tray" -WorkingDirectory $Data
-$trigger = New-ScheduledTaskTrigger -AtLogOn
-$principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-544' -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Principal $principal `
-    -Settings $settings -Force | Out-Null
+# versoes anteriores iniciavam o servidor por tarefa agendada no logon
+Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+
+# servico do sistema; o auxiliar na sessao do console mostra a bandeja
+$bin = "`"$server`" service --config `"$Config`""
+if (Get-Service $Svc -ErrorAction SilentlyContinue) {
+    sc.exe stop $Svc | Out-Null
+    sc.exe config $Svc binPath= $bin start= auto | Out-Null
+} else {
+    sc.exe create $Svc binPath= $bin start= auto DisplayName= 'OpenVNC Server' | Out-Null
+}
+if ($LASTEXITCODE -ne 0) { throw "sc.exe nao configurou o servico $Svc (codigo $LASTEXITCODE)" }
+sc.exe description $Svc 'Acesso remoto OpenVNC: tela, teclado e mouse desta maquina.' | Out-Null
+# reinicia sozinho em falha: 5 s, 30 s, 60 s; zera a contagem apos 1 dia
+sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
+
+# permite que o servico gere Ctrl+Alt+Del (SendSAS): 1 = servicos
+$Pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+New-ItemProperty -Path $Pol -Name SoftwareSASGeneration -PropertyType DWord -Value 1 -Force | Out-Null
+
 Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+# o servico so sobe depois do assistente (setup_done = true)
 if ($SetupDone) {
-    Start-ScheduledTask -TaskName $Task
+    sc.exe start $Svc | Out-Null
 }

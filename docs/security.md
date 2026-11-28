@@ -23,6 +23,10 @@
 | Explorador de arquivos | Caminhos absolutos, sem `..`, NUL, controle, UNC ou prefixo de dispositivo; canonicalizados e confinados a `files_root` (quando definido); links simbólicos nunca seguidos na escrita e na exclusão; listar e baixar exigem `files_send`, criar, renomear, enviar e apagar exigem `files_receive`; cada operação auditada (`fs_list`, `fs_download`, `fs_upload`, `fs_mkdir`, `fs_rename`, `fs_delete`) |
 | Bloqueio de entrada local | Só com permissão de controle (sessão sem `view_only`); ganchos de baixo nível que descartam só eventos físicos; liberado ao fim da sessão, na queda da conexão, após 10 s sem tráfego e por guarda `Drop`; auditado (`input_lock`/`input_unlock`) |
 | Segredos em repouso | senha local guardada como hash (`password_hash`) ou protegida por DPAPI no Windows (`password_protected`); tokens de pareamento só como SHA-256 |
+| Servidor central e AD | Login no AD só por LDAPS com certificado verificado (CA interna configurável); senha vazia recusada antes do bind; filtros e DNs escapados (RFC 4515 e 4514); grupos aninhados (`1.2.840.113556.1.4.1941`); conta desabilitada, bloqueada, expirada ou com troca de senha obrigatória recusada; status e grupos revalidados a cada ticket (cache curto); AD fora do ar responde 503 (falha fechada); `allowed_networks` no central recusa antes do TLS |
+| Kerberos | `POST /api/login/negotiate` só aceita Kerberos (NTLM e trocas em várias etapas recusados), cabeçalho até 64 KiB, nome do usuário tirado do contexto de segurança; cliente só envia token por `https://`, exige autenticação mútua e não delega a credencial |
+| Só o central | `require_central` no host: só ticket do central (senha local, pareamento, `auth_command` e OIDC direto recusados); RFB sem ticket é fechado e auditado |
+| Serviço do Windows | Serviço como LocalSystem; o auxiliar de captura e entrada roda como SYSTEM na sessão do console sem nenhuma janela; a bandeja roda com o token do usuário logado e fala com o auxiliar por pipe local com DACL restrita; sem bandeja, `ask_before_accept` nega |
 
 ## Acessos: quem pode entrar e como
 
@@ -33,7 +37,8 @@
    - senha local do servidor (usuário `openvnc`);
    - token de dispositivo pareado (`pair add`, revogável com `pair revoke`);
    - usuário e senha da empresa via `auth_command`;
-   - SSO OIDC (`id_token` por código de dispositivo, só no protocolo nativo, exige TLS).
+   - SSO OIDC (`id_token` por código de dispositivo, só no protocolo nativo, exige TLS);
+   - ticket do servidor central (ES256, 120 s, amarrado à máquina, com `jti`), obtido com usuário e senha do AD ou com a conta da sessão (Kerberos). Com `require_central`, só esta.
 5. **Aprovação:** `ask_before_accept` (quando ativo).
 6. **Permissões da sessão:** `view_only`, `files_send`, `files_receive`.
 
@@ -58,7 +63,7 @@ A opção **Bloquear mouse e teclado do computador remoto** (barra do cliente, o
 - Windows: ganchos `WH_KEYBOARD_LL`/`WH_MOUSE_LL` que descartam eventos não injetados. Não usa `BlockInput`.
 - **Ctrl+Alt+Del sempre funciona** (o Windows não deixa bloquear essa sequência), então quem está na máquina sempre consegue recuperá-la.
 - Liberação automática: ao desmarcar, ao encerrar a sessão, na queda da conexão, após 10 s sem tráfego do cliente (o cliente envia um ping a cada 3 s enquanto bloqueado) e quando o processo do servidor termina.
-- Só funciona quando o servidor roda na sessão do usuário (bandeja). Como serviço na sessão 0 os ganchos não alcançam a área de trabalho do usuário.
+- Precisa de um processo na sessão do usuário: a bandeja (`--tray`) ou, no serviço do Windows, o auxiliar que o serviço lança na sessão do console. Um processo preso na sessão 0 não alcança a área de trabalho do usuário.
 - Linux e macOS: responde "não suportado".
 
 ## Eventos de auditoria
@@ -68,7 +73,10 @@ Lista completa e integração com SIEM em [enterprise.md](enterprise.md#5-log-de
 ## Limitações conhecidas
 
 - VNC Auth (DES) considera só os 8 primeiros caracteres da senha, usa chave de 56 bits e não cifra o tráfego. Mantenha desligada (é o padrão onde há opção de configuração) e use `password_hash` ou `auth_command`; ligue só para clientes VNC legados, em rede confiável.
-- SSO OIDC só no protocolo nativo; sem tíquete Kerberos/GSSAPI nem SAML direto; ver as pontes em [enterprise.md](enterprise.md#sso-oidc-saml-entra-id-okta-keycloak).
+- SSO OIDC só no protocolo nativo; sem SAML direto; ver as pontes em [enterprise.md](enterprise.md#sso-oidc-saml-entra-id-okta-keycloak). Kerberos só pelo servidor central ([central.md](central.md#active-directory-e-kerberos)).
+- No serviço do Windows o auxiliar roda como SYSTEM: o explorador de arquivos e a transferência alcançam todo o disco. Use `files_root`, ou desligue `files_send`/`files_receive`, nas máquinas onde isso não for aceitável.
+- `require_central` fecha toda conexão RFB (o RFB não carrega ticket): use o cliente OpenVNC no protocolo nativo.
+- O host guarda os `jti` usados só em memória: reiniciar permite reuso de um ticket ainda válido (mantenha `ticket_ttl` baixo).
 
 ## SSO OIDC: reuso de token entre hosts
 

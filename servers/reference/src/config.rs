@@ -133,6 +133,12 @@ pub struct Config {
     pub central_secret: Option<String>,
     /// Variavel de ambiente com o segredo da maquina.
     pub central_secret_env: Option<String>,
+    /// Modo corporativo estrito: so entra quem traz ticket do servidor
+    /// central (OIDC do central com `central_machine_id`). Senha VNC,
+    /// `password_hash`, pareamento, `auth_command`, sem senha e o RFB
+    /// classico sao recusados (e auditados). Exige `oidc_issuer`,
+    /// `oidc_client_id` e `central_machine_id`.
+    pub require_central: bool,
 }
 
 /// Usuario do X509Plain que autentica com a senha de acesso remoto.
@@ -188,6 +194,7 @@ impl Default for Config {
             central_url: None,
             central_secret: None,
             central_secret_env: None,
+            require_central: false,
         }
     }
 }
@@ -312,6 +319,33 @@ impl Config {
                 "`password` em texto puro no arquivo de configuracao: prefira `password_hash` (gere com `openvnc-server hash-password`) e remova a senha do arquivo"
             );
         }
+        if self.require_central {
+            if self.oidc_issuer.is_none() || self.oidc_client_id.is_none() {
+                anyhow::bail!(
+                    "require_central exige oidc_issuer (URL do servidor central) e oidc_client_id"
+                );
+            }
+            if self.central_machine_id.is_none() {
+                anyhow::bail!(
+                    "require_central exige central_machine_id (id desta maquina no central)"
+                );
+            }
+            if self.allow_no_auth || self.allow_attended {
+                anyhow::bail!(
+                    "require_central nao combina com allow_no_auth nem allow_attended (so ticket do central)"
+                );
+            }
+            if password.is_some()
+                || self.password_hash.is_some()
+                || self.password_protected.is_some()
+                || self.pairing
+                || self.ext_auth().is_some()
+            {
+                tracing::warn!(
+                    "require_central ligado: senha, password_hash, pareamento e auth_command configurados serao recusados"
+                );
+            }
+        }
         for n in &self.allowed_networks {
             parse_cidr(n).ok_or_else(|| anyhow::anyhow!("allowed_networks: CIDR invalido: {n}"))?;
         }
@@ -383,6 +417,53 @@ impl Config {
     }
 }
 
+/// Variavel de ambiente que aponta o arquivo de configuracao quando o
+/// servidor roda sem `-c`.
+pub const CONFIG_ENV: &str = "OPENVNC_CONFIG";
+
+/// Caminho padrao do arquivo de configuracao da maquina.
+pub fn system_config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        Some(base.join("OpenVNC").join("openvnc.toml"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from(
+            "/Library/Application Support/OpenVNC/openvnc.toml",
+        ))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some(PathBuf::from("/etc/openvnc/openvnc.toml"))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+/// Escolhe o arquivo de configuracao: `-c` > `OPENVNC_CONFIG` (mesmo que
+/// nao exista, para o erro aparecer) > padrao da maquina, se existir.
+/// `None` = usar `Config::default()`. Funcao pura para os testes.
+pub fn resolve_config_path(
+    cli: Option<PathBuf>,
+    env: Option<std::ffi::OsString>,
+    system: Option<PathBuf>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(p) = cli {
+        return Some(p);
+    }
+    if let Some(e) = env.filter(|e| !e.is_empty()) {
+        return Some(PathBuf::from(e));
+    }
+    system.filter(|p| exists(p))
+}
+
 /// `a.b.c.d/n` ou `x::/n` (sem `/n` = endereco unico).
 fn parse_cidr(s: &str) -> Option<(std::net::IpAddr, u8)> {
     let (a, n) = match s.trim().split_once('/') {
@@ -424,6 +505,81 @@ fn cidr_contains(cidr: &str, ip: std::net::IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_path_precedence() {
+        let cli = Some(PathBuf::from("cli.toml"));
+        let env = Some(std::ffi::OsString::from("env.toml"));
+        let sys = Some(PathBuf::from("sys.toml"));
+        let sim = |_: &std::path::Path| true;
+        let nao = |_: &std::path::Path| false;
+        assert_eq!(
+            resolve_config_path(cli.clone(), env.clone(), sys.clone(), sim),
+            cli
+        );
+        assert_eq!(
+            resolve_config_path(None, env.clone(), sys.clone(), nao),
+            Some(PathBuf::from("env.toml")),
+            "OPENVNC_CONFIG vale mesmo sem o arquivo (erro visivel)"
+        );
+        assert_eq!(
+            resolve_config_path(None, Some("".into()), sys.clone(), sim),
+            sys,
+            "variavel vazia e ignorada"
+        );
+        assert_eq!(resolve_config_path(None, None, sys.clone(), sim), sys);
+        assert_eq!(resolve_config_path(None, None, sys, nao), None);
+        assert_eq!(resolve_config_path(None, None, None, sim), None);
+    }
+
+    #[test]
+    fn system_config_path_por_plataforma() {
+        let p = system_config_path().unwrap();
+        assert!(p.ends_with("openvnc.toml"), "{}", p.display());
+        #[cfg(windows)]
+        assert!(p.ends_with(r"OpenVNC\openvnc.toml"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(p, PathBuf::from("/etc/openvnc/openvnc.toml"));
+    }
+
+    fn central_cfg() -> Config {
+        Config {
+            require_tls: true,
+            native_listen: Some("127.0.0.1:0".parse().unwrap()),
+            oidc_issuer: Some("https://central.exemplo".into()),
+            oidc_client_id: Some("openvnc".into()),
+            central_machine_id: Some("m-1".into()),
+            require_central: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn require_central_validacao() {
+        // completo: valido mesmo sem nenhum metodo local
+        central_cfg().validate(&None).unwrap();
+        // senha configurada: carrega (sera recusada em tempo de conexao)
+        central_cfg().validate(&Some("x".into())).unwrap();
+        let mut c = central_cfg();
+        c.central_machine_id = None;
+        let e = c.validate(&None).unwrap_err().to_string();
+        assert!(e.contains("central_machine_id"), "{e}");
+        let mut c = central_cfg();
+        c.oidc_issuer = None;
+        c.oidc_client_id = None;
+        let e = c.validate(&None).unwrap_err().to_string();
+        assert!(e.contains("require_central exige oidc_issuer"), "{e}");
+        let mut c = central_cfg();
+        c.allow_no_auth = true;
+        assert!(c.validate(&None).is_err());
+        let mut c = central_cfg();
+        c.allow_attended = true;
+        assert!(c.validate(&None).is_err());
+        // o padrao continua desligado
+        assert!(!Config::default().require_central);
+        let c = Config::from_toml("require_central = true").unwrap();
+        assert!(c.require_central);
+    }
 
     #[test]
     fn allowed_networks_cidr() {

@@ -57,6 +57,8 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   R: Integer;
 begin
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop OpenVNCServer', '', SW_HIDE, ewWaitUntilTerminated, R);
+  Sleep(2000);
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN "OpenVNC Server"', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM openvnc-server.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
   Result := '';

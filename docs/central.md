@@ -89,18 +89,34 @@ segredo nunca vai para o log).
 
 ## Clientes
 
-Desktop: marque **Servidor central da empresa**, informe URL, CA (opcional),
-usuario e senha, clique em uma maquina da lista.
+Desktop: marque **Servidor central da empresa**, informe URL e CA
+(opcional). Numa maquina do dominio com o `[kerberos]` ligado no central, o
+cliente mostra "Conectado como EMPRESA\fulano" e **Entrar** usa a conta da
+sessao (SSPI no Windows, cache Kerberos via GSSAPI no Linux), sem pedir
+senha. **Usar outra conta** volta para usuario e senha. Depois clique em
+uma maquina da lista.
 
 CLI:
 
 ```sh
+# conta da sessao (Kerberos), sem senha
+openvnc central-login https://central:8443 --ca ca.pem
+# usuario e senha
 OPENVNC_CENTRAL_PASSWORD=... openvnc central-login https://central:8443 --user alice --ca ca.pem
 openvnc native pc-01 --central https://central:8443 --central-ca ca.pem --user alice -o tela.png
 ```
 
-Sem a variavel, a senha e pedida no terminal (`--password-stdin` le uma
-linha da entrada padrao).
+Sem `--user`, a CLI tenta o Kerberos com a conta da sessao; `--no-kerberos`
+desliga essa tentativa. Com `--user` e sem a variavel, a senha e pedida no
+terminal (`--password-stdin` le uma linha da entrada padrao).
+
+Kerberos no cliente: so por `https://`, sempre com autenticacao mutua (o
+login falha se a resposta do central nao provar a identidade do servico),
+sem NTLM e sem delegar a credencial. No Linux, sem ticket valido
+(`klist` vazio), rode `kinit` ou faca login no dominio; a biblioteca
+`libgssapi_krb5.so.2` (pacote `libgssapi-krb5-2` ou `krb5-libs`) precisa
+estar instalada. O celular nao tem conta de dominio: continua com usuario
+e senha.
 
 ## API
 
@@ -109,6 +125,7 @@ linha da entrada padrao).
 | GET | `/.well-known/openid-configuration`, `/jwks` | descoberta OIDC e chave ES256 |
 | GET | `/ca.pem`, `/health` | CA e saude |
 | POST | `/api/login` | `{"user","password"}` devolve `session` |
+| POST | `/api/login/negotiate` | Kerberos, `Authorization: Negotiate` (ver abaixo) |
 | GET | `/api/machines` | catalogo (Bearer sessao) |
 | POST | `/api/ticket` | `{"machine"}` devolve `ticket` (403 sem concessao) |
 | POST | `/api/audit` | ndjson, `Authorization: Machine <id> <segredo>` |
@@ -124,6 +141,117 @@ Falhas de login seguidas geram bloqueio progressivo em tres chaves:
 Na pagina `/device` o usuario primeiro informa o codigo; so entao ve a
 maquina alvo e o `client_id` do pedido e precisa marcar a confirmacao
 antes de aprovar. Nunca aprove um codigo que voce nao iniciou.
+
+## Active Directory e Kerberos
+
+### Rede permitida
+
+```toml
+allowed_networks = ["10.0.0.0/8", "192.168.10.0/24", "fd00::/8"]
+```
+
+Conexões de IPs fora das faixas são fechadas logo no `accept`, antes do
+handshake TLS. Cada recusa gera o evento `central_net_denied` na
+auditoria, com limite de frequência (os excedentes são contados em
+`suppressed`). Lista vazia aceita qualquer rede.
+
+### `[ldap]`: login com usuário e senha do AD
+
+```toml
+# local_users = true   # padrão: false quando há [ldap] (ligue só para uma conta de emergência)
+
+[ldap]
+url = "ldaps://dc01.empresa.local:636"     # só ldaps:// (ldap:// e StartTLS são recusados)
+domain = "empresa.local"
+netbios = "EMPRESA"
+base_dn = "DC=empresa,DC=local"
+ca_file = "ca-interna.pem"                  # opcional; sem ele, raízes do sistema
+bind_dn = "svc-openvnc@empresa.local"       # conta de serviço, só leitura
+bind_password_env = "OPENVNC_LDAP_PASSWORD" # a senha fica na variável, nunca no arquivo
+group_cache_ttl = 300                       # segundos; 0 = consulta o AD sempre
+timeout = 5                                 # segundos por operação (1 a 20)
+
+[[ldap.group_map]]
+ad_group = "CN=Suporte N1,OU=Grupos,DC=empresa,DC=local"
+group = "suporte"
+
+[[ldap.group_map]]
+ad_group = "CN=Admins OpenVNC,OU=Grupos,DC=empresa,DC=local"
+group = "admins"
+admin = true
+```
+
+- O usuário pode digitar `maria`, `maria@empresa.local` ou `EMPRESA\maria`.
+  A identidade canônica é `maria@empresa.local` (minúsculas) e o nome
+  exibido é `EMPRESA\maria`.
+- A senha é conferida por bind da própria conta. Senha vazia é recusada
+  antes de qualquer conexão (no AD ela viraria bind anônimo).
+- Status e grupos são lidos pela conta de serviço, com grupos aninhados
+  (`memberOf:1.2.840.113556.1.4.1941:`). Os DNs do `group_map` são
+  comparados sem diferença de maiúsculas. Quem não cai em nenhum grupo
+  mapeado é recusado (`sem_grupo`).
+- Contas desabilitadas, bloqueadas, expiradas ou com troca de senha
+  obrigatória são recusadas (`desabilitada`, `bloqueada`, `expirada`,
+  `senha_expirada`).
+- A cada sessão usada e a cada ticket emitido a conta é revalidada (com o
+  cache de `group_cache_ttl`). Se o AD estiver fora do ar, o acesso é
+  negado (HTTP 503) e a auditoria registra `ad_indisponivel`.
+- Concessões aceitam `group:<grupo do central>` e também
+  `user:maria@empresa.local`.
+- Os bloqueios progressivos valem também para o AD (chave pela identidade
+  canônica).
+- A auditoria de login registra `user`, `display`, `ip`, `via`
+  (`local`, `ldap` ou `kerberos`), `flow` (`api` ou `device`), `result` e
+  `reason`. A senha nunca é registrada.
+
+Conta de serviço: crie um usuário comum (por exemplo `svc-openvnc`), sem
+privilégios além de leitura do diretório, senha longa e sem expiração
+interativa. Não use uma conta administrativa.
+
+### `[kerberos]`: login sem senha (`POST /api/login/negotiate`)
+
+```toml
+[kerberos]
+enabled = true
+realm = "EMPRESA.LOCAL"
+spn = "HTTP/central.empresa.local"
+keytab = "/etc/openvnc/central.keytab"  # só Linux; no Windows vale a conta do serviço
+```
+
+Exige `[ldap]` (status e grupos vêm do AD). O cliente envia
+`Authorization: Negotiate <token>` com corpo vazio ou `{}`. Respostas:
+
+- 200 com o mesmo JSON de `/api/login` mais `display`, e
+  `WWW-Authenticate: Negotiate <token>` quando há autenticação mútua;
+- 401 com `WWW-Authenticate: Negotiate` e `{"error"}` em falha; NTLM ou
+  troca em várias etapas recebe "apenas Kerberos e aceito";
+- 404 quando o Kerberos não está ligado.
+
+Registre o SPN na conta de serviço que roda o central:
+
+```bat
+setspn -S HTTP/central.empresa.local EMPRESA\svc-openvnc
+```
+
+No Linux, gere a keytab no AD com `ktpass` (ou no próprio Linux com
+`msktutil`) e restrinja a permissão:
+
+```sh
+ktpass -princ HTTP/central.empresa.local@EMPRESA.LOCAL -mapuser EMPRESA\svc-openvnc \
+  -crypto AES256-SHA1 -ptype KRB5_NT_PRINCIPAL -pass * -out central.keytab
+# ou: msktutil --create --service HTTP/central.empresa.local --keytab /etc/openvnc/central.keytab --enctypes 0x18
+chown openvnc:openvnc /etc/openvnc/central.keytab && chmod 600 /etc/openvnc/central.keytab
+```
+
+Cuidados:
+
+- **Relógio**: o Kerberos recusa tickets com diferença maior que 5 minutos.
+  Sincronize o central com o NTP do domínio.
+- **Criptografia**: habilite só AES (marque "Esta conta oferece suporte a
+  criptografia AES 256" na conta de serviço) e desative RC4 por GPO.
+- **Replay**: a biblioteca Kerberos (SSPI ou MIT krb5) mantém o cache de
+  replay; além disso o token só vale dentro de TLS.
+- O cabeçalho aceita token de até 64 KiB em base64 válido.
 
 ## Limitacoes
 

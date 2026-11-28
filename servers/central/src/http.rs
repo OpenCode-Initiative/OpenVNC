@@ -5,8 +5,9 @@ use std::net::IpAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Limite do cabecalho.
-pub const MAX_HEAD: usize = 16 * 1024;
+/// Limite do cabecalho (cabe um token Negotiate de 64 KiB, que em base64
+/// ocupa 87.384 bytes).
+pub const MAX_HEAD: usize = 96 * 1024;
 /// Limite do corpo.
 pub const MAX_BODY: usize = 256 * 1024;
 
@@ -58,6 +59,8 @@ pub struct Response {
     pub ctype: &'static str,
     /// Corpo.
     pub body: Vec<u8>,
+    /// Cabecalhos extras (ex.: `WWW-Authenticate`).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl Response {
@@ -67,6 +70,7 @@ impl Response {
             status,
             ctype: "application/json",
             body: v.to_string().into_bytes(),
+            headers: Vec::new(),
         }
     }
 
@@ -75,12 +79,19 @@ impl Response {
         Self::json(status, &serde_json::json!({ "error": msg }))
     }
 
+    /// Acrescenta um cabecalho.
+    pub fn with_header(mut self, name: &'static str, value: String) -> Self {
+        self.headers.push((name, value));
+        self
+    }
+
     /// Pagina HTML.
     pub fn html(status: u16, body: String) -> Self {
         Self {
             status,
             ctype: "text/html; charset=utf-8",
             body: body.into_bytes(),
+            headers: Vec::new(),
         }
     }
 
@@ -90,6 +101,7 @@ impl Response {
             status,
             ctype,
             body: body.into_bytes(),
+            headers: Vec::new(),
         }
     }
 }
@@ -105,6 +117,9 @@ fn reason(s: u16) -> &'static str {
         413 => "Payload Too Large",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
         _ => "Error",
     }
 }
@@ -252,6 +267,12 @@ pub async fn write_response<S: AsyncWrite + Unpin>(s: &mut S, r: &Response) -> s
             "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; \
              form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n",
         );
+    }
+    for (k, v) in &r.headers {
+        // valor sem CR/LF (impede injecao de cabecalho)
+        if !v.contains(['\r', '\n']) {
+            h.push_str(&format!("{k}: {v}\r\n"));
+        }
     }
     h.push_str("\r\n");
     s.write_all(h.as_bytes()).await?;

@@ -37,6 +37,8 @@ pub struct Session {
     pub user: String,
     /// Validade, em segundos.
     pub expires_in: u64,
+    /// Nome para exibir (`EMPRESA\fulano`), quando o central informa.
+    pub display: Option<String>,
 }
 
 impl std::fmt::Debug for Session {
@@ -95,19 +97,55 @@ impl Central {
             .map_err(|e| api_err("login", e))?
             .into_json()
             .map_err(|e| Error(format!("login: {e}")))?;
-        let token = v
-            .get("session")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error("login: resposta sem sessao".into()))?;
-        Ok(Session {
-            token: Zeroizing::new(token.to_owned()),
-            user: v
-                .get("user")
-                .and_then(Value::as_str)
-                .unwrap_or(user)
-                .to_owned(),
-            expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(0),
-        })
+        session_from_json(&v, user, "login")
+    }
+
+    /// Autentica com a conta da sessao do sistema (Kerberos via SPNEGO, sem
+    /// senha). Erro se o central nao aceitar Kerberos; veja
+    /// [`Central::login_negotiate_opt`] para distinguir esse caso.
+    pub fn login_negotiate(&self) -> Result<Session, Error> {
+        self.login_negotiate_opt()?
+            .ok_or_else(|| Error("login Kerberos: servidor central sem Kerberos".into()))
+    }
+
+    /// Como [`Central::login_negotiate`], mas `Ok(None)` quando o central
+    /// nao tem Kerberos (HTTP 404 ou 501): o cliente cai para usuario e
+    /// senha sem alarde.
+    pub fn login_negotiate_opt(&self) -> Result<Option<Session>, Error> {
+        let host = crate::negotiate::spn_host(&self.base)?;
+        let mut ctx = crate::negotiate::ClientContext::new(&host)?;
+        let token = ctx
+            .step(None)?
+            .ok_or_else(|| Error("login Kerberos: SSPI/GSSAPI nao gerou token".into()))?;
+        let r = self
+            .agent
+            .post(&format!("{}/api/login/negotiate", self.base))
+            .set(
+                "Authorization",
+                &format!("Negotiate {}", crate::negotiate::encode(&token)),
+            )
+            .send_json(serde_json::json!({}));
+        let resp = match r {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404 | 501, _)) => return Ok(None),
+            Err(e) => return Err(api_err("login Kerberos", e)),
+        };
+        // autenticacao mutua: o token do servidor conclui o contexto
+        if let Some(t) = resp
+            .header("WWW-Authenticate")
+            .and_then(crate::negotiate::parse_www_authenticate)
+        {
+            ctx.step(Some(&t))?;
+        }
+        if !ctx.is_complete() {
+            return Err(Error(
+                "login Kerberos: servidor nao confirmou a identidade (autenticacao mutua)".into(),
+            ));
+        }
+        let v: Value = resp
+            .into_json()
+            .map_err(|e| Error(format!("login Kerberos: {e}")))?;
+        session_from_json(&v, "", "login Kerberos").map(Some)
     }
 
     fn bearer(s: &Session) -> String {
@@ -182,6 +220,21 @@ impl Central {
     }
 }
 
+/// Sessao a partir da resposta de `/api/login` ou `/api/login/negotiate`.
+fn session_from_json(v: &Value, user: &str, what: &str) -> Result<Session, Error> {
+    let token = v
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error(format!("{what}: resposta sem sessao")))?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    Ok(Session {
+        token: Zeroizing::new(token.to_owned()),
+        user: s("user").unwrap_or_else(|| user.to_owned()),
+        expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(0),
+        display: s("display").filter(|d| !d.is_empty()),
+    })
+}
+
 /// Interpreta a resposta de `/api/machines`.
 pub fn parse_machines(v: &Value) -> Vec<Machine> {
     v.get("machines")
@@ -230,5 +283,25 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].port, 5901);
         assert_eq!(m[0].perms, vec!["view", "control"]);
+    }
+
+    #[test]
+    fn sessao_do_login() {
+        let v = serde_json::json!({"session": "abc", "user": "fulano", "expires_in": 600,
+            "display": r"EMPRESA\fulano"});
+        let s = session_from_json(&v, "", "login").unwrap();
+        assert_eq!(s.user, "fulano");
+        assert_eq!(s.display.as_deref(), Some(r"EMPRESA\fulano"));
+        assert!(!format!("{s:?}").contains("abc"));
+        assert!(session_from_json(&serde_json::json!({}), "x", "login").is_err());
+        let s = session_from_json(&serde_json::json!({"session": "t"}), "x", "login").unwrap();
+        assert_eq!((s.user.as_str(), s.display), ("x", None));
+    }
+
+    #[test]
+    fn negotiate_rejeita_ip() {
+        let c = Central::new("https://10.0.0.5:8443", None).unwrap();
+        let e = c.login_negotiate().unwrap_err();
+        assert!(e.0.contains("IP"), "{e}");
     }
 }

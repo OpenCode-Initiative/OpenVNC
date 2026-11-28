@@ -193,6 +193,7 @@ impl ScreenCapture for GdiCapture {
 #[derive(Debug, Default)]
 pub struct SendInputInjector {
     buttons: u8,
+    sas: crate::windesk::SasDetector,
 }
 
 impl SendInputInjector {
@@ -285,6 +286,11 @@ fn keysym_to_vk(ks: u32) -> Option<(u16, bool)> {
 
 impl InputInjector for SendInputInjector {
     fn key(&mut self, ev: KeyEvent) -> Result<()> {
+        crate::windesk::sync_thread_desktop();
+        // Ctrl+Alt+Del nao passa por SendInput: pede o SAS ao Windows
+        if self.sas.on_key(ev) && crate::windesk::send_sas() {
+            return Ok(());
+        }
         let up = if ev.down { 0 } else { KEYEVENTF_KEYUP };
         if let Some((vk, ext)) = keysym_to_vk(ev.keysym) {
             // SAFETY: MapVirtualKeyW sem pre-condicoes.
@@ -322,6 +328,7 @@ impl InputInjector for SendInputInjector {
     }
 
     fn pointer(&mut self, ev: PointerEvent) -> Result<()> {
+        crate::windesk::sync_thread_desktop();
         // coordenadas RFB sao relativas a area virtual capturada, que e
         // exatamente o espaco 0..65535 de MOUSEEVENTF_VIRTUALDESK
         // Com um monitor so, desloca para a posicao dele na area virtual

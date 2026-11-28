@@ -377,6 +377,13 @@ async fn run_session(
 /// Metodos de autenticacao oferecidos pela configuracao.
 fn methods(sh: &Shared) -> Vec<u8> {
     let mut m = Vec::new();
+    // require_central: so o ticket do servidor central
+    if sh.cfg.require_central {
+        if sh.oidc.is_some() {
+            m.push(auth_method::OIDC);
+        }
+        return m;
+    }
     if sh.password.is_some() || sh.cfg.password_hash.is_some() || sh.cfg.ext_auth().is_some() {
         m.push(auth_method::PASSWORD);
     }
@@ -429,6 +436,17 @@ fn check_auth(
     secret: &[u8],
 ) -> Result<(String, SessionPerms), String> {
     if !methods(sh).contains(&method) {
+        if sh.cfg.require_central {
+            sh.audit.record(
+                "rejected",
+                &[
+                    ("peer", peer),
+                    ("reason", "require_central"),
+                    ("method", &method.to_string()),
+                ],
+            );
+            return Err("metodo nao permitido: require_central so aceita ticket do central".into());
+        }
         return Err("metodo nao permitido".into());
     }
     if method == auth_method::OIDC {

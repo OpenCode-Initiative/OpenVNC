@@ -128,6 +128,14 @@ pub fn valid_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
 }
 
+/// Identidade canonica do AD: `usuario@dominio`, minusculas.
+pub fn is_ad_identity(s: &str) -> bool {
+    valid_name(s)
+        && s.split_once('@')
+            .is_some_and(|(u, d)| !u.is_empty() && d.contains('.') && !d.contains('@'))
+        && !s.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 /// Interpreta `view,control,...`.
 pub fn parse_perms(s: &str) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
@@ -164,7 +172,14 @@ impl Store {
     /// Permissoes efetivas: uniao das concessoes do usuario e dos grupos
     /// dele. `None`: sem acesso (ou usuario/maquina inexistente/desativado).
     pub fn effective(&self, user: &str, machine: &str) -> Option<Effective> {
-        let u = self.users.get(user).filter(|u| !u.disabled)?;
+        self.users.get(user).filter(|u| !u.disabled)?;
+        self.effective_for(user, &self.groups_of(user), machine)
+    }
+
+    /// Permissoes efetivas de uma identidade ja autenticada (local ou AD)
+    /// com os grupos do central dela. Grupos que nao existem no banco sao
+    /// ignorados.
+    pub fn effective_for(&self, user: &str, groups: &[String], machine: &str) -> Option<Effective> {
         self.machines.get(machine)?;
         let mut perms: BTreeSet<String> = BTreeSet::new();
         let mut ask = None;
@@ -172,7 +187,7 @@ impl Store {
         for g in self.grants.iter().filter(|g| g.machine == machine) {
             let hit = match g.subject.split_once(':') {
                 Some(("user", n)) => n == user,
-                Some(("group", n)) => u.groups.contains(n) && self.groups.contains(n),
+                Some(("group", n)) => groups.iter().any(|g| g == n) && self.groups.contains(n),
                 _ => false,
             };
             if !hit {
@@ -235,6 +250,8 @@ impl Store {
     ) -> Result<()> {
         match subject.split_once(':') {
             Some(("user", n)) if self.users.contains_key(n) => {}
+            // identidade do AD (`usuario@dominio`): nao fica em `users`
+            Some(("user", n)) if is_ad_identity(n) => {}
             Some(("group", n)) if self.groups.contains(n) => {}
             _ => bail!("sujeito inexistente: {subject}"),
         }
@@ -315,6 +332,39 @@ mod tests {
             .grant("user:zeca", "pc-01", parse_perms("view").unwrap(), None)
             .is_err());
         assert!(parse_perms("view,root").is_err());
+        // identidade do AD: grant direto e grupos vindos do mapeamento
+        s.grant(
+            "user:maria@empresa.local",
+            "pc-01",
+            parse_perms("clipboard").unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(s
+            .grant(
+                "user:Maria@Empresa.local",
+                "pc-01",
+                parse_perms("view").unwrap(),
+                None
+            )
+            .is_err());
+        let e = s
+            .effective_for("maria@empresa.local", &[], "pc-01")
+            .unwrap();
+        assert_eq!(e.perms, vec!["view", "clipboard"]);
+        let e = s
+            .effective_for(
+                "jose@empresa.local",
+                &["suporte".into(), "fantasma".into()],
+                "pc-01",
+            )
+            .unwrap();
+        assert_eq!(e.perms, vec!["view", "control"]);
+        assert_eq!(
+            s.effective_for("jose@empresa.local", &["fantasma".into()], "pc-01"),
+            None
+        );
+        assert_eq!(s.effective_for("maria@empresa.local", &[], "pc-99"), None);
         assert!(parse_perms("").is_err());
     }
 
