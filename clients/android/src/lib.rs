@@ -10,6 +10,47 @@ mod desktop;
 #[allow(unused_imports)]
 use desktop::{explorer, transfer};
 
+/// Connection link (`openvnc://enroll?...`) that opened the app, if any.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+fn launch_link(app: &winit::platform::android::activity::AndroidApp) -> Option<String> {
+    use jni::objects::{JObject, JString};
+
+    /// `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`
+    const FROM_HISTORY: i32 = 0x0010_0000;
+
+    // SAFETY: `vm_as_ptr` is the JavaVM of this process, valid while it runs
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    // SAFETY: `activity_as_ptr` is a reference to the running Activity, owned
+    // by android-activity; `JObject` does not delete it when dropped
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let link = env.with_local_frame(8, |env| -> jni::errors::Result<Option<String>> {
+        let intent = env
+            .call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[])?
+            .l()?;
+        // reopening from the recent apps list must not import the link again
+        if intent.is_null()
+            || env.call_method(&intent, "getFlags", "()I", &[])?.i()? & FROM_HISTORY != 0
+        {
+            return Ok(None);
+        }
+        let data = env
+            .call_method(&intent, "getDataString", "()Ljava/lang/String;", &[])?
+            .l()?;
+        if data.is_null() {
+            return Ok(None);
+        }
+        let data = JString::from(data);
+        let text: String = env.get_string(&data)?.into();
+        Ok(Some(text))
+    });
+    if link.is_err() {
+        let _ = env.exception_clear();
+    }
+    link.ok().flatten()
+}
+
 /// Entry point called by `android-activity` (NativeActivity).
 #[cfg(target_os = "android")]
 // `no_mangle` counts as unsafe_code: the symbol must have exactly this
@@ -24,6 +65,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     }
     let _ = tracing_subscriber::fmt().with_ansi(false).try_init();
 
+    let link = launch_link(&app);
     let kb = app.clone();
     let opts = eframe::NativeOptions {
         android_app: Some(app),
@@ -58,7 +100,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         }
         [px(r.top), px(h - r.bottom), px(r.left), px(w - r.right)]
     });
-    if let Err(e) = desktop::run_mobile(opts, hook) {
+    if let Err(e) = desktop::run_mobile(opts, hook, link) {
         tracing::error!("OpenVNC: {e}");
     }
 }

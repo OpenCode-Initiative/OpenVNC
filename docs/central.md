@@ -62,6 +62,7 @@ openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view 
 openvnc-central -c central.toml revoke --user carol --machine pc-01
 openvnc-central -c central.toml grants
 openvnc-central -c central.toml audit --limit 100
+openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
 ```
 
 Permissions: `view` (required to open the session), `control` (keyboard and
@@ -69,6 +70,33 @@ mouse), `files` (file transfer), `clipboard` (reserved).
 `--ask true|false` overrides the local approval by whoever is at the machine.
 `--fingerprint` is the output of `openvnc-server -c s.toml fingerprint`; the
 client pins TLS to it.
+
+## Connection sheet (QR code)
+
+To give someone access (for example IT support), grant it and print a sheet:
+
+```sh
+openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
+```
+
+Open the file in a browser and print it. It has two columns: on the left, the
+data to type by hand (central server address, user, machine, CA download
+address and fingerprint); on the right, only the QR code. `--machine` is
+optional. For a local user the command requires an existing grant; an Active
+Directory account is only checked at sign-in, and the command says so.
+
+On the phone, with OpenVNC installed, scan the code with the camera and open
+the link. The app shows the server, user, machine and CA fingerprint and asks
+for confirmation. It then saves the sign-in profile (and the CA, used only by
+that profile) and opens the sign-in form. The person types the password and
+taps **Connect to** the machine. On a computer, paste the link in **Side menu**,
+**Add from a connection link**.
+
+The sheet and the link carry no password, ticket or secret: reading them gives
+no access without the company password. They do reveal user, server and machine
+names, so deliver them to the person, not to a public place. The address comes
+from `issuer`, which must be reachable from the phone (including over VPN, if
+needed). The command records `admin_sheet` in the audit log.
 
 ## Machine server configuration
 
@@ -313,6 +341,11 @@ Precautions:
 ## Limitations
 
 - No web administration page (CLI only).
+- Connection link: the app only reads it when it starts. If OpenVNC is already
+  open, close it and scan again. Some camera apps do not open `openvnc://`
+  links; use another QR code reader.
+- Typing the sheet by hand on a phone does not work with the central server's
+  private CA, because the app needs the certificate file: use the QR code.
 - The machine server stores used `jti` values on disk
   (`<state_dir>/oidc-replay`, with expiry and cleanup): restarting does not allow
   reuse. If the file cannot be read or written, the ticket is rejected.

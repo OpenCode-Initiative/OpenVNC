@@ -4,11 +4,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod catalog;
+mod drawer;
+mod enroll;
 pub(crate) mod explorer;
 mod hud;
 mod input;
 mod keybar;
 mod native;
+mod profiles;
+mod secret;
 pub(crate) mod transfer;
 
 use std::sync::Arc;
@@ -25,7 +29,9 @@ fn main() -> eframe::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     // `openvnc-desktop [host]` connects directly (password via OPENVNC_PASSWORD)
-    let target = std::env::args().nth(1);
+    let mut target = std::env::args().nth(1);
+    // a connection link instead of a host: ask before saving it
+    let link = target.take_if(|t| t.starts_with("openvnc:"));
     // With a host on the command line the default is the native renderer (softbuffer,
     // ~12 MB); OPENVNC_RENDERER=glow|wgpu goes back to the egui GUI.
     let renderer = std::env::var("OPENVNC_RENDERER").unwrap_or_default();
@@ -60,6 +66,9 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             ui_style(&cc.egui_ctx);
             let mut app = App::new();
+            if let Some(l) = link {
+                app.open_link(&l);
+            }
             if let Some(t) = target {
                 app.host = t;
                 if let Ok(p) = std::env::var("OPENVNC_PASSWORD") {
@@ -304,7 +313,11 @@ pub type MobileHook = Box<dyn FnMut(&egui::Context) -> [f32; 4]>;
 /// (`clients/android`): opens the connection screen with the virtual mouse on and
 /// calls `hook` every frame (e.g. to show the on-screen keyboard).
 #[allow(dead_code)]
-pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Result<()> {
+pub fn run_mobile(
+    opts: eframe::NativeOptions,
+    hook: MobileHook,
+    link: Option<String>,
+) -> eframe::Result<()> {
     struct Mobile {
         app: App,
         hook: MobileHook,
@@ -362,6 +375,10 @@ pub fn run_mobile(opts: eframe::NativeOptions, hook: MobileHook) -> eframe::Resu
             let mut app = App::new();
             app.touchpad = true;
             app.mobile = true;
+            app.drawer.open = false;
+            if let Some(l) = link {
+                app.open_link(&l);
+            }
             Ok(Box::new(Mobile { app, hook }))
         }),
     )
@@ -416,6 +433,12 @@ struct App {
     central: CentralUi,
     /// Saved connections.
     cat: CatalogUi,
+    /// Side menu with the saved connections and directory profiles.
+    drawer: drawer::Drawer,
+    /// Saved directory sign-in profiles.
+    prof: drawer::ProfileUi,
+    /// Connection link import.
+    enroll: enroll::EnrollUi,
 }
 
 /// Saved connections state.
@@ -432,8 +455,8 @@ struct CatalogUi {
     paste: String,
     /// Notice from the last action.
     msg: Option<String>,
-    /// Item awaiting delete confirmation.
-    del: Option<usize>,
+    /// Key of the saved connection being edited in the form.
+    editing: Option<String>,
     /// Upload of the list to the central server in progress.
     sync: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
@@ -462,6 +485,9 @@ struct CentralUi {
     account: Option<Option<openvnc_security::negotiate::Account>>,
     /// "Use another account": shows user and password even with a session account.
     other_account: bool,
+    /// Machine id of the profile in use, offered first after the sign-in.
+    target: String,
+    target_name: String,
 }
 
 /// Session, allowed machines and connections saved on the central server (None if
@@ -534,7 +560,7 @@ fn ui_style(ctx: &egui::Context) {
 
 impl App {
     fn new() -> Self {
-        App {
+        let mut app = App {
             rt: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -573,6 +599,21 @@ impl App {
                 path: catalog::export_path(),
                 ..Default::default()
             },
+            drawer: drawer::Drawer::default(),
+            prof: drawer::ProfileUi::load(),
+            enroll: enroll::EnrollUi::default(),
+        };
+        // a wide window starts with the side menu open when it has something
+        app.drawer.open = !app.cat.list.is_empty() || !app.prof.list.is_empty();
+        app
+    }
+
+    /// Opens a connection link received from the system or the command line.
+    fn open_link(&mut self, link: &str) {
+        if !self.enroll.open(link) {
+            self.error = self.enroll.error.clone();
+            // the error of a sign-in link belongs to the company sign-in form
+            self.central.on = true;
         }
     }
 
@@ -1106,7 +1147,7 @@ impl App {
                         if let Some(p) = KnownHosts::default_path() {
                             ui.label(format!("If the change was legitimate, confirm with the administrator and remove the host line from {}.", p.display()));
                         }
-                        if ui.button("Fechar").clicked() {
+                        if ui.button("Close").clicked() {
                             close = true;
                         }
                     });
@@ -1124,38 +1165,40 @@ impl App {
     }
 
     fn connect_screen(&mut self, ctx: &egui::Context) {
-        if self.trust_dialog(ctx) || self.sso_screen(ctx) {
+        if self.trust_dialog(ctx) || self.sso_screen(ctx) || self.enroll_screen(ctx) {
             return;
         }
+        self.drawer_ui(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Centered card: width follows the window (up to 460 px)
-            let avail = ui.available_size();
-            let w = (avail.x - 32.0).clamp(280.0, 520.0);
-            let est = if self.security == Security::None {
-                440.0
-            } else {
-                400.0
-            } + 70.0
-                + if self.cat.list.is_empty() {
-                    0.0
-                } else {
-                    30.0 + 36.0 * self.cat.list.len().min(6) as f32
-                };
+            let height = ui.available_height();
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.add_space(((avail.y - est) / 2.0).max(16.0));
-                    ui.vertical_centered(|ui| {
-                        ui.set_max_width(w);
-                        egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::same(28))
-                            .corner_radius(12.0)
-                            .show(ui, |ui| {
-                                ui.set_width(w - 56.0);
-                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    // centered column, never wider than the screen
+                    let full = ui.available_width();
+                    let w = (full - 16.0).clamp(0.0, 520.0);
+                    // phone: top aligned, so the keyboard does not cover the fields
+                    ui.add_space(if self.mobile {
+                        8.0
+                    } else {
+                        ((height - 520.0) / 2.0).max(16.0)
+                    });
+                    ui.horizontal_top(|ui| {
+                        ui.add_space((full - w) / 2.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(w);
+                            if self.mobile {
+                                self.connect_form(ui);
+                                return;
+                            }
+                            egui::Frame::group(ui.style())
+                                .inner_margin(egui::Margin::same(28))
+                                .corner_radius(12.0)
+                                .show(ui, |ui| {
+                                    ui.set_width((w - 58.0).max(0.0));
                                     self.connect_form(ui);
                                 });
-                            });
+                        });
                     });
                 });
         });
@@ -1312,7 +1355,7 @@ impl App {
                         }
                     } else {
                         catalog::replace_from_remote(&mut self.cat.list, r);
-                        self.cat.del = None;
+                        self.drawer.reset();
                         if let Err(e) = catalog::save(&self.cat.list) {
                             self.cat.msg = Some(format!("saved connections: {e:#}"));
                         } else {
@@ -1386,7 +1429,8 @@ impl App {
                 let btn =
                     egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
                 if ui
-                    .add_enabled(ok, btn)
+                    .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
+                    .inner
                     .on_hover_text("Signs in with the session account (Kerberos), without asking for a password.")
                     .clicked()
                 {
@@ -1396,6 +1440,7 @@ impl App {
                     self.central.other_account = true;
                 }
                 self.central_status(ui, busy);
+                self.profile_form(ui);
                 return;
             }
             field(ui, "User");
@@ -1413,7 +1458,11 @@ impl App {
                 && !self.central.password.is_empty();
             let enter = p.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let btn = egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
-            if (ui.add_enabled(ok, btn).clicked() || enter) && ok {
+            let clicked = ui
+                .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
+                .inner
+                .clicked();
+            if (clicked || enter) && ok {
                 self.central_login(&ctx);
             }
             if let Some(a) = &account {
@@ -1438,11 +1487,33 @@ impl App {
                     self.central.machines.clear();
                 }
             });
+            let mut pick = None;
+            // the machine of the connection sheet comes first, one tap away
+            if !self.central.target.is_empty() {
+                let wanted = self
+                    .central
+                    .machines
+                    .iter()
+                    .find(|m| m.id == self.central.target);
+                let name = match self.central.target_name.as_str() {
+                    "" => &self.central.target,
+                    n => n,
+                };
+                ui.add_space(8.0);
+                if let Some(m) = wanted {
+                    let b = egui::Button::new(format!("Connect to {name}"))
+                        .min_size(egui::vec2(ui.available_width(), 44.0));
+                    if ui.add_enabled(!busy, b).clicked() {
+                        pick = Some(m.clone());
+                    }
+                } else {
+                    ui.label(format!("{name} is not in your allowed machines"));
+                }
+            }
             field(ui, "Allowed machines");
             if self.central.machines.is_empty() {
                 ui.label(egui::RichText::new("no machines allowed").weak());
             }
-            let mut pick = None;
             for m in &self.central.machines {
                 let name = if m.name.is_empty() { &m.id } else { &m.name };
                 let t = format!(
@@ -1461,6 +1532,7 @@ impl App {
             }
         }
         self.central_status(ui, busy);
+        self.profile_form(ui);
     }
 
     /// Progress indicator and last error of the central mode.
@@ -1562,115 +1634,80 @@ impl App {
         }
     }
 
-    /// Saved connections list (top of the form).
-    fn saved_list(&mut self, ui: &mut egui::Ui) {
-        self.catalog_poll();
-        if self.cat.list.is_empty() {
+    /// Stores the form's connection, replacing the one being edited.
+    fn save_connection(&mut self, ctx: &egui::Context) {
+        let e = self.form_entry();
+        let key = e.key();
+        let target = self.cat.editing.clone().unwrap_or_else(|| key.clone());
+        let at = self.cat.list.iter().position(|x| x.key() == target);
+        let mut others = self.cat.list.iter().enumerate();
+        if others.any(|(i, x)| Some(i) != at && x.key() == key) {
+            self.cat.msg = Some("Another saved connection already has this name".into());
             return;
         }
-        let ctx = ui.ctx().clone();
-        let (mut open, mut edit, mut del) = (None, None, None);
-        let title = format!("Saved connections ({})", self.cat.list.len());
-        let max_h = if self.mobile { 180.0 } else { 240.0 };
-        let mut ask = self.cat.del;
-        egui::CollapsingHeader::new(title)
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("saved")
-                    .max_height(max_h)
-                    .show(ui, |ui| {
-                        for (i, e) in self.cat.list.iter().enumerate() {
-                            let layout = egui::Layout::right_to_left(egui::Align::Center);
-                            ui.with_layout(layout, |ui| {
-                                if ask == Some(i) {
-                                    if ui.button("Delete?").clicked() {
-                                        del = Some(i);
-                                    }
-                                } else if ui.button("X").on_hover_text("Delete").clicked() {
-                                    ask = Some(i);
-                                }
-                                if ui.button("Edit").clicked() {
-                                    edit = Some(i);
-                                }
-                                let lock = if e.password.is_empty() { "" } else { "  *" };
-                                let t = format!("{}  ({}){lock}", e.label(), e.host);
-                                let b = egui::Button::new(t)
-                                    .truncate()
-                                    .min_size(egui::vec2(ui.available_width(), 32.0));
-                                if ui.add(b).on_hover_text("Connect").clicked() {
-                                    open = Some(i);
-                                }
-                            });
-                        }
-                    });
-            });
-        self.cat.del = ask;
-        if let Some(i) = del {
-            self.cat.list.remove(i);
-            self.cat.del = None;
-            self.cat.msg = Some("Connection deleted".into());
-            self.catalog_changed(&ctx);
-            return;
-        }
-        if let Some(i) = edit.or(open) {
-            self.cat.del = None;
-            let e = self.cat.list[i].clone();
-            self.apply_entry(&e);
-            let ready = !e.password.is_empty() || !e.user.is_empty();
-            let plain = self.security == Security::None && !e.password.is_empty();
-            if open.is_some() && ready && !plain {
-                self.cat.msg = None;
-                self.connect(&ctx);
-            } else if open.is_some() {
-                self.cat.msg = Some("Enter the password and tap Connect".into());
+        let what = e.label();
+        match at {
+            Some(i) => self.cat.list[i] = e,
+            None if self.cat.list.len() < catalog::MAX => self.cat.list.push(e),
+            None => {
+                self.cat.msg = Some(format!("limit of {} saved connections", catalog::MAX));
+                return;
             }
         }
-        ui.add_space(4.0);
+        self.cat.editing = None;
+        self.drawer.reset();
+        self.cat.msg = Some(format!("Connection \"{what}\" saved"));
+        self.catalog_changed(ctx);
     }
 
-    /// Save the form's connection and export or import the list.
-    fn saved_tools(&mut self, ui: &mut egui::Ui) {
+    /// Saves the form's connection (collapsed until needed).
+    fn save_section(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let editing = self.cat.editing.is_some();
+        let title = if editing {
+            "Edit saved connection"
+        } else {
+            "Save this connection"
+        };
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let bw = 80.0;
-            ui.add(
-                egui::TextEdit::singleline(&mut self.cat.name)
-                    .hint_text("name to save as (optional)")
-                    .desired_width((ui.available_width() - bw - 10.0).max(60.0)),
-            );
-            let ok = !self.host.trim().is_empty();
-            let b = egui::Button::new("Save").min_size(egui::vec2(bw, 0.0));
-            if ui
-                .add_enabled(ok, b)
-                .on_hover_text("Stores this connection in the list")
-                .clicked()
-            {
-                let e = self.form_entry();
-                let what = e.label();
-                let key = e.key();
-                let full = self.cat.list.len() >= catalog::MAX;
-                match self.cat.list.iter_mut().find(|x| x.key() == key) {
-                    Some(x) => *x = e,
-                    None if !full => self.cat.list.push(e),
-                    None => {}
+        egui::CollapsingHeader::new(title)
+            .id_salt("save_conn")
+            .open(editing.then_some(true))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cat.name)
+                        .hint_text("name (optional)")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.checkbox(&mut self.cat.with_pw, "Store the password on this device")
+                    .on_hover_text(
+                        "The password stays on this device only (encrypted on Windows and \
+                         Android). The exported file and the central server never get it.",
+                    );
+                let ok = !self.host.trim().is_empty();
+                let label = if editing { "Save changes" } else { "Save" };
+                let b = egui::Button::new(label).min_size(egui::vec2(0.0, 36.0));
+                if ui
+                    .vertical_centered_justified(|ui| ui.add_enabled(ok, b))
+                    .inner
+                    .clicked()
+                {
+                    self.save_connection(&ctx);
                 }
-                self.cat.del = None;
-                self.cat.msg = Some(if full && !self.cat.list.iter().any(|x| x.key() == key) {
-                    format!("limit of {} saved connections", catalog::MAX)
-                } else {
-                    format!("Connection \"{what}\" saved")
-                });
-                self.catalog_changed(&ctx);
-            }
-        });
-        ui.checkbox(&mut self.cat.with_pw, "Store the password on this device")
-            .on_hover_text(
-                "The password stays on this device only (encrypted on Windows). The exported \
-                 file and the central server never get the password.",
-            );
-        egui::CollapsingHeader::new("Export or import connections (JSON)").show(ui, |ui| {
+                if editing && ui.link("Cancel editing").clicked() {
+                    self.cat.editing = None;
+                    self.cat.name.clear();
+                }
+            });
+        if let Some(m) = &self.cat.msg {
+            ui.label(egui::RichText::new(m).weak());
+        }
+    }
+
+    /// Exports or imports the saved connections (side menu).
+    fn transfer_section(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::CollapsingHeader::new("Export or import (JSON)").show(ui, |ui| {
             ui.label(egui::RichText::new("The file never contains the passwords.").weak());
             ui.add(
                 egui::TextEdit::singleline(&mut self.cat.path)
@@ -1724,9 +1761,6 @@ impl App {
                 self.import_text(&ctx, &t);
             }
         });
-        if let Some(m) = &self.cat.msg {
-            ui.label(egui::RichText::new(m).weak());
-        }
     }
 
     fn import_text(&mut self, ctx: &egui::Context, text: &str) {
@@ -1734,7 +1768,7 @@ impl App {
             Ok(v) => {
                 let total = v.len();
                 let n = catalog::merge(&mut self.cat.list, v);
-                self.cat.del = None;
+                self.drawer.reset();
                 self.cat.msg = Some(format!("{n} of {total} connections imported"));
                 if n > 0 {
                     self.catalog_changed(ctx);
@@ -1752,6 +1786,11 @@ impl App {
         fn big(t: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
             t.margin(egui::vec2(8.0, 6.0)).font(egui::TextStyle::Body)
         }
+        let menu = egui::Button::new(egui::RichText::new("\u{2630}").size(22.0))
+            .min_size(egui::vec2(44.0, 40.0));
+        if ui.add(menu).on_hover_text("Saved connections").clicked() {
+            self.drawer.open = !self.drawer.open;
+        }
         ui.vertical_centered(|ui| {
             ui.heading(egui::RichText::new("OpenVNC").size(26.0).strong());
             ui.label(egui::RichText::new("Access another computer").weak());
@@ -1764,8 +1803,6 @@ impl App {
             self.central_form(ui);
             return;
         }
-        ui.add_space(4.0);
-        self.saved_list(ui);
         field(ui, "Computer address");
         let r = ui
             .horizontal(|ui| {
@@ -1878,10 +1915,22 @@ impl App {
             self.plain_ok = false;
         }
         let ok = !self.host.trim().is_empty() && (!plain_pw || self.plain_ok);
-        if (ui.add_enabled(ok, btn).clicked() || enter) && ok {
+        let clicked = ui
+            .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
+            .inner
+            .clicked();
+        if (clicked || enter) && ok {
             self.connect(ui.ctx());
         }
-        self.saved_tools(ui);
+        // right below the button, where the user is looking
+        if let Some(e) = &self.error {
+            ui.add_space(8.0);
+            ui.colored_label(egui::Color32::RED, e);
+            if let Some(hint) = error_hint(e) {
+                ui.label(hint);
+            }
+        }
+        self.save_section(ui);
         if self.security == Security::None {
             ui.add_space(10.0);
             ui.colored_label(
@@ -1890,10 +1939,27 @@ impl App {
                  (ssh -L 5901:localhost:5901 host) on untrusted networks.",
             );
         }
-        if let Some(e) = &self.error {
-            ui.add_space(10.0);
-            ui.colored_label(egui::Color32::RED, e);
-        }
+    }
+}
+
+/// What to check after a common network error.
+fn error_hint(e: &str) -> Option<&'static str> {
+    let e = e.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if has(&["no route to host", "unreachable"]) {
+        Some(
+            "Check that this device and the computer are on the same network or VPN, \
+             and that the computer is on.",
+        )
+    } else if has(&["refused"]) {
+        Some(
+            "The computer answered, but nothing is listening on this port. Check the \
+             port and that the server is running.",
+        )
+    } else if has(&["timed out", "timeout"]) {
+        Some("No answer. Check the address and that a firewall is not blocking the port.")
+    } else {
+        None
     }
 }
 

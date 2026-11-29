@@ -166,8 +166,20 @@ The native protocol listens by default on the VNC port + 1 (5901).
 ### Desktop and Android
 
 - **New connection** (Ctrl+T) opens a tab; each tab is an independent session.
+- **Side menu** (☰ button; on the phone also a swipe from the left edge) lists
+  your saved connections and company sign-in profiles. Tap an item to use it, or
+  edit, rename and delete it. Export and import (JSON) are there too.
 - **Saved connections** keeps your hosts; the password is stored only if you
   check **Store the password on this device**.
+- **Sign-in profiles** keep the central server address, CA and user of your
+  company (Active Directory) login. The password is stored only if you check
+  **Keep the password on this device**.
+- **Connection sheet**: `openvnc-central sheet` prints the sign-in data and a
+  QR code that sets up the profile and machine on the phone
+  ([central.md](docs/central.md#connection-sheet-qr-code)).
+- Stored passwords are encrypted with DPAPI on Windows and with an Android
+  Keystore key on Android. On other systems they go in a file readable only by
+  your user.
 - **Advanced options**: TLS mode (pinning, TOFU, internal CA), exclusive
   access, **Sign in with your company account (SSO)** and the SSO provider CA.
 - **Company central server**: sign in once and pick a machine from the list.

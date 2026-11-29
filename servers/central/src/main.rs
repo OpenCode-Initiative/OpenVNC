@@ -11,6 +11,7 @@ mod http;
 mod negotiate;
 mod net;
 mod pki;
+mod sheet;
 mod store;
 mod token;
 
@@ -55,6 +56,17 @@ enum Cmd {
         /// Output file (default: stdout).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Writes a printable connection sheet: data to type and a QR code.
+    Sheet {
+        /// User who will sign in (local or Active Directory).
+        user: String,
+        /// Machine id offered after the sign-in.
+        #[arg(long)]
+        machine: Option<String>,
+        /// Output HTML file.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Users.
     #[command(subcommand)]
@@ -286,6 +298,20 @@ fn main() -> Result<()> {
                 }
                 None => print!("{}", p.ca_pem),
             }
+        }
+        Cmd::Sheet { user, machine, out } => {
+            let p = pki::ensure(&cfg.state_dir, &cfg.tls_names)?;
+            let st = Store::load(&sp)?;
+            let s = sheet::build(&cfg, &st, &p.ca_pem, &user, machine.as_deref())?;
+            std::fs::write(&out, s.html)
+                .with_context(|| format!("cannot write {}", out.display()))?;
+            let machine = machine.unwrap_or_default();
+            audit(&cfg).record("admin_sheet", &[("user", &user), ("machine", &machine)]);
+            if let Some(w) = s.warning {
+                eprintln!("warning: {w}");
+            }
+            println!("connection sheet written to {}", out.display());
+            println!("open it in a browser and print it");
         }
         Cmd::User(c) => user_cmd(&cfg, &sp, c)?,
         Cmd::Group(c) => group_cmd(&cfg, &sp, c)?,
