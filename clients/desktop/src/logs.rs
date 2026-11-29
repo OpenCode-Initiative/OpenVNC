@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, NaiveDate, NaiveTime};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Zoned;
 
 use eframe::egui;
 use openvnc_security::audit::{self, AuditLog, Entry};
@@ -16,23 +18,17 @@ use super::logview;
 use super::App;
 
 /// Seconds since yesterday 00:00, local time.
-fn kept_secs(today: NaiveDate) -> u64 {
+fn kept_secs(today: Date) -> u64 {
     let start = today
-        .pred_opt()
-        .and_then(|d| {
-            d.and_time(NaiveTime::MIN)
-                .and_local_timezone(Local)
-                .earliest()
-        })
-        .map_or(0, |t| u64::try_from(t.timestamp()).unwrap_or(0));
+        .yesterday()
+        .and_then(|d| d.to_zoned(TimeZone::system()))
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp().as_second()).ok());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    match start {
-        // a local midnight skipped by a clock change: keep two full days
-        0 => 48 * 3600,
-        s => now.saturating_sub(s),
-    }
+    // without a valid date: keep two full days
+    start.map_or(48 * 3600, |s| now.saturating_sub(s))
 }
 
 /// Log file and screen state.
@@ -40,7 +36,7 @@ pub(crate) struct Logs {
     path: Option<PathBuf>,
     out: AuditLog,
     /// Day of the last clean-up.
-    day: Option<NaiveDate>,
+    day: Option<Date>,
     /// Entries on screen; `None` = screen closed.
     open: Option<Vec<Entry>>,
 }
@@ -65,7 +61,7 @@ impl Logs {
 
     /// Deletes the old days when the date changes.
     fn tick(&mut self) {
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         if self.day == Some(today) {
             return;
         }
@@ -83,7 +79,7 @@ impl Logs {
     /// Opens the screen with what is kept.
     pub fn show(&mut self) {
         self.tick();
-        let secs = kept_secs(Local::now().date_naive());
+        let secs = kept_secs(Zoned::now().date());
         let entries = self
             .path
             .as_deref()

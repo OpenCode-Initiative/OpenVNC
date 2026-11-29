@@ -7,12 +7,12 @@ use openvnc_security::audit::Entry;
 fn local(ts: u64) -> String {
     i64::try_from(ts)
         .ok()
-        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .and_then(|t| jiff::Timestamp::from_second(t).ok())
         .map_or_else(
             || ts.to_string(),
             |t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M:%S")
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M:%S")
                     .to_string()
             },
         )
