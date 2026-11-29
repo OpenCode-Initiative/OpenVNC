@@ -74,6 +74,9 @@ pub trait InputInjector: Send {
     }
 }
 
+#[cfg(windows)]
+pub mod loopback;
+
 /// Does the native injector implement [`InputInjector::motion`]?
 pub const RELATIVE_MOTION: bool = cfg!(windows);
 

@@ -17,6 +17,7 @@ mod logview;
 mod native;
 mod profiles;
 mod secret;
+mod sound;
 mod theme;
 pub(crate) mod transfer;
 mod view;
@@ -249,6 +250,10 @@ struct Remote {
     touch: Touch,
     /// Game mode of this connection.
     game: game::Game,
+    /// Sound of the remote computer.
+    sound: sound::Sound,
+    /// Security risks of this connection still to be shown.
+    advisories: Vec<openvnc_client::advisory::Advisory>,
     /// Computer ID used to connect, if any.
     computer_id: Option<String>,
     /// Zoom and position of the image.
@@ -931,6 +936,8 @@ impl App {
             fitted: false,
             touch: Touch::default(),
             game: game::Game::default(),
+            sound: sound::Sound::default(),
+            advisories: Vec::new(),
             view: view::View::default(),
             latch: Vec::new(),
             fast: self.fast,
@@ -1004,6 +1011,14 @@ impl App {
                                 Err(e) => tracing::warn!("files: {e:#}"),
                             }
                         }
+                        remote.advisories =
+                            openvnc_client::advisory::for_connection(encrypted, legacy_auth);
+                        for a in &remote.advisories {
+                            self.logs.record(
+                                "security_advisory",
+                                &[("computer", &remote.label), ("advisory", a.id)],
+                            );
+                        }
                         remote.legacy_auth = legacy_auth;
                         remote.encrypted = encrypted;
                         if !name.trim().is_empty() {
@@ -1020,6 +1035,7 @@ impl App {
                     SessionEvent::Disconnected { reason, retrying } => {
                         remote.connected = false;
                         remote.game.disconnected();
+                        remote.sound.disconnected();
                         self.logs.record(
                             "disconnected",
                             &[("computer", &remote.label), ("reason", &reason)],
@@ -1075,6 +1091,7 @@ impl App {
                     }
                     SessionEvent::Updated => remote.got_frame = true,
                     SessionEvent::Bell => {}
+                    SessionEvent::AudioAvailable => remote.sound.available = true,
                     SessionEvent::Game { detected, enabled } => remote.game.hint(detected, enabled),
                 }
             }
@@ -2132,6 +2149,9 @@ impl eframe::App for App {
         if remote.game.on && remote.game.supported {
             set_fast(remote, false);
         }
+        if let Some(c) = remote.sound.update() {
+            remote.session.send(c);
+        }
         if self.ended_notice(ctx, i) {
             return;
         }
@@ -2182,6 +2202,7 @@ impl eframe::App for App {
             let many = remote.files.as_ref().is_some_and(|f| f.screen_count() > 1);
             let mut fast = remote.fast;
             let mut game = remote.game.on;
+            let mut sound_on = remote.sound.on;
             hud::show(
                 ctx,
                 hud::Hud {
@@ -2192,6 +2213,7 @@ impl eframe::App for App {
                     keybar: &mut self.keybar,
                     fast: &mut fast,
                     game: remote.game.supported.then_some(&mut game),
+                    sound: remote.sound.available.then_some(&mut sound_on),
                     show_files: &mut remote.show_files,
                     show_explorer: &mut remote.show_explorer,
                     files: remote.files.as_ref(),
@@ -2207,6 +2229,7 @@ impl eframe::App for App {
             );
             set_fast(remote, fast);
             remote.game.on = game;
+            remote.sound.on = sound_on;
             if want_screen {
                 if let Some(f) = &remote.files {
                     f.next_screen();
@@ -2277,6 +2300,14 @@ impl eframe::App for App {
                 ui.toggle_value(&mut fast, "Ultra fast")
                     .on_hover_text("256 colors: uglier image, but much lighter and faster (games, slow networks)");
                 set_fast(remote, fast);
+                if remote.sound.available {
+                    let r = ui
+                        .toggle_value(&mut remote.sound.on, "Sound")
+                        .on_hover_text("Plays what the remote computer is playing");
+                    if let Some(problem) = &remote.sound.problem {
+                        r.on_hover_text(problem);
+                    }
+                }
                 if remote.game.supported {
                     ui.toggle_value(&mut remote.game.on, "Game mode (beta)").on_hover_text(
                         "The mouse is captured and moves as in a local game; keys stay held.                          Ctrl+Alt+G gives the mouse back. Some online games forbid simulated                          input and may ban the account.",
@@ -2341,6 +2372,7 @@ impl eframe::App for App {
             );
         }
         remote.game.offer(ctx);
+        advisory_notice(ctx, &mut remote.advisories);
         let scale = self.scale;
         let playing = remote.game.on && remote.game.supported;
         // the game controls replace the virtual mouse
@@ -2417,6 +2449,30 @@ impl eframe::App for App {
         } else if let Some(j) = switch_to {
             self.active = Some(j);
         }
+    }
+}
+
+/// Warns about an outdated, risky protocol in use, until dismissed.
+fn advisory_notice(ctx: &egui::Context, list: &mut Vec<openvnc_client::advisory::Advisory>) {
+    if list.is_empty() {
+        return;
+    }
+    let mut close = false;
+    egui::Window::new("Security warning")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label("This connection uses an outdated protocol with a security risk.");
+            for a in list.iter() {
+                ui.label(egui::RichText::new(format!("{}: {}", a.id, a.title)).strong());
+                ui.hyperlink_to("Why it is unsafe and what to do", a.url);
+            }
+            close = ui.button("I understand").clicked();
+        });
+    if close {
+        list.clear();
     }
 }
 

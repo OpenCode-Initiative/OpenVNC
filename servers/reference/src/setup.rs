@@ -60,6 +60,9 @@ pub struct SetupArgs {
     /// Image quality: the viewer chooses, or prefer or force the optimized mode.
     #[arg(long, value_enum)]
     quality: Option<crate::config::Quality>,
+    /// Share the computer's sound with viewers that ask for it.
+    #[arg(long, value_name = "BOOL")]
+    audio: Option<bool>,
     /// Game mode (beta): full quality and 60 fps, with more network use.
     #[arg(long, value_name = "BOOL")]
     game_mode: Option<bool>,
@@ -165,6 +168,7 @@ fn apply(args: &SetupArgs, table: &mut Table) -> Result<()> {
         .and_then(|q| clap::ValueEnum::to_possible_value(&q).map(|v| v.get_name().to_owned()));
     put(table, "quality", quality);
     put(table, "game_mode", args.game_mode);
+    put(table, "audio", args.audio);
     put(table, "files_send", args.files_send);
     put(table, "files_receive", args.files_receive);
     if let Some(root) = &args.files_root {

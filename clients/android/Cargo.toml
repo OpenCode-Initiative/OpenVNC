@@ -83,3 +83,7 @@ categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSA
 [[package.metadata.android.application.activity.intent_filter.data]]
 scheme = "openvnc"
 host = "enroll"
+
+# sound of the remote computer (Linux not yet: it needs ALSA to build)
+[target.'cfg(any(windows, target_os = "macos", target_os = "android"))'.dependencies.cpal]
+version = "0.18"

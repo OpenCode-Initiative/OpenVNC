@@ -74,6 +74,8 @@ impl Default for ServerConfig {
 /// Events received from the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
+    /// The client asked for the sound, or stopped it.
+    Audio(bool),
     /// The client turned game mode on or off.
     GameMode(bool),
     /// Relative mouse movement and button mask.
@@ -578,6 +580,13 @@ impl Server {
                     .push_back(ServerEvent::CutText(latin1(&b[8..len])));
                 Ok(len)
             }
+            251 if self.supports(encoding::OPENVNC_AUDIO) => {
+                if b.len() < 2 {
+                    return Ok(0);
+                }
+                self.events.push_back(ServerEvent::Audio(b[1] != 0));
+                Ok(2)
+            }
             // game mode, only for clients that announced it
             250 if self.supports(encoding::OPENVNC_GAME) => {
                 if b.len() < 8 {
@@ -648,6 +657,33 @@ impl Server {
             &mut self.out,
         );
         true
+    }
+
+    /// Tells a client that the sound can be asked for; returns whether it was
+    /// sent.
+    pub fn send_audio_offer(&mut self) -> bool {
+        if !self.supports(encoding::OPENVNC_AUDIO) {
+            return false;
+        }
+        self.out.extend_from_slice(&[0, 0, 0, 1]);
+        encode::write_rect_header(
+            Rect::new(0, 0, 0, 0),
+            encoding::OPENVNC_AUDIO,
+            &mut self.out,
+        );
+        true
+    }
+
+    /// One sound packet, only for clients that announced sound.
+    pub fn send_audio(&mut self, packet: &[u8]) {
+        if self.supports(encoding::OPENVNC_AUDIO)
+            && packet.len() <= openvnc_codecs::audio::MAX_PACKET
+        {
+            self.out.extend_from_slice(&[250, 0, 0, 0]);
+            self.out
+                .extend_from_slice(&(packet.len() as u32).to_be_bytes());
+            self.out.extend_from_slice(packet);
+        }
     }
 
     /// Tells a client whether a game seems to be running and whether game mode
@@ -747,6 +783,62 @@ mod tests {
         s.feed(&[250, 1, 0]).unwrap();
         assert!(s.poll_event().is_none());
         assert!(s.feed(&[9, 9, 9, 9, 9, 9, 9, 9, 9]).is_err() || s.poll_event().is_some());
+    }
+
+    #[test]
+    fn sound_is_offered_asked_for_and_delivered() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        while s.poll_event().is_some() {}
+        c.send_audio(true);
+        assert!(c.take_output().is_empty());
+        assert!(s.send_audio_offer());
+        s.send_audio(&[1, 2, 3]);
+        c.feed(&s.take_output()).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| c.poll_event()).collect();
+        assert!(events.contains(&Event::AudioAvailable));
+        assert!(events.contains(&Event::Audio(vec![1, 2, 3])));
+        c.take_output();
+        c.send_audio(true);
+        s.feed(&c.take_output()).unwrap();
+        assert_eq!(s.poll_event(), Some(ServerEvent::Audio(true)));
+        // an oversized packet is refused by the client
+        assert!(c.feed(&[250, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]).is_err());
+    }
+
+    /// ADR 0001: these bytes are released. If this test needs a change, the
+    /// change to the protocol is not allowed.
+    #[test]
+    fn frozen_extension_vectors() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        c.take_output();
+        s.take_output();
+        assert_eq!(encoding::OPENVNC_GAME, -0x4F56_4E01);
+        assert_eq!(encoding::OPENVNC_AUDIO, -0x4F56_4E02);
+        assert!(s.send_game_hint(true, true));
+        let hint = s.take_output();
+        assert_eq!(
+            hint,
+            [0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0xb0, 0xa9, 0xb1, 0xff]
+        );
+        assert!(s.send_audio_offer());
+        let offer = s.take_output();
+        assert_eq!(
+            offer,
+            [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xa9, 0xb1, 0xfe]
+        );
+        s.send_audio(&[9, 8]);
+        assert_eq!(s.take_output(), [250, 0, 0, 0, 0, 0, 0, 2, 9, 8]);
+        c.feed(&hint).unwrap();
+        c.feed(&offer).unwrap();
+        c.take_output();
+        c.send_game_mode(true);
+        assert_eq!(c.take_output(), [250, 0, 1, 0, 0, 0, 0, 0]);
+        c.send_motion(-2, 3, 1);
+        assert_eq!(c.take_output(), [250, 1, 1, 0, 0xff, 0xfe, 0, 3]);
+        c.send_audio(true);
+        assert_eq!(c.take_output(), [251, 1]);
     }
 
     fn scene() -> Framebuffer {

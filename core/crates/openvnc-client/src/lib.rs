@@ -19,6 +19,7 @@ use tokio::sync::mpsc as tmpsc;
 /// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod advisory;
 pub mod files;
 pub mod native;
 
@@ -58,6 +59,30 @@ impl ConnectOptions {
     }
 }
 
+type PacketFn = dyn Fn(&[u8]) + Send + Sync;
+
+/// Receives the sound packets on the session's thread (not the interface's).
+#[derive(Clone)]
+pub struct AudioSink(std::sync::Arc<PacketFn>);
+
+impl AudioSink {
+    /// Sink calling `f` for each packet.
+    pub fn new(f: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        AudioSink(std::sync::Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for AudioSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AudioSink")
+    }
+}
+
+/// Decodes a sound packet into `(sample rate, interleaved stereo samples)`.
+pub fn decode_audio(packet: &[u8]) -> Result<(u32, Vec<i16>)> {
+    openvnc_codecs::audio::decode(packet)
+}
+
 /// UI commands for the session.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -67,6 +92,8 @@ pub enum Command {
     Pointer(PointerEvent),
     /// Local clipboard -> server.
     CutText(String),
+    /// Plays the host's sound into the sink, or stops it (`None`).
+    Audio(Option<AudioSink>),
     /// Turns game mode on or off (only hosts that offer it).
     GameMode(bool),
     /// Relative mouse movement and button mask (game mode).
@@ -107,6 +134,8 @@ pub enum SessionEvent {
     Updated,
     /// Bell.
     Bell,
+    /// The host shares its sound.
+    AudioAvailable,
     /// The host knows game mode.
     Game {
         /// A full screen game was detected.
@@ -362,6 +391,8 @@ async fn drive(
     // not count as user activity for the server's idle timeout.
     let mut probe = tokio::time::interval(PROBE_EVERY);
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // where the sound goes, while it is wanted
+    let mut sound: Option<AudioSink> = None;
     loop {
         tokio::select! {
             _ = probe.tick() => {
@@ -378,6 +409,10 @@ async fn drive(
                 while let Some(e) = client.poll_event() {
                     if e == Event::StartTls {
                         start_tls = true;
+                    } else if let Event::Audio(packet) = e {
+                        if let Some(s) = &sound {
+                            (s.0)(&packet);
+                        }
                     } else {
                         handle_event(e, &mut client, ctx, connected);
                     }
@@ -392,6 +427,10 @@ async fn drive(
                 }
                 Some(_) if !*connected => {}
                 Some(Command::Key(k)) => client.send_key(k),
+                Some(Command::Audio(sink)) => {
+                    client.send_audio(sink.is_some());
+                    sound = sink;
+                }
                 Some(Command::GameMode(on)) => client.send_game_mode(on),
                 Some(Command::Motion { dx, dy, buttons }) => client.send_motion(dx, dy, buttons),
                 Some(Command::Pointer(p)) => client.send_pointer(p),
@@ -498,7 +537,12 @@ async fn run_native(
                     tx.input(Input::Pointer { x: p.x, y: p.y, buttons: p.buttons })?
                 }
                 Some(Command::CutText(t)) => tx.clipboard(t)?,
-                Some(Command::SetFast(_) | Command::GameMode(_) | Command::Motion { .. }) => {}
+                Some(
+                    Command::SetFast(_)
+                    | Command::Audio(_)
+                    | Command::GameMode(_)
+                    | Command::Motion { .. },
+                ) => {}
             },
         }
     }
@@ -571,6 +615,8 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
         }
         Event::StartTls => {} // handled in drive
         Event::Bell => ctx.emit(SessionEvent::Bell),
+        Event::AudioAvailable => ctx.emit(SessionEvent::AudioAvailable),
+        Event::Audio(_) => {} // handled in drive
         Event::Game { detected, enabled } => ctx.emit(SessionEvent::Game { detected, enabled }),
         Event::CutText(t) => ctx.emit(SessionEvent::CutText(t)),
         Event::Resized { width, height } => {

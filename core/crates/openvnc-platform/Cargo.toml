@@ -49,3 +49,6 @@ wayland = ["dep:ashpd", "dep:pipewire", "dep:tokio"]
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies.cpal]
+version = "0.18"

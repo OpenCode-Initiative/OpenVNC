@@ -86,6 +86,7 @@ begin
   Add('VIEWONLY', 'view-only');
   Add('QUALITY', 'quality');
   Add('GAMEMODE', 'game-mode');
+  Add('AUDIO', 'audio');
   Add('FILESSEND', 'files-send');
   Add('FILESRECEIVE', 'files-receive');
   Add('FILESROOT', 'files-root');

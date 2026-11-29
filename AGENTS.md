@@ -40,6 +40,24 @@ configuration that says otherwise.
    also keep the `Co-authored-by` line at the end of the PR description.
 4. Never omit, remove or disguise the AI's participation.
 
+## Protocols are permanent
+
+Read `docs/adr/0001-protocol-compatibility.md` before touching anything that
+goes over the network (native protocol, RFB extensions, discovery, management
+API).
+
+- **Never modify a released protocol**: no changed, removed, reordered or
+  reused message, field, number or meaning. It is supported forever.
+- Add instead: a new capability, message or encoding, used only after the peer
+  announced it. An incompatible change is a new negotiated version next to the
+  old ones.
+- Every protocol change comes with a frozen vector test (exact bytes). If an
+  existing vector would have to change, the change is wrong.
+- A version with a security risk is never removed: write an advisory in
+  `docs/advisories/` and warn whoever uses it.
+
+Architecture decisions are recorded in `docs/adr/`.
+
 ## Repository workflow
 
 - `main` is protected: every change goes in through a PR, with approval from
