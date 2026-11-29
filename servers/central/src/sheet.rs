@@ -65,7 +65,7 @@ pub fn build(
     };
     let link = enrollment.to_link().map_err(anyhow::Error::msg)?;
     let qr = QrCode::with_error_correction_level(link.as_bytes(), EcLevel::M)
-        .context("the data does not fit in a QR code")?
+        .map_err(|e| anyhow::anyhow!("cannot build the QR code: {e}"))?
         .render::<svg::Color>()
         .min_dimensions(600, 600)
         .build();
