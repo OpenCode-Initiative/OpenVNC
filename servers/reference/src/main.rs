@@ -1300,7 +1300,7 @@ mod tests {
     #[test]
     fn service_command_line_parses() {
         let cli = Cli::try_parse_from([
-            "openvnc-server",
+            "openvnc-host",
             "service",
             "--config",
             r"C:\ProgramData\OpenVNC\openvnc.toml",

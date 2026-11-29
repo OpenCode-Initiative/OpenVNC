@@ -96,7 +96,7 @@ enum Cmd {
         /// or prompted in the terminal.
         #[arg(long, value_name = "URL")]
         central: Option<String>,
-        /// CA (PEM) of the central server (`openvnc-central export-ca`)
+        /// CA (PEM) of the central server (`openvnc-server export-ca`)
         #[arg(long, value_name = "PEM")]
         central_ca: Option<PathBuf>,
         /// Never attempts Kerberos login with the session account on the central server

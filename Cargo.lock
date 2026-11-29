@@ -2815,34 +2815,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openvnc-central"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "ldap3",
- "libloading",
- "openvnc-security",
- "openvnc-transport",
- "qrcode",
- "rand 0.8.8",
- "rcgen",
- "ring",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "openvnc-cli"
 version = "0.0.1"
 dependencies = [
@@ -2951,6 +2923,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "openvnc-host"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "embed-resource",
+ "flate2",
+ "getrandom 0.2.17",
+ "openvnc-client",
+ "openvnc-codecs",
+ "openvnc-core",
+ "openvnc-framebuffer",
+ "openvnc-platform",
+ "openvnc-protocol",
+ "openvnc-rfb",
+ "openvnc-security",
+ "openvnc-transport",
+ "quinn",
+ "serde",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "openvnc-platform"
 version = "0.0.1"
 dependencies = [
@@ -3014,27 +3015,27 @@ name = "openvnc-server"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
- "embed-resource",
- "flate2",
- "getrandom 0.2.17",
- "openvnc-client",
- "openvnc-codecs",
- "openvnc-core",
- "openvnc-framebuffer",
- "openvnc-platform",
- "openvnc-protocol",
- "openvnc-rfb",
+ "ldap3",
+ "libloading",
  "openvnc-security",
  "openvnc-transport",
- "quinn",
+ "qrcode",
+ "rand 0.8.8",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "windows-service",
  "windows-sys 0.59.0",
 ]
 
@@ -5104,6 +5105,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5192,6 +5199,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d1043d8214f791817bab27572aaa8af63732e11bf84aa21a45a78d6c317ae0e"
 dependencies = [
  "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags 2.13.2",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

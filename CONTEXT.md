@@ -1385,9 +1385,9 @@ In terms of _deployment_, the server will be a configurable cross-platform execu
 
 The proposed layout is a Cargo workspace with crates split by responsibility. Example crates (illustrative names):
 
-- **openvnc-server-core**: will define the central data models (for example, `PixelFormat`, `Rectangle`, Framebuffer structures), and transport-independent components (such as buffer utilities, logging, metrics).
-- **openvnc-server-rfb**: implements the RFB protocol per RFC 6143. It includes the handshake parser (versions 3.3/3.7/3.8), VNC authentication (DES, if enabled), the message state machine, and the supported encodings. Functions such as `handle_framebuffer_update_request()` decide which rectangles to send, using the encoders (Raw/Hextile/ZRLE). It also contains support for pseudo-encodings (e.g. Cursor and DesktopSize) per the specification.
-- **openvnc-server-native**: a sketch of the native OpenVNC protocol. It contains the application message definitions (handshake, modern authentication, frame updates, control) and their (de)serialization. For example, structures for `ClientHello`, `ServerHello`, `FrameUpdate`, etc., with versioning and capability flags. This crate would be used on the QUIC/TLS path.
+- **openvnc-host-core**: will define the central data models (for example, `PixelFormat`, `Rectangle`, Framebuffer structures), and transport-independent components (such as buffer utilities, logging, metrics).
+- **openvnc-host-rfb**: implements the RFB protocol per RFC 6143. It includes the handshake parser (versions 3.3/3.7/3.8), VNC authentication (DES, if enabled), the message state machine, and the supported encodings. Functions such as `handle_framebuffer_update_request()` decide which rectangles to send, using the encoders (Raw/Hextile/ZRLE). It also contains support for pseudo-encodings (e.g. Cursor and DesktopSize) per the specification.
+- **openvnc-host-native**: a sketch of the native OpenVNC protocol. It contains the application message definitions (handshake, modern authentication, frame updates, control) and their (de)serialization. For example, structures for `ClientHello`, `ServerHello`, `FrameUpdate`, etc., with versioning and capability flags. This crate would be used on the QUIC/TLS path.
 
 - **openvnc-transport**: abstracts the network layer. Implements TCP and UDP listeners, with _tokio_ (async) support. Integrates _rustls_ for TLS 1.3 on TCP connections, and _quinn_ for QUIC. Provides simplified connections for the RFB and native modules to communicate over (for example, chaining QUIC streams or TLS connections).
 
@@ -1418,7 +1418,7 @@ The proposed layout is a Cargo workspace with crates split by responsibility. Ex
 
 - **openvnc-config**: handles loading the configuration file (for example, TOML). Defines parameters such as `listen_addr`, `tls_cert_path`, allowed authentication modes, limits (max clients), etc., with secure default values. It could use crates such as _config_ or _serde_.
 
-Each crate will have its own tests. For example, _openvnc-server-rfb_ will have unit tests for parsing RFB messages (e.g. comparing sample bytes with structures), and property/fuzzing tests on parsers. _openvnc-screen_ will have simulated integration tests using a dummy backend.
+Each crate will have its own tests. For example, _openvnc-host-rfb_ will have unit tests for parsing RFB messages (e.g. comparing sample bytes with structures), and property/fuzzing tests on parsers. _openvnc-screen_ will have simulated integration tests using a dummy backend.
 
 ## Platform Abstractions and Limitations
 
@@ -1556,7 +1556,7 @@ For high performance, we will use _tokio_ (async Rust) and Rust's low-level feat
 
 ## Testing and Conformance
 
-- **Unit**: RFB parser functions (interpreting bytes), encoders (checking output against fixed samples), pixel conversion. _openvnc-server-core_ can have a symmetric round-trip test (client->server->client).
+- **Unit**: RFB parser functions (interpreting bytes), encoders (checking output against fixed samples), pixel conversion. _openvnc-host-core_ can have a symmetric round-trip test (client->server->client).
 
 - **Fuzzing**: use _cargo-fuzz_ to feed the RFB parser random data, making sure there is no panic/corruption. Test edge cases: very small messages, invalid header, etc.
 
@@ -1592,7 +1592,7 @@ For high performance, we will use _tokio_ (async Rust) and Rust's low-level feat
 Sketch of a monorepo:
 
 ```
-openvnc-server/
+openvnc-host/
 ├── Cargo.toml (workspace)
 ├── src/
 │   ├── main.rs (starts the server)
@@ -1602,9 +1602,9 @@ openvnc-server/
 │   ├── protocol_rfb.rs// RFB state/handshake
 │   ├── protocol_native.rs // future state
 │   └── transport.rs   // connection abstraction
-├── openvnc-server-core/
+├── openvnc-host-core/
 │   ├── src/…         // PixelFormat, Framebuffer, etc. definitions
-├── openvnc-server-rfb/
+├── openvnc-host-rfb/
 │   ├── src/
 │   │   ├── handshake.rs
 │   │   ├── messages.rs // struct definitions for each message

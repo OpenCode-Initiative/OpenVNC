@@ -1429,10 +1429,10 @@ mod tests {
 
     #[test]
     fn agent_line_and_pipe() {
-        let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
+        let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe");
         assert_eq!(
             agent_cmdline(exe),
-            "\"C:\\Program Files\\OpenVNC\\openvnc-server.exe\" --tray-agent"
+            "\"C:\\Program Files\\OpenVNC\\openvnc-host.exe\" --tray-agent"
         );
         assert!(!agent_cmdline(exe).contains("--tray "));
         assert!(!agent_cmdline(exe).contains("--session-helper"));
@@ -1498,7 +1498,7 @@ mod tests {
 
     #[test]
     fn client_origin_checked() {
-        let ours = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
+        let ours = Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe");
         // same executable (different case and prefix) and same parent
         let same = Path::new(r"\\?\c:\program files\openvnc\OPENVNC-SERVER.EXE");
         assert!(check_origin(same, Some(100), ours, 100).is_ok());
@@ -1506,7 +1506,7 @@ mod tests {
         let other = Path::new(r"C:\Users\ana\AppData\Local\Temp\fake.exe");
         assert!(check_origin(other, Some(100), ours, 100).is_err());
         // copy of the executable in another folder
-        let copy = Path::new(r"C:\Users\ana\openvnc-server.exe");
+        let copy = Path::new(r"C:\Users\ana\openvnc-host.exe");
         assert!(check_origin(copy, Some(100), ours, 100).is_err());
         // the right executable launched by the user themselves (parent = explorer)
         assert!(check_origin(same, Some(4242), ours, 100).is_err());

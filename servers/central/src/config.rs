@@ -187,9 +187,9 @@ pub fn check_spn(spn: &str, realm: &str) -> Result<String> {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            listen: "0.0.0.0:8443".into(),
+            listen: "127.0.0.1:5899".into(),
             state_dir: PathBuf::from("central-state"),
-            issuer: "https://127.0.0.1:8443".into(),
+            issuer: "https://127.0.0.1:5899".into(),
             tls_names: vec![],
             client_id: "openvnc".into(),
             ticket_ttl: 120,

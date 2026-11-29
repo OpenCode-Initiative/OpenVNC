@@ -4,9 +4,9 @@ set -euo pipefail
 : "${VER:?}"
 mkdir -p /out
 cd /work
-cargo build --release --locked -p openvnc-desktop -p openvnc-server -p openvnc-config
+cargo build --release --locked -p openvnc-desktop -p openvnc-host -p openvnc-config
 R="$CARGO_TARGET_DIR/release"
-BINS="openvnc-desktop openvnc-server openvnc-config"
+BINS="openvnc-desktop openvnc-host openvnc-config"
 
 # .tar.gz
 T="openvnc-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"

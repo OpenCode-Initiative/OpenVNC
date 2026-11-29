@@ -11,8 +11,8 @@ export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 SRC="${SRC:-$HOME/openvnc-build/src}"; OUT="${OUT:-$HOME/openvnc-build/out}"; ST="${ST:-$HOME/openvnc-build/stage}"
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 cd "$SRC"
-PKGS=(-p openvnc-desktop -p openvnc-server -p openvnc-config)
-BINS="openvnc-desktop openvnc-server openvnc-config"
+PKGS=(-p openvnc-desktop -p openvnc-host -p openvnc-config)
+BINS="openvnc-desktop openvnc-host openvnc-config"
 TGT="${CARGO_TARGET_DIR:-$SRC/target}"
 if [ "${UNIVERSAL:-}" = 1 ]; then
   ARCH=universal
@@ -52,7 +52,7 @@ P
   codesign --force --deep -s - "$A"
 }
 mk "OpenVNC" openvnc-desktop desktop
-mk "OpenVNC Server" openvnc-server server
+mk "OpenVNC Host" openvnc-host host
 mk "OpenVNC Config" openvnc-config config
 rm -f "$ST/openvnc.icns"
 ln -s /Applications "$ST/Applications"

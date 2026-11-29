@@ -40,8 +40,8 @@ fn config_path() -> PathBuf {
 
 fn server_exe() -> PathBuf {
     std::env::current_exe()
-        .map(|e| e.with_file_name("openvnc-server.exe"))
-        .unwrap_or_else(|_| PathBuf::from("openvnc-server.exe"))
+        .map(|e| e.with_file_name("openvnc-host.exe"))
+        .unwrap_or_else(|_| PathBuf::from("openvnc-host.exe"))
 }
 
 /// Command without a console window.
@@ -77,7 +77,7 @@ fn service_error(code: i32) -> &'static str {
 fn command_error(program: &str, code: Option<i32>, output: &[u8]) -> String {
     let code_text = code.map_or_else(|| "unknown".into(), |c| c.to_string());
     match (program, code) {
-        ("openvnc-server", _) if !output.trim_ascii().is_empty() => {
+        ("openvnc-host", _) if !output.trim_ascii().is_empty() => {
             String::from_utf8_lossy(output).trim().to_string()
         }
         ("sc", Some(c)) => format!("Windows error {c}: {}", service_error(c)),
@@ -252,7 +252,7 @@ fn stop_server() -> anyhow::Result<()> {
     }
     // leftover from an old install or a hung process; no process is not an error
     let _ = run(
-        cmd("taskkill.exe").args(["/F", "/IM", "openvnc-server.exe"]),
+        cmd("taskkill.exe").args(["/F", "/IM", "openvnc-host.exe"]),
         None,
     );
     Ok(())
@@ -1811,7 +1811,7 @@ mod tests {
             "powershell failed with exit code 1"
         );
         assert_eq!(
-            command_error("openvnc-server", Some(2), b"error: bad config\n"),
+            command_error("openvnc-host", Some(2), b"error: bad config\n"),
             "error: bad config"
         );
     }
@@ -1819,12 +1819,12 @@ mod tests {
     #[test]
     fn service_command_quotes_paths_with_spaces() {
         let c = service_command(
-            Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe"),
+            Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe"),
             Path::new(r"C:\ProgramData\OpenVNC\openvnc.toml"),
         );
         assert_eq!(
             c,
-            r#""C:\Program Files\OpenVNC\openvnc-server.exe" service --config "C:\ProgramData\OpenVNC\openvnc.toml""#
+            r#""C:\Program Files\OpenVNC\openvnc-host.exe" service --config "C:\ProgramData\OpenVNC\openvnc.toml""#
         );
     }
 

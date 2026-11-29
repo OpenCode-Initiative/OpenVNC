@@ -36,7 +36,7 @@ if ($Uninstall) {
         sc.exe delete $Svc | Out-Null
     }
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
-    Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process openvnc-host -ErrorAction SilentlyContinue | Stop-Process -Force
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     exit 0
 }
@@ -48,7 +48,7 @@ icacls $Data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(C
 # the installer runs this hidden: the log is how a failure can be diagnosed
 Start-Transcript -Path (Join-Path $Data 'setup.log') -Force | Out-Null
 
-$server = Join-Path $Dir 'openvnc-server.exe'
+$server = Join-Path $Dir 'openvnc-host.exe'
 $Native = $Port + 1
 # previous versions stored the password in plain text in a separate file
 Remove-Item $Cred -Force -ErrorAction SilentlyContinue
@@ -105,9 +105,9 @@ $bin = "`"$server`" service --config `"$Config`""
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     sc.exe stop $Svc | Out-Null
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $bin
-    Set-Service -Name $Svc -StartupType Automatic
+    Set-Service -Name $Svc -StartupType Automatic -DisplayName 'OpenVNC Host'
 } else {
-    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Server' -StartupType Automatic | Out-Null
+    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Host' -StartupType Automatic | Out-Null
 }
 sc.exe description $Svc 'OpenVNC remote access: screen, keyboard and mouse of this machine.' | Out-Null
 # restarts on its own after a failure: 5 s, 30 s, 60 s; resets the count after 1 day
@@ -117,7 +117,7 @@ sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/600
 $Pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 New-ItemProperty -Path $Pol -Name SoftwareSASGeneration -PropertyType DWord -Value 1 -Force | Out-Null
 
-Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process openvnc-host -ErrorAction SilentlyContinue | Stop-Process -Force
 # the service only starts after the wizard (setup_done = true)
 if ($SetupDone) {
     Start-Service $Svc

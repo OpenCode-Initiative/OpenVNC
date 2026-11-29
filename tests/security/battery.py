@@ -1,6 +1,6 @@
-"""Live security battery against openvnc-server (RFB/VeNCrypt).
+"""Live security battery against openvnc-host (RFB/VeNCrypt).
 
-Usage: python -I tests/security/battery.py PATH/openvnc-server[.exe] [TEMP_DIR]
+Usage: python -I tests/security/battery.py PATH/openvnc-host[.exe] [TEMP_DIR]
 
 Starts test servers (synthetic capture, only on 127.0.0.1, ports
 5981-5985) and attacks each one: no TLS, wrong password, brute force, malformed

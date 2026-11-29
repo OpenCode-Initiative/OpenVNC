@@ -1,6 +1,6 @@
-"""End-to-end OIDC SSO: Keycloak (Podman) + openvnc-server + CLI --sso.
+"""End-to-end OIDC SSO: Keycloak (Podman) + openvnc-host + CLI --sso.
 
-Usage: python -I tests/security/sso_e2e.py <dir with openvnc-server and openvnc>
+Usage: python -I tests/security/sso_e2e.py <dir with openvnc-host and openvnc>
 
 Requires podman and openssl on PATH. Everything (CA, keys, random passwords) is
 generated in a temporary directory and deleted at the end, along with the container
@@ -11,7 +11,7 @@ import urllib.parse, urllib.request
 
 EXT = ".exe" if os.name == "nt" else ""
 T = pathlib.Path(sys.argv[1]).resolve()
-SRV, CLI = T / f"openvnc-server{EXT}", T / f"openvnc{EXT}"
+SRV, CLI = T / f"openvnc-host{EXT}", T / f"openvnc{EXT}"
 D = pathlib.Path(tempfile.mkdtemp(prefix="ovnc-sso-"))
 B = "https://localhost:8443"
 NAME, IMAGE = "ovnc-sso-e2e", "openvnc-sso-e2e"

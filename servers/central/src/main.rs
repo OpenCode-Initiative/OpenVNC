@@ -11,6 +11,8 @@ mod http;
 mod negotiate;
 mod net;
 mod pki;
+#[cfg(windows)]
+mod service;
 mod sheet;
 mod store;
 mod token;
@@ -36,10 +38,10 @@ const PASSWORD_ENV: &str = "OPENVNC_CENTRAL_PASSWORD";
 const MIN_PASSWORD: usize = 8;
 
 #[derive(Parser)]
-#[command(name = "openvnc-central", version, about = "OpenVNC central server")]
+#[command(name = "openvnc-server", version, about = "OpenVNC central server")]
 struct Cli {
     /// TOML configuration file.
-    #[arg(short, long, default_value = "central.toml")]
+    #[arg(short, long, default_value = "server.toml")]
     config: PathBuf,
     #[command(subcommand)]
     cmd: Cmd,
@@ -67,6 +69,9 @@ enum Cmd {
     },
     /// Starts the HTTPS server.
     Serve,
+    /// Runs as a Windows service (started by the service manager).
+    #[cfg(windows)]
+    Service,
     /// Exports the CA (PEM) to install on clients and servers.
     ExportCa {
         /// Output file (default: stdout).
@@ -343,7 +348,7 @@ fn main() -> Result<()> {
             println!("state in {}", cfg.state_dir.display());
             println!("issuer: {}", cfg.issuer);
             println!("HTTPS certificate: {}", id.fingerprint());
-            println!("export the CA with: openvnc-central export-ca --out central-ca.pem");
+            println!("export the CA with: openvnc-server export-ca --out central-ca.pem");
         }
         Cmd::Serve => serve(cfg)?,
         Cmd::ExportCa { out } => {
@@ -409,6 +414,8 @@ fn main() -> Result<()> {
             println!("revoked: {subj} -> {}", s.machine);
         }
         Cmd::Scan => scan(&Store::load(&sp)?)?,
+        #[cfg(windows)]
+        Cmd::Service => service::run(cli.config.clone())?,
         Cmd::Client(c) => client_cmd(&cfg, &sp, c)?,
         Cmd::DisconnectAll => {
             let mut st = Store::load(&sp)?;
@@ -760,6 +767,12 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Reads the configuration and serves (Windows service).
+#[cfg(windows)]
+fn serve_file(path: &Path) -> Result<()> {
+    serve(Config::load(path)?)
 }
 
 fn serve(cfg: Config) -> Result<()> {

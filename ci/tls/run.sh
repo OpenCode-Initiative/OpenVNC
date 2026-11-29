@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end VeNCrypt/TLS (no real screen: empty Xvnc and test-pattern).
 #  1. openvnc (client) x TigerVNC's Xvnc with -SecurityTypes X509Vnc
-#  2. openvnc (client) x openvnc-server --require-tls --pairing
-# Usage: BIN=.../openvnc-server CLI=.../openvnc bash ci/tls/run.sh
+#  2. openvnc (client) x openvnc-host --require-tls --pairing
+# Usage: BIN=.../openvnc-host CLI=.../openvnc bash ci/tls/run.sh
 set -euo pipefail
-BIN=${BIN:-target/release/openvnc-server}
+BIN=${BIN:-target/release/openvnc-host}
 CLI=${CLI:-target/release/openvnc}
 S=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$S"' EXIT

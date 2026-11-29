@@ -28,8 +28,12 @@ UninstallDisplayIcon={app}\openvnc-desktop.exe
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; the host was called openvnc-server.exe up to 0.x
+Type: files; Name: "{app}\openvnc-server.exe"
+
 [Files]
-Source: "{#BinDir}\openvnc-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\openvnc-host.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\openvnc.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\openvnc-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\openvnc-config.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,7 +63,7 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop OpenVNCServer', '', SW_HIDE, ewWaitUntilTerminated, R);
   Sleep(2000);
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN "OpenVNC Server"', '', SW_HIDE, ewWaitUntilTerminated, R);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM openvnc-server.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM openvnc-host.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
   Result := '';
 end;
 

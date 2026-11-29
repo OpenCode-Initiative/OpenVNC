@@ -61,7 +61,7 @@ pub struct Config {
     /// Off by default.
     pub native_listen: Option<SocketAddr>,
     /// State directory. Default: `OPENVNC_SERVER_DIR`, otherwise
-    /// `%APPDATA%/openvnc-server` or `~/.local/share/openvnc-server`.
+    /// `%APPDATA%/openvnc-host` or `~/.local/share/openvnc-host`.
     pub state_dir: Option<PathBuf>,
     /// Argon2id (PHC) hash of the remote access password. Checked in
     /// X509Plain (user [`REMOTE_USER`], inside TLS).
@@ -243,14 +243,14 @@ impl Config {
             return d.into();
         }
         if let Some(d) = std::env::var_os("APPDATA") {
-            return PathBuf::from(d).join("openvnc-server");
+            return PathBuf::from(d).join("openvnc-host");
         }
         if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(d).join("openvnc-server");
+            return PathBuf::from(d).join("openvnc-host");
         }
         match std::env::var_os("HOME") {
-            Some(h) => PathBuf::from(h).join(".local/share/openvnc-server"),
-            None => PathBuf::from("openvnc-server"),
+            Some(h) => PathBuf::from(h).join(".local/share/openvnc-host"),
+            None => PathBuf::from("openvnc-host"),
         }
     }
 
@@ -327,7 +327,7 @@ impl Config {
         self.tls |= self.require_tls;
         if self.password.is_some() {
             tracing::warn!(
-                "plain text `password` in the configuration file: prefer `password_hash` (generate it with `openvnc-server hash-password`) and remove the password from the file"
+                "plain text `password` in the configuration file: prefer `password_hash` (generate it with `openvnc-host hash-password`) and remove the password from the file"
             );
         }
         if self.require_central {

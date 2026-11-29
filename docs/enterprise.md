@@ -396,18 +396,18 @@ Configuration file: without `--config`, the server looks for the
 | macOS | `/Library/Application Support/OpenVNC/openvnc.toml` |
 
 If none exists, the built-in defaults apply. The log says which file was used.
-A configuration error shows up in a message box when `openvnc-server.exe` is
+A configuration error shows up in a message box when `openvnc-host.exe` is
 opened outside a terminal, and always on standard error.
 
 ### How it works
 
 The service runs in session 0, which has no screen. It only supervises: it
-launches a helper (`openvnc-server.exe --config ... --session-helper`) in the
+launches a helper (`openvnc-host.exe --config ... --session-helper`) in the
 console session, with a copy of the SYSTEM token. The helper captures the
 screen, injects keyboard and mouse and listens on the ports. It **has no user
 interface at all**: no window, menu or dialog box runs as SYSTEM.
 
-The tray is a separate process (`openvnc-server.exe --tray-agent`), launched by
+The tray is a separate process (`openvnc-host.exe --tray-agent`), launched by
 the service with the **token of the user logged on** to the console
 (`WTSQueryUserToken`, the user's own environment, desktop `winsta0\default`).
 With no user logged on there is no tray. If it dies, it is relaunched with
@@ -444,7 +444,7 @@ Who can talk to the pipe (protection against tray impersonation):
   executable** as the helper (`QueryFullProcessImageNameW`, canonical path) and
   **same parent process** (the service). The helper keeps a handle to the
   service open, so the PID cannot be reused. A user program (even a copy of
-  `openvnc-server.exe` opened by hand) has a different parent and is rejected
+  `openvnc-host.exe` opened by hand) has a different parent and is rejected
   with `pipe client refused` in `helper.log`. If the helper cannot
   identify its own parent, the pipe is not even created (fail closed).
 - The tray is created with its own DACL: SYSTEM gets everything; the user can
@@ -484,7 +484,7 @@ whoever opened it).
 
 ```powershell
 # what the installer does (setup.ps1 -Install)
-sc.exe create OpenVNCServer binPath= "\"C:\Program Files\OpenVNC\openvnc-server.exe\" service --config \"C:\ProgramData\OpenVNC\openvnc.toml\"" start= auto
+sc.exe create OpenVNCServer binPath= "\"C:\Program Files\OpenVNC\openvnc-host.exe\" service --config \"C:\ProgramData\OpenVNC\openvnc.toml\"" start= auto
 sc.exe failure OpenVNCServer reset= 86400 actions= restart/5000/restart/30000/restart/60000
 
 sc.exe query OpenVNCServer        # status
@@ -495,9 +495,9 @@ sc.exe start OpenVNCServer
 - Logs: `C:\ProgramData\OpenVNC\logs\service.log` (supervisor) and
   `helper.log` (helper). Above 5 MB they are renamed to `.old`.
   `RUST_LOG=debug` in the service environment gives more detail.
-- `openvnc-server.exe service` typed in the console fails with a message: it
+- `openvnc-host.exe service` typed in the console fails with a message: it
   only runs through the Service Control Manager. To test by hand, stop the
-  service and run `openvnc-server.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
+  service and run `openvnc-host.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
 - Uninstalling (`setup.ps1 -Uninstall`) stops and deletes the service. On
   upgrade, the installer stops the service before copying the files.
 
@@ -537,7 +537,7 @@ in CI). Watch `C:\ProgramData\OpenVNC\logs\helper.log` and `service.log`.
    elevation error appears and the service keeps running. Accept it: the
    service stops.
 6. **Fake tray.** With the tray running, open another copy by hand
-   (`openvnc-server.exe --tray-agent`) and also a copy of the executable in
+   (`openvnc-host.exe --tray-agent`) and also a copy of the executable in
    another folder: both are rejected (`pipe client refused` in the log)
    and the real tray keeps working. With Process Explorer, as the same user,
    try to open the tray's memory: access denied.
@@ -583,7 +583,7 @@ reject, control character, timeout failing closed) and refusal to start
 `auth_command` without TLS.
 
 ```sh
-python -I tests/security/battery.py path/to/openvnc-server [temp-dir]
+python -I tests/security/battery.py path/to/openvnc-host [temp-dir]
 ```
 
 The test password is random and is only passed through an environment variable.
@@ -597,7 +597,7 @@ auditing without token or password, and refusal to start OIDC without TLS. At
 the end it deletes the container, the image and the generated files.
 
 ```sh
-python -I tests/security/sso_e2e.py dir/with/openvnc-server-and-openvnc
+python -I tests/security/sso_e2e.py dir/with/openvnc-host-and-openvnc
 ```
 
 Requires `podman` and `openssl` on the PATH and port 8443 free.

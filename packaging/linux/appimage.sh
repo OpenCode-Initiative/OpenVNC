@@ -25,7 +25,7 @@ cat > "$A/AppRun" <<'R'
 #!/bin/sh
 D="$(dirname "$(readlink -f "$0")")/usr/bin"
 case "${1:-}" in
-  server) shift; exec "$D/openvnc-server" "$@" ;;
+  server) shift; exec "$D/openvnc-host" "$@" ;;
   config) shift; exec "$D/openvnc-config" "$@" ;;
   *) exec "$D/openvnc-desktop" "$@" ;;
 esac

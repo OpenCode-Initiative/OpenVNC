@@ -7,7 +7,7 @@ ISCC="${ISCC:-$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe}"
 [ -x "$ISCC" ] || ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 [ -x "$ISCC" ] || { echo "Inno Setup 6 not found (set ISCC)"; exit 1; }
 
-cargo build --release --locked -p openvnc-config -p openvnc-server -p openvnc-desktop -p openvnc-cli
+cargo build --release --locked -p openvnc-config -p openvnc-host -p openvnc-desktop -p openvnc-cli
 TGT="${CARGO_TARGET_DIR:-$ROOT/target}"
 MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "$ISCC" -Q "/DAppVersion=$VER" "/DBinDir=$(cygpath -w "$TGT/release")" "/O$(cygpath -w "$DIST")" \
   packaging/windows/openvnc.iss
