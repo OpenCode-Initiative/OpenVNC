@@ -172,7 +172,7 @@ permissions, and refuses a ticket used twice (the used ids are kept in
 
 ### 3.4 Signing in
 
-- **Desktop**: check **Company central server**, type the address and the CA
+- **Desktop**: choose **Company sign-in**, type the address and the CA
   if needed, sign in and pick a machine.
 - **CLI**: `openvnc central-login https://central.corp.local:8443 --user alice --ca ca.pem`
   and then `openvnc native pc-01 --central https://central.corp.local:8443 --central-ca ca.pem`.

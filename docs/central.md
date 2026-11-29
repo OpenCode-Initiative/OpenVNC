@@ -118,7 +118,7 @@ secret never goes to the log).
 
 ## Clients
 
-Desktop: check **Company central server**, enter the URL and CA
+Desktop and Android: choose **Company sign-in**, enter the URL and CA
 (optional). On a domain-joined machine with `[kerberos]` enabled on the central
 server, the client shows "Signed in as CORP\jdoe" and **Sign in** uses the
 session account (SSPI on Windows, Kerberos cache via GSSAPI on Linux), without

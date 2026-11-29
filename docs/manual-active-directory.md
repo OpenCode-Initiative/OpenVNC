@@ -312,7 +312,7 @@ OpenVNCServer` on Windows).
 
 ## 6. Signing in from the clients
 
-**Desktop client.** Check **Company central server**, type the central server
+**Desktop client.** Choose **Company sign-in**, type the central server
 address (`https://central.corp.local:8443`) and, if `ca.pem` is not in the
 system store, select it in **Central server CA (PEM, optional)**. On a domain
 computer with Kerberos the client shows "Signed in as CORP\maria" and

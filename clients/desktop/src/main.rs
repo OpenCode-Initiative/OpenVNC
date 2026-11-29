@@ -13,6 +13,7 @@ mod keybar;
 mod native;
 mod profiles;
 mod secret;
+mod theme;
 pub(crate) mod transfer;
 
 use std::sync::Arc;
@@ -556,6 +557,7 @@ fn ui_style(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = 6.0.into();
         s.visuals.widgets.active.corner_radius = 6.0.into();
     });
+    theme::apply(ctx);
 }
 
 impl App {
@@ -656,6 +658,9 @@ impl App {
             }
         };
         let mut o = ConnectOptions::new(addr.clone());
+        // phone: a lost session stays closed and says so; reconnecting on its own
+        // would also undo the server's idle timeout
+        o.reconnect = !self.mobile;
         o.config.shared = self.shared;
         o.config.fast = self.fast;
         o.tls = match build_tls(self.security, self.tls_arg.trim(), accept_new) {
@@ -1030,6 +1035,42 @@ impl App {
                 i += 1;
             }
         }
+    }
+
+    /// Notice over the frozen image of a session that is no longer connected.
+    /// Returns true if the user closed it.
+    fn ended_notice(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(remote) = self.tabs.get(i) else {
+            return false;
+        };
+        if remote.connected || !remote.got_frame {
+            return false;
+        }
+        let (title, text) = if remote.ended {
+            ("Connection ended", ended_text(&remote.status))
+        } else {
+            ("Connection lost", remote.status.clone())
+        };
+        let mut close = false;
+        egui::Window::new(title)
+            .id(egui::Id::new("ended_notice"))
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width((ctx.screen_rect().width() - 48.0).min(380.0));
+                ui.add(egui::Label::new(text).wrap());
+                ui.add_space(10.0);
+                close = ui
+                    .add(theme::primary("Close", ui.available_width()))
+                    .clicked();
+            });
+        if close {
+            self.close_tab(i);
+            self.active = None;
+        }
+        close
     }
 
     /// Tab bar: one per connection, plus "+" to open another.
@@ -1426,8 +1467,7 @@ impl App {
                 ui.label(format!("Signed in as {}", a.display));
                 ui.add_space(8.0);
                 let ok = !busy && !self.central.url.trim().is_empty();
-                let btn =
-                    egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
+                let btn = theme::primary("Sign in", ui.available_width());
                 if ui
                     .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
                     .inner
@@ -1457,7 +1497,7 @@ impl App {
                 && !self.central.user.trim().is_empty()
                 && !self.central.password.is_empty();
             let enter = p.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let btn = egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
+            let btn = theme::primary("Sign in", ui.available_width());
             let clicked = ui
                 .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
                 .inner
@@ -1501,8 +1541,7 @@ impl App {
                 };
                 ui.add_space(8.0);
                 if let Some(m) = wanted {
-                    let b = egui::Button::new(format!("Connect to {name}"))
-                        .min_size(egui::vec2(ui.available_width(), 44.0));
+                    let b = theme::primary(format!("Connect to {name}"), ui.available_width());
                     if ui.add_enabled(!busy, b).clicked() {
                         pick = Some(m.clone());
                     }
@@ -1791,15 +1830,14 @@ impl App {
         if ui.add(menu).on_hover_text("Saved connections").clicked() {
             self.drawer.open = !self.drawer.open;
         }
-        ui.vertical_centered(|ui| {
-            ui.heading(egui::RichText::new("OpenVNC").size(26.0).strong());
-            ui.label(egui::RichText::new("Access another computer").weak());
-        });
-        ui.add_space(6.0);
+        theme::header(ui, if self.mobile { 64.0 } else { 72.0 }, 30.0);
+        ui.add_space(10.0);
+        let labels = ["Direct connection", "Company sign-in"];
+        if theme::switch(ui, &mut self.central.on, labels) {
+            self.error = None;
+        }
+        ui.add_space(8.0);
         if self.central.on {
-            if ui.button("< Direct connection").clicked() {
-                self.central.on = false;
-            }
             self.central_form(ui);
             return;
         }
@@ -1833,8 +1871,6 @@ impl App {
             .desired_width(f32::INFINITY)));
         ui.add_space(10.0);
         egui::CollapsingHeader::new("Advanced options").show(ui, |ui| {
-            ui.checkbox(&mut self.central.on, "Company central server")
-                .on_hover_text("Signs in to the OpenVNC central server and lists the allowed machines.");
             field(ui, "Security");
             egui::ComboBox::from_id_salt("sec")
                 .width(ui.available_width())
@@ -1896,15 +1932,7 @@ impl App {
         let enter =
             (r.lost_focus() || p.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(16.0);
-        let btn = egui::Button::new(
-            egui::RichText::new("Connect")
-                .size(17.0)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(egui::Color32::from_rgb(0x2F, 0x6F, 0xEB))
-        .corner_radius(8.0)
-        .min_size(egui::vec2(ui.available_width(), 40.0));
+        let btn = theme::primary("Connect", ui.available_width());
         let plain_pw = self.security == Security::None && !self.password.is_empty();
         if plain_pw {
             ui.checkbox(
@@ -1939,6 +1967,33 @@ impl App {
                  (ssh -L 5901:localhost:5901 host) on untrusted networks.",
             );
         }
+    }
+}
+
+/// Explains why a session that was showing the remote screen ended.
+fn ended_text(status: &str) -> String {
+    let s = status.to_lowercase();
+    let closed_by_server = [
+        "end of file",
+        "eof",
+        "close_notify",
+        "server closed",
+        "closed (",
+    ]
+    .iter()
+    .any(|w| s.contains(w));
+    if closed_by_server {
+        format!(
+            "The server ended the connection. It may have been closed for inactivity.
+
+{status}"
+        )
+    } else {
+        format!(
+            "The connection to the server was closed.
+
+{status}"
+        )
     }
 }
 
@@ -1997,6 +2052,9 @@ impl eframe::App for App {
             self.connect_screen(ctx);
             return;
         };
+        if self.ended_notice(ctx, i) {
+            return;
+        }
         let (f11, touched) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::F11),

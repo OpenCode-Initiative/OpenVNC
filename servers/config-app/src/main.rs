@@ -7,6 +7,10 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "../../../clients/desktop/src/theme.rs"]
+#[allow(dead_code)]
+mod theme;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -1309,6 +1313,7 @@ impl eframe::App for App {
                     ui.disable();
                 }
                 ui.add_space(8.0);
+                theme::header(ui, 48.0, 22.0);
                 ui.heading(if self.wizard { "Wizard" } else { "Settings" });
                 ui.add_space(8.0);
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
@@ -1543,6 +1548,7 @@ fn ui_style(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = 6.0.into();
         s.visuals.widgets.active.corner_radius = 6.0.into();
     });
+    theme::apply(ctx);
 }
 
 /// Native folder picker dialog (via PowerShell, no dependencies).

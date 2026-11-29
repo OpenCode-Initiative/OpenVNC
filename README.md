@@ -182,7 +182,7 @@ The native protocol listens by default on the VNC port + 1 (5901).
   your user.
 - **Advanced options**: TLS mode (pinning, TOFU, internal CA), exclusive
   access, **Sign in with your company account (SSO)** and the SSO provider CA.
-- **Company central server**: sign in once and pick a machine from the list.
+- **Company sign-in** (central server): sign in once and pick a machine from the list.
   On a domain-joined computer with Kerberos enabled, the sign in uses your
   Windows (or Linux domain) session, with no password.
 - File explorer and file transfer (when the server allows them).

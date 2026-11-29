@@ -315,6 +315,9 @@ async fn session_once(
     }
 }
 
+/// How often an established RFB connection is checked.
+const PROBE_EVERY: Duration = Duration::from_secs(5);
+
 async fn drive(
     opts: &mut ConnectOptions,
     cmds: &mut tmpsc::UnboundedReceiver<Command>,
@@ -335,8 +338,19 @@ async fn drive(
     let mut start_tls = false;
     let mut buf = vec![0u8; 64 * 1024];
     let deadline = tokio::time::Instant::now() + opts.handshake_timeout;
+    // A still screen means silence from the server, and its closing notice can
+    // be lost (phone in the background, network change). Sending something
+    // makes a closed connection answer with an error. An update request does
+    // not count as user activity for the server's idle timeout.
+    let mut probe = tokio::time::interval(PROBE_EVERY);
+    probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = probe.tick() => {
+                if *connected {
+                    client.request_incremental();
+                }
+            }
             r = stream.read(&mut buf) => {
                 let n = r?;
                 if n == 0 {
