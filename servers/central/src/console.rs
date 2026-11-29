@@ -24,17 +24,12 @@ pub(super) fn asset(path: &str) -> Response {
         _ => ("text/html; charset=utf-8", HTML),
     };
     let mut r = Response::text(200, ctype, body.to_owned());
-    r.headers.extend([
-        (
-            "Content-Security-Policy",
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-                .to_owned(),
-        ),
-        ("X-Content-Type-Options", "nosniff".to_owned()),
-        ("X-Frame-Options", "DENY".to_owned()),
-        ("Referrer-Policy", "no-referrer".to_owned()),
-        ("Cache-Control", "no-store".to_owned()),
-    ]);
+    // the other security headers are added to every response by `http`
+    r.headers.push((
+        "Content-Security-Policy",
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            .to_owned(),
+    ));
     r
 }
 

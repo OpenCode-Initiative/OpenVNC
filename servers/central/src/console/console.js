@@ -101,7 +101,7 @@ function table(title, columns, rows, actions) {
     if (actions) {
       const td = el("td", { className: "actions" });
       for (const [label, action, values, question] of actions(row)) {
-        const danger = /del|block$|disable/.test(action) ? "danger" : "quiet";
+        const danger = /_(del|block|disable)$/.test(action) ? "danger" : "quiet";
         td.append(el("button", { textContent: label, className: danger, onclick: () => act(action, values, question) }));
       }
       tr.append(td);
