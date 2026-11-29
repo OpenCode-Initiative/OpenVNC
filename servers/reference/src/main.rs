@@ -45,7 +45,8 @@ use tokio::sync::watch;
 #[command(version, about = "OpenVNC reference RFB 3.8 server")]
 struct Cli {
     /// TOML configuration file.
-    #[arg(long, short)]
+    // global: the service command line is `service --config <file>`
+    #[arg(long, short, global = true)]
     config: Option<std::path::PathBuf>,
     /// Listen address (overrides the file).
     #[arg(long)]
@@ -1181,6 +1182,20 @@ fn start_audit_forward(cfg: &config::Config, audit: &AuditLog) -> anyhow::Result
 mod tests {
     use super::*;
     use openvnc_rfb::{Client, Config as CConfig, Event};
+
+    /// The command line that setup.ps1 and OpenVNC Config register.
+    #[test]
+    fn service_command_line_parses() {
+        let cli = Cli::try_parse_from([
+            "openvnc-server",
+            "service",
+            "--config",
+            r"C:\ProgramData\OpenVNC\openvnc.toml",
+        ])
+        .unwrap();
+        assert!(matches!(cli.cmd, Some(Cmd::Service)));
+        assert!(cli.config.is_some());
+    }
 
     async fn start(cfg: Config, pw: Option<&str>) -> std::net::SocketAddr {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
