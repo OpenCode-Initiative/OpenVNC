@@ -4,6 +4,8 @@
 param(
     [switch]$Install,
     [switch]$Uninstall,
+    # the user did not allow the installer to change the firewall
+    [switch]$NoFirewall,
     [string]$Dir = "$env:ProgramFiles\OpenVNC Server"
 )
 $ErrorActionPreference = 'Stop'
@@ -48,9 +50,11 @@ if (Get-Service $Svc -ErrorAction SilentlyContinue) {
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
 # firewall: only when the server listens beyond this computer
 $text = Get-Content $Config -Raw
-Get-NetFirewallRule -DisplayName 'OpenVNC Server (management)' -ErrorAction SilentlyContinue |
-    Remove-NetFirewallRule
-if ($text -match '(?m)^\s*listen\s*=\s*"([^"]*):(\d+)"' -and $Matches[1] -notmatch '^(127\.|\[::1\])') {
+if (-not $NoFirewall) {
+    Get-NetFirewallRule -DisplayName 'OpenVNC Server (management)' -ErrorAction SilentlyContinue |
+        Remove-NetFirewallRule
+}
+if (-not $NoFirewall -and $text -match '(?m)^\s*listen\s*=\s*"([^"]*):(\d+)"' -and $Matches[1] -notmatch '^(127\.|\[::1\])') {
     $port = [int]$Matches[2]
     $remote = @('LocalSubnet')
     if ($text -match '(?s)allowed_networks\s*=\s*\[(.*?)\]') {

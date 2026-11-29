@@ -46,6 +46,7 @@ mk() { # app_name binary id
 <key>CFBundleShortVersionString</key><string>$V</string><key>CFBundleVersion</key><string>$V</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>OpenVNC Server needs to capture the screen in order to share it.</string>
+<key>NSLocalNetworkUsageDescription</key><string>OpenVNC uses the local network to find computers and to connect to them.</string>
 <key>NSAppleEventsUsageDescription</key><string>OpenVNC needs to control the keyboard and mouse remotely.</string>
 </dict></plist>
 P

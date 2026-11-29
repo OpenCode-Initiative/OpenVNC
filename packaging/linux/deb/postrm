@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# closes what the installation opened
+[ "$1" = remove ] || exit 0
+nets="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+ports="5900/tcp 5901/tcp 5901/udp 5902/udp"
+for net in $nets; do
+  for p in $ports; do
+    if command -v ufw >/dev/null; then
+      ufw delete allow proto "${p#*/}" from "$net" to any port "${p%/*}" >/dev/null 2>&1 || true
+    elif command -v firewall-cmd >/dev/null; then
+      firewall-cmd --permanent --remove-rich-rule="rule family=ipv4 source address=$net port port=${p%/*} protocol=${p#*/} accept" >/dev/null 2>&1 || true
+    fi
+  done
+done
+command -v firewall-cmd >/dev/null && firewall-cmd --reload >/dev/null 2>&1 || true

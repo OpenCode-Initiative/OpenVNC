@@ -68,7 +68,37 @@ sudo systemctl restart openvnc-server
 ```
 
 Packages take no parameters and do not read answer files: install, run `setup`,
-restart the service. Opening firewall ports is up to you on these systems.
+restart the service. For the firewall, see [Network access](#network-access).
+
+## Network access
+
+### Ports and transports
+
+| Port | Protocol | Used for | If blocked |
+|---|---|---|---|
+| 5900 | TCP | Screen, keyboard, mouse, sound | No connection. |
+| 5901 | UDP (QUIC) | Files, monitors, input lock | The app falls back to TCP on the same port. |
+| 5901 | TCP (TLS 1.3) | The same, when UDP is not accepted | Only QUIC is left. |
+| 5902 | UDP | Finding computers on the local network | The search finds nothing. |
+| 5899 | TCP | Management server, only if installed | No central sign-in. |
+
+A company that does not accept UDP can block it: connections keep working over
+TCP. The exception is the search, which only exists over UDP: type the
+computer's IP or name, or use the management server. The search also does not
+cross routers or most VPNs.
+
+### Firewall permission at installation
+
+| System | What happens |
+|---|---|
+| Windows | The installer asks under "Network access" (checked by default). Public networks are a separate option, unchecked. Silent installs follow the defaults; `/MERGETASKS="!firewall"` leaves the firewall alone. Updates keep your choices. |
+| Linux (`openvnc` .deb) | Asks when `ufw` or `firewalld` is active, and opens the ports to private addresses only. The default answer, used by unattended installs, is no. Preseed `openvnc/firewall` to change it. |
+| Linux (AppImage, tar.gz, `openvnc-server`) | Nothing is changed: open the ports yourself. |
+| macOS | The system asks for incoming connections and local network access on first use. The server's `install.command` asks before changing the firewall. |
+| Android | Network access is granted at installation; the system has no question to show. |
+
+If a Windows computer cannot be found or reached, open OpenVNC Config and save:
+it recreates the rules.
 
 ## Host parameters
 

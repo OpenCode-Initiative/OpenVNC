@@ -29,6 +29,14 @@ sudo /usr/local/bin/openvnc-server --config "$data/server.toml" init
 sudo install -m 644 "$here/org.opencode-initiative.openvnc-server.plist" /Library/LaunchDaemons/
 sudo launchctl bootout system/org.opencode-initiative.openvnc-server 2>/dev/null || true
 sudo launchctl bootstrap system /Library/LaunchDaemons/org.opencode-initiative.openvnc-server.plist
+printf 'Allow incoming connections to OpenVNC Server in the macOS firewall? [y/N] '
+read -r answer || answer=n
+case "$answer" in
+  [Yy]*)
+    fw=/usr/libexec/ApplicationFirewall/socketfilterfw
+    sudo "$fw" --add /usr/local/bin/openvnc-server
+    sudo "$fw" --unblockapp /usr/local/bin/openvnc-server ;;
+esac
 echo "OpenVNC Server is running on https://127.0.0.1:5899"
 I
 chmod 755 "$ST/install.command"

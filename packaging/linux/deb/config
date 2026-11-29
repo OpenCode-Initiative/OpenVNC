@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+# only asks when there is a firewall to open
+if { command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; } ||
+  { command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; }; then
+  db_input high openvnc/firewall || true
+  db_go || true
+fi

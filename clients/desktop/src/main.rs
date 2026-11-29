@@ -466,7 +466,7 @@ struct App {
     enroll: enroll::EnrollUi,
     /// Search for computers on the local network.
     find: find::Find,
-    /// Activity log of today and yesterday.
+    /// Activity log of the last 7 days (or off).
     logs: logs::Logs,
 }
 

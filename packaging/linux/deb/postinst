@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+db_get openvnc/firewall || RET=false
+[ "$1" = configure ] && [ "$RET" = true ] || exit 0
+# private address ranges only
+nets="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+ports="5900/tcp 5901/tcp 5901/udp 5902/udp"
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  for net in $nets; do
+    for p in $ports; do
+      ufw allow proto "${p#*/}" from "$net" to any port "${p%/*}" comment OpenVNC >/dev/null || true
+    done
+  done
+elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+  for net in $nets; do
+    for p in $ports; do
+      firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$net port port=${p%/*} protocol=${p#*/} accept" >/dev/null || true
+    done
+  done
+  firewall-cmd --reload >/dev/null || true
+fi

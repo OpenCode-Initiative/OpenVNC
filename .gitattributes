@@ -2,3 +2,4 @@
 Makefile text eol=lf
 packaging/linux/Containerfile text eol=lf
 .githooks/* text eol=lf
+packaging/linux/deb/* text eol=lf

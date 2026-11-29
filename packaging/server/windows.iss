@@ -27,6 +27,9 @@ SetupIconFile=..\..\assets\brand\openvnc.ico
 Source: "{#BinDir}\openvnc-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "windows-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
+[Tasks]
+Name: "firewall"; Description: "Allow access from the network through the Windows Firewall (only when the server listens beyond this computer)"; GroupDescription: "Network access:"
+
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\windows-setup.ps1"" -Uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "OpenVNCServerUninstall"
 
@@ -99,6 +102,8 @@ begin
     Exit;
   Script := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\windows-setup.ps1') +
     '" -Install -Dir "' + ExpandConstant('{app}') + '"';
+  if not WizardIsTaskSelected('firewall') then
+    Script := Script + ' -NoFirewall';
   Config := ExpandConstant('{commonappdata}\OpenVNC Server\server.toml');
   CollectSetupArgs;
   if ExpandConstant('{param:SKIPLDAPCHECK|0}') = '1' then
