@@ -5,14 +5,14 @@ use openvnc_core::input::keysym;
 use openvnc_core::KeyEvent;
 
 /// State of the modifiers already sent to the server.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct KeyState {
     shift: bool,
     ctrl: bool,
     alt: bool,
 }
 
-fn named(key: Key) -> Option<u32> {
+pub(crate) fn named(key: Key) -> Option<u32> {
     use keysym::*;
     Some(match key {
         Key::Backspace => BACKSPACE,
@@ -46,7 +46,7 @@ fn named(key: Key) -> Option<u32> {
 }
 
 /// Alphanumeric key as a keysym (used when Ctrl/Alt suppress `Text`).
-fn plain(key: Key) -> Option<u32> {
+pub(crate) fn plain(key: Key) -> Option<u32> {
     let name = key.name();
     let mut chars = name.chars();
     let c = chars.next()?;

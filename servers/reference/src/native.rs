@@ -706,6 +706,10 @@ async fn session(
         close(ctrl, close_code::AUTH_FAILED, "refused by the local user").await;
         bail!("refused by the local user");
     }
+    let _calm = (!sh.cfg.game_mode
+        && sh.cfg.quality != crate::config::Quality::Client
+        && sh.cfg.capture == crate::config::CaptureKind::Native)
+        .then(crate::effects::hold);
     // in the SYSTEM helper, files only as the logged-on user (no user:
     // refused); outside it, the process token
     let file_user = crate::userctx::FileUser::for_connection();

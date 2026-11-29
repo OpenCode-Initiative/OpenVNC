@@ -74,6 +74,17 @@ impl Default for ServerConfig {
 /// Events received from the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
+    /// The client turned game mode on or off.
+    GameMode(bool),
+    /// Relative mouse movement and button mask.
+    Motion {
+        /// Horizontal movement.
+        dx: i16,
+        /// Vertical movement.
+        dy: i16,
+        /// Button mask.
+        buttons: u8,
+    },
     /// Handshake completed (ClientInit received).
     Initialized {
         /// Client requested a shared session.
@@ -567,6 +578,22 @@ impl Server {
                     .push_back(ServerEvent::CutText(latin1(&b[8..len])));
                 Ok(len)
             }
+            // game mode, only for clients that announced it
+            250 if self.supports(encoding::OPENVNC_GAME) => {
+                if b.len() < 8 {
+                    return Ok(0);
+                }
+                self.events.push_back(match b[1] {
+                    0 => ServerEvent::GameMode(b[2] != 0),
+                    1 => ServerEvent::Motion {
+                        dx: be16(&b[4..]) as i16,
+                        dy: be16(&b[6..]) as i16,
+                        buttons: b[2],
+                    },
+                    other => return Err(Error::Protocol(format!("game message {other}"))),
+                });
+                Ok(8)
+            }
             other => Err(Error::Protocol(format!("client message {other}"))),
         }
     }
@@ -623,6 +650,21 @@ impl Server {
         true
     }
 
+    /// Tells a client whether a game seems to be running and whether game mode
+    /// is turned on here; returns whether it was sent.
+    pub fn send_game_hint(&mut self, detected: bool, enabled: bool) -> bool {
+        if !self.supports(encoding::OPENVNC_GAME) {
+            return false;
+        }
+        self.out.extend_from_slice(&[0, 0, 0, 1]);
+        encode::write_rect_header(
+            Rect::new(u16::from(detected) | (u16::from(enabled) << 1), 0, 0, 0),
+            encoding::OPENVNC_GAME,
+            &mut self.out,
+        );
+        true
+    }
+
     /// Bell.
     pub fn send_bell(&mut self) {
         self.out.push(2);
@@ -661,6 +703,50 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn game_mode_travels_only_after_the_server_offers_it() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        while s.poll_event().is_some() {}
+        // not offered yet: nothing is sent
+        c.send_motion(5, -5, 0);
+        assert!(c.take_output().is_empty());
+        // known but turned off: still nothing is sent
+        assert!(s.send_game_hint(true, false));
+        c.feed(&s.take_output()).unwrap();
+        c.take_output();
+        c.send_motion(5, -5, 0);
+        assert!(c.take_output().is_empty());
+        while c.poll_event().is_some() {}
+        assert!(s.send_game_hint(true, true));
+        c.feed(&s.take_output()).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| c.poll_event()).collect();
+        assert!(events.contains(&Event::Game {
+            detected: true,
+            enabled: true
+        }));
+        c.take_output();
+        c.send_game_mode(true);
+        c.send_motion(-300, 7, 1);
+        s.feed(&c.take_output()).unwrap();
+        let events: Vec<_> = std::iter::from_fn(|| s.poll_event()).collect();
+        assert_eq!(
+            events,
+            vec![
+                ServerEvent::GameMode(true),
+                ServerEvent::Motion {
+                    dx: -300,
+                    dy: 7,
+                    buttons: 1
+                },
+            ]
+        );
+        // a truncated message waits; an unknown one is refused
+        s.feed(&[250, 1, 0]).unwrap();
+        assert!(s.poll_event().is_none());
+        assert!(s.feed(&[9, 9, 9, 9, 9, 9, 9, 9, 9]).is_err() || s.poll_event().is_some());
     }
 
     fn scene() -> Framebuffer {

@@ -314,7 +314,10 @@ impl App {
                         el.exit();
                     }
                 }
-                SessionEvent::Updated | SessionEvent::Bell | SessionEvent::CutText(_) => {}
+                SessionEvent::Updated
+                | SessionEvent::Bell
+                | SessionEvent::Game { .. }
+                | SessionEvent::CutText(_) => {}
             }
         }
         // collect pending damage

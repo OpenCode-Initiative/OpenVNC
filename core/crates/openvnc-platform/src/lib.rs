@@ -67,6 +67,23 @@ pub trait InputInjector: Send {
     fn key(&mut self, ev: KeyEvent) -> Result<()>;
     /// Pointer in screen coordinates.
     fn pointer(&mut self, ev: PointerEvent) -> Result<()>;
+    /// Relative mouse movement and button mask, for games that capture the
+    /// mouse. Only where [`RELATIVE_MOTION`] is true.
+    fn motion(&mut self, _dx: i16, _dy: i16, _buttons: u8) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Does the native injector implement [`InputInjector::motion`]?
+pub const RELATIVE_MOTION: bool = cfg!(windows);
+
+/// Does a full screen program that looks like a game have the focus?
+/// Detected only on Windows.
+pub fn game_running() -> bool {
+    #[cfg(windows)]
+    return windows::game_running();
+    #[cfg(not(windows))]
+    false
 }
 
 /// Injector that discards everything (view only mode, tests).

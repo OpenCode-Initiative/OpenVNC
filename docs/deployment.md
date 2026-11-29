@@ -38,11 +38,11 @@ Values cannot contain `"` or end with `\`. A `-q` switch does not exist in the
 installers; use `/VERYSILENT`.
 
 ```bat
-OpenVNC-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+OpenVNC-Setup-0.11.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
   /RCNETWORKS=192.168.1.0/24,10.2.0.0/24 /PASSWORDFILE=C:\deploy\remote.txt ^
   /ADMINPASSWORDFILE=C:\deploy\admin.txt /LOGDAYS=30
 
-OpenVNC-Server-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+OpenVNC-Server-Setup-0.11.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
   /LISTEN=0.0.0.0:5899 /URL=https://vnc.corp.local:5899 /RCNETWORKS=10.0.0.0/8 ^
   /ADMINUSER=root /ADMINPASSWORDFILE=C:\deploy\server-admin.txt
 ```
@@ -86,9 +86,11 @@ restart the service. Opening firewall ports is up to you on these systems.
 | `--admin-password-file` (`/ADMINPASSWORDFILE`) | none | Protects local settings and stopping the host. |
 | `--ask-before-accept` (`/ASKBEFOREACCEPT`) | `false` | Allows connecting without a password if the local user approves each time. |
 | `--view-only` (`/VIEWONLY`) | `false` | Viewers cannot use mouse and keyboard. |
+| `--quality` (`/QUALITY`) | `client` | `client`: the viewer chooses (ultra fast mode). `prefer-optimized`: every session gets up to 15 frames per second and, on Windows, no wallpaper, animations or shadows. `force-optimized`: the same, and always 256 colors. |
 | `--files-send` (`/FILESSEND`) | `false` | Allows copying files from this computer. |
 | `--files-receive` (`/FILESRECEIVE`) | `false` | Allows copying files to this computer. |
 | `--files-root` (`/FILESROOT`) | whole disk | Limits the file explorer to one folder. |
+| `--game-mode` (`/GAMEMODE`) | `false` | Game mode (beta): full quality, up to 60 frames per second and low delay for every session, with much more network use. Overrides `--quality`. See [game-mode.md](game-mode.md). |
 | `--idle-minutes` (`/IDLEMINUTES`) | `1` | Ends a session without input after this time (1 to 60). |
 | `--log-days` (`/LOGDAYS`) | `1` | Days of audit log kept (1 to 90). Older events are deleted. |
 | `--server-url` (`/SERVERURL`) | none | Management server (`https://`): sign-in, audit forwarding, orders. Needs the next two. |

@@ -9,9 +9,11 @@ mod config;
 mod control;
 mod diff;
 mod dpapi;
+mod effects;
 mod extauth;
 mod files;
 mod fsexplorer;
+mod held;
 mod idle;
 mod inputlock;
 mod lockout;
@@ -138,6 +140,12 @@ pub struct Frame {
 enum Input {
     Key(KeyEvent),
     Pointer(PointerEvent),
+    /// Relative mouse movement (game mode).
+    Motion {
+        dx: i16,
+        dy: i16,
+        buttons: u8,
+    },
 }
 
 /// Choice of the captured monitor: client requests and current state.
@@ -607,7 +615,13 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         CaptureKind::Native => openvnc_platform::native_capture()?,
     };
     tracing::info!(backend = capture.name(), size = ?capture.size(), "capture");
-    let (frames, screens) = spawn_capture(capture, cfg.max_fps)?;
+    let max_fps = match cfg.quality {
+        _ if cfg.game_mode => cfg.max_fps.max(config::GAME_FPS),
+        config::Quality::Client => cfg.max_fps,
+        _ => cfg.max_fps.min(config::OPTIMIZED_FPS),
+    };
+    let reduce = !cfg.game_mode && cfg.quality == config::Quality::ForceOptimized;
+    let (frames, screens) = spawn_capture(capture, max_fps, reduce, cfg.game_mode)?;
     let input = if cfg.view_only {
         None
     } else {
@@ -789,6 +803,8 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
 fn spawn_capture(
     mut cap: Box<dyn ScreenCapture>,
     max_fps: u32,
+    reduce: bool,
+    steady: bool,
 ) -> anyhow::Result<(watch::Receiver<Frame>, Screens)> {
     let (w, h) = cap.size();
     let req = Arc::new(AtomicU8::new(NO_REQUEST));
@@ -801,10 +817,15 @@ fn spawn_capture(
     cap.capture(&mut fb)?;
     let (tx, rx) = watch::channel(Frame {
         gen: 0,
-        fb: Arc::new(fb.clone()),
+        fb: Arc::new(shown(&fb, reduce)),
     });
     let min = Duration::from_secs(1) / max_fps;
-    let idle_max = Duration::from_millis(250).max(min);
+    // steady (game mode): never slow down, so the first change is not late
+    let idle_max = if steady {
+        min
+    } else {
+        Duration::from_millis(250).max(min)
+    };
     std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
@@ -839,11 +860,12 @@ fn spawn_capture(
                         return;
                     }
                 }
+                let next = shown(&fb, reduce);
                 let changed = {
                     let last = tx.borrow();
-                    last.fb.width() != fb.width()
-                        || last.fb.height() != fb.height()
-                        || last.fb.data() != fb.data()
+                    last.fb.width() != next.width()
+                        || last.fb.height() != next.height()
+                        || last.fb.data() != next.data()
                 };
                 if changed {
                     gen += 1;
@@ -851,7 +873,7 @@ fn spawn_capture(
                     if tx
                         .send(Frame {
                             gen,
-                            fb: Arc::new(fb.clone()),
+                            fb: Arc::new(next),
                         })
                         .is_err()
                     {
@@ -868,6 +890,25 @@ fn spawn_capture(
     Ok((rx, screens))
 }
 
+/// The frame that viewers get: with `reduce`, limited to 256 colors (applies
+/// to every protocol).
+fn shown(fb: &Framebuffer, reduce: bool) -> Framebuffer {
+    let mut out = fb.clone();
+    if reduce {
+        let pf = openvnc_core::PixelFormat::BGR233;
+        let mut row = Vec::with_capacity(usize::from(fb.width()));
+        for (y, line) in (0..fb.height()).zip(fb.data().chunks_exact(fb.stride())) {
+            row.clear();
+            row.extend(
+                line.chunks_exact(4)
+                    .map(|p| pf.to_rgba(pf.from_rgba([p[0], p[1], p[2], 255]))),
+            );
+            out.put_rgba_row(0, y, &row);
+        }
+    }
+    out
+}
+
 fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
     let (tx, rx) = mpsc::channel::<Input>();
     std::thread::spawn(move || {
@@ -878,6 +919,7 @@ fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
                     tracing::trace!(x = p.x, y = p.y, buttons = p.buttons, "pointer");
                     inj.pointer(p)
                 }
+                Input::Motion { dx, dy, buttons } => inj.motion(dx, dy, buttons),
             };
             match r {
                 Ok(()) => {}
@@ -1011,6 +1053,12 @@ fn verifier(
     }))
 }
 
+/// How often the host looks for a full screen game.
+const GAME_LOOK: Duration = Duration::from_secs(2);
+
+/// Updates a game mode session may have on the way at once.
+const FRAMES_IN_FLIGHT: u32 = 2;
+
 async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     sock.set_nodelay(true)?;
     let mut sock: BoxStream = Box::new(sock);
@@ -1059,7 +1107,29 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     let mut idle = idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
     let mut size = (first.fb.width(), first.fb.height());
     let (mut updates, mut bytes, mut since) = (0u32, 0usize, Instant::now());
+    // saving resources: by the policy of this computer or the viewer's choice
+    let mut fast = false;
+    let mut calm: Option<effects::Hold> = None;
+    let mut next_update = Instant::now();
+    // game mode: only where relative movement can be injected; turned on for
+    // the whole computer by whoever manages it
+    let knows_game = openvnc_platform::RELATIVE_MOTION && sh.input.is_some();
+    let offers_game = knows_game && sh.cfg.game_mode;
+    let mut game = false;
+    let mut hint: Option<bool> = None;
+    // updates sent and not yet followed by a request from the viewer
+    let mut unacked = 0u32;
+    let mut next_look = tokio::time::Instant::now();
+    // releases whatever is still pressed when the session ends
+    let mut held = held::Held::new(sh.input.clone());
     loop {
+        // a game needs every frame and the desktop as it is
+        let optimized = !sh.cfg.game_mode && (fast || sh.cfg.quality != config::Quality::Client);
+        if !(authed && optimized) {
+            calm = None;
+        } else if calm.is_none() && sh.cfg.capture == config::CaptureKind::Native {
+            calm = Some(effects::hold());
+        }
         let out = srv.take_output();
         if !out.is_empty() {
             bytes += out.len();
@@ -1111,6 +1181,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 // (password_auth, device_auth or user_auth)
                 ServerEvent::PlainLogin { .. } => {}
                 ServerEvent::UpdateRequest { incremental, rect } => {
+                    unacked = unacked.saturating_sub(1);
                     // a non-incremental request overrides the pending incremental one
                     let inc = incremental && view.pending.is_none_or(|(i, _)| i);
                     let r = match view.pending {
@@ -1121,14 +1192,27 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 }
                 ServerEvent::Key(k) => {
                     idle.touch();
-                    if let Some(tx) = &sh.input {
-                        let _ = tx.send(Input::Key(k));
-                    }
+                    held.send(Input::Key(k));
                 }
                 ServerEvent::Pointer(p) => {
                     idle.touch();
-                    if let Some(tx) = &sh.input {
-                        let _ = tx.send(Input::Pointer(p));
+                    held.send(Input::Pointer(p));
+                }
+                ServerEvent::Motion { dx, dy, buttons } => {
+                    idle.touch();
+                    if game && offers_game {
+                        held.send(Input::Motion { dx, dy, buttons });
+                    }
+                }
+                ServerEvent::GameMode(on) => {
+                    idle.touch();
+                    if game != (on && offers_game) {
+                        game = on && offers_game;
+                        held.release();
+                        sh.audit.record(
+                            "game_mode",
+                            &[("peer", peer), ("on", if game { "true" } else { "false" })],
+                        );
                     }
                 }
                 ServerEvent::Initialized { shared, version } => {
@@ -1158,12 +1242,37 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     }
                 }
                 ServerEvent::Encodings(e) => tracing::debug!(?e, "encodings"),
-                ServerEvent::PixelFormatChanged(pf) => tracing::debug!(?pf, "format"),
+                ServerEvent::PixelFormatChanged(pf) => {
+                    fast = pf.bits_per_pixel == 8;
+                    tracing::debug!(?pf, "format");
+                }
                 ServerEvent::CutText(_) => {}
             }
         }
+        // tell the viewer about game mode, as the answer to a pending request
+        if authed
+            && knows_game
+            && view.pending.is_some()
+            && tokio::time::Instant::now() >= next_look
+        {
+            next_look = tokio::time::Instant::now() + GAME_LOOK;
+            let found = openvnc_platform::game_running();
+            if hint != Some(found) && srv.send_game_hint(found, offers_game) {
+                hint = Some(found);
+                view.pending = None;
+                unacked += 1;
+                continue;
+            }
+        }
         // answer the pending request if there is something new
-        if let Some((inc, area)) = view.pending {
+        let wait = optimized && Instant::now() < next_update;
+        // in game mode one frame may travel ahead of the viewer's request,
+        // which hides one round trip of delay without piling frames up
+        let ahead = game && view.sent.is_some() && unacked < FRAMES_IN_FLIGHT;
+        let wanted = view
+            .pending
+            .or_else(|| ahead.then(|| (true, Rect::new(0, 0, size.0, size.1))));
+        if let Some((inc, area)) = wanted.filter(|_| !wait) {
             let cur = frames.borrow().clone();
             let cur_size = (cur.fb.width(), cur.fb.height());
             if cur_size != size {
@@ -1185,6 +1294,8 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 if !copies.is_empty() || !rects.is_empty() || !inc {
                     srv.send_update(&cur.fb, &copies, &rects)?;
                     updates += 1;
+                    unacked += 1;
+                    next_update = Instant::now() + Duration::from_secs(1) / config::OPTIMIZED_FPS;
                     view.pending = None;
                     continue;
                 }
@@ -1216,7 +1327,9 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     return Err(e.into());
                 }
             }
-            r = frames.changed(), if view.pending.is_some() => {
+            _ = tokio::time::sleep_until(next_update.into()), if wait && view.pending.is_some() => {}
+            _ = tokio::time::sleep_until(next_look), if authed && knows_game && view.pending.is_some() => {}
+            r = frames.changed(), if (view.pending.is_some() || ahead) && !wait => {
                 if r.is_err() {
                     anyhow::bail!("capture ended");
                 }
@@ -1301,6 +1414,23 @@ fn start_audit_forward(cfg: &config::Config, audit: &AuditLog) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_frames_have_at_most_256_colors() {
+        let mut fb = Framebuffer::new(256, 64, DEFAULT_MAX_BYTES).unwrap();
+        for y in 0..64u16 {
+            let row: Vec<[u8; 4]> = (0..256u32)
+                .map(|x| [x as u8, (y * 4) as u8, 255 - x as u8, 255])
+                .collect();
+            fb.put_rgba_row(0, y, &row);
+        }
+        assert_eq!(shown(&fb, false).data(), fb.data());
+        let small = shown(&fb, true);
+        let colors: std::collections::HashSet<&[u8]> = small.data().chunks_exact(4).collect();
+        assert!(colors.len() <= 256);
+        // reducing again changes nothing
+        assert_eq!(shown(&small, true).data(), small.data());
+    }
     use openvnc_rfb::{Client, Config as CConfig, Event};
 
     /// The command line that setup.ps1 and OpenVNC Config register.

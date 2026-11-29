@@ -8,6 +8,7 @@ mod drawer;
 mod enroll;
 pub(crate) mod explorer;
 mod find;
+mod game;
 mod hud;
 mod input;
 mod keybar;
@@ -246,6 +247,8 @@ struct Remote {
     fitted: bool,
     /// Gesture in progress on the virtual mouse.
     touch: Touch,
+    /// Game mode of this connection.
+    game: game::Game,
     /// Computer ID used to connect, if any.
     computer_id: Option<String>,
     /// Zoom and position of the image.
@@ -927,6 +930,7 @@ impl App {
             had_password,
             fitted: false,
             touch: Touch::default(),
+            game: game::Game::default(),
             view: view::View::default(),
             latch: Vec::new(),
             fast: self.fast,
@@ -1015,6 +1019,7 @@ impl App {
                     }
                     SessionEvent::Disconnected { reason, retrying } => {
                         remote.connected = false;
+                        remote.game.disconnected();
                         self.logs.record(
                             "disconnected",
                             &[("computer", &remote.label), ("reason", &reason)],
@@ -1070,6 +1075,7 @@ impl App {
                     }
                     SessionEvent::Updated => remote.got_frame = true,
                     SessionEvent::Bell => {}
+                    SessionEvent::Game { detected, enabled } => remote.game.hint(detected, enabled),
                 }
             }
             if !drop_tab && remote.ended && !remote.connected && !remote.got_frame {
@@ -2116,6 +2122,16 @@ impl eframe::App for App {
             self.connect_screen(ctx);
             return;
         };
+        // before anything else: it also gives the mouse back when it ends
+        let touch = self.mobile || self.touch_seen;
+        let remote = &mut self.tabs[i];
+        for c in remote.game.update(ctx, touch) {
+            remote.session.send(c);
+        }
+        // a game is played with full colors
+        if remote.game.on && remote.game.supported {
+            set_fast(remote, false);
+        }
         if self.ended_notice(ctx, i) {
             return;
         }
@@ -2165,6 +2181,7 @@ impl eframe::App for App {
             let mut want_screen = false;
             let many = remote.files.as_ref().is_some_and(|f| f.screen_count() > 1);
             let mut fast = remote.fast;
+            let mut game = remote.game.on;
             hud::show(
                 ctx,
                 hud::Hud {
@@ -2174,6 +2191,7 @@ impl eframe::App for App {
                     osk: &mut self.osk,
                     keybar: &mut self.keybar,
                     fast: &mut fast,
+                    game: remote.game.supported.then_some(&mut game),
                     show_files: &mut remote.show_files,
                     show_explorer: &mut remote.show_explorer,
                     files: remote.files.as_ref(),
@@ -2188,6 +2206,7 @@ impl eframe::App for App {
                 },
             );
             set_fast(remote, fast);
+            remote.game.on = game;
             if want_screen {
                 if let Some(f) = &remote.files {
                     f.next_screen();
@@ -2258,6 +2277,11 @@ impl eframe::App for App {
                 ui.toggle_value(&mut fast, "Ultra fast")
                     .on_hover_text("256 colors: uglier image, but much lighter and faster (games, slow networks)");
                 set_fast(remote, fast);
+                if remote.game.supported {
+                    ui.toggle_value(&mut remote.game.on, "Game mode (beta)").on_hover_text(
+                        "The mouse is captured and moves as in a local game; keys stay held.                          Ctrl+Alt+G gives the mouse back. Some online games forbid simulated                          input and may ban the account.",
+                    );
+                }
                 let osk = self.osk;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
                 ui.toggle_value(&mut self.recv_clipboard, "Receive clipboard")
@@ -2316,8 +2340,11 @@ impl eframe::App for App {
                 mobile,
             );
         }
+        remote.game.offer(ctx);
         let scale = self.scale;
-        let touchpad = self.touchpad;
+        let playing = remote.game.on && remote.game.supported;
+        // the game controls replace the virtual mouse
+        let touchpad = self.touchpad && !playing;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
@@ -2351,7 +2378,7 @@ impl eframe::App for App {
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
-                    if remote.connected {
+                    if remote.connected && !playing {
                         if touchpad {
                             touchpad_input(ui, remote, rect, size, &resp);
                         }

@@ -57,6 +57,12 @@ pub struct SetupArgs {
     /// Only this folder is visible to the file explorer.
     #[arg(long, value_name = "DIR")]
     files_root: Option<PathBuf>,
+    /// Image quality: the viewer chooses, or prefer or force the optimized mode.
+    #[arg(long, value_enum)]
+    quality: Option<crate::config::Quality>,
+    /// Game mode (beta): full quality and 60 fps, with more network use.
+    #[arg(long, value_name = "BOOL")]
+    game_mode: Option<bool>,
     /// Idle minutes before a session ends (1 to 60).
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=60))]
     idle_minutes: Option<u64>,
@@ -154,6 +160,11 @@ fn apply(args: &SetupArgs, table: &mut Table) -> Result<()> {
     put(table, "discovery", args.discovery);
     put(table, "allow_attended", args.ask_before_accept);
     put(table, "view_only", args.view_only);
+    let quality = args
+        .quality
+        .and_then(|q| clap::ValueEnum::to_possible_value(&q).map(|v| v.get_name().to_owned()));
+    put(table, "quality", quality);
+    put(table, "game_mode", args.game_mode);
     put(table, "files_send", args.files_send);
     put(table, "files_receive", args.files_receive);
     if let Some(root) = &args.files_root {

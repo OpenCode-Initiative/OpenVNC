@@ -440,6 +440,12 @@ struct App {
     lan_only: bool,
     ask: bool,
     autostart: bool,
+    /// "client", "prefer-optimized" or "force-optimized".
+    quality: String,
+    /// Game mode (beta), as saved.
+    game_mode: bool,
+    /// The warning before turning game mode on is open.
+    confirm_game: bool,
     // files
     f_recv: bool,
     f_send: bool,
@@ -498,6 +504,9 @@ impl App {
             lan_only: get_bool(&table, "lan_only", true),
             ask: get_bool(&table, "allow_attended", true),
             autostart,
+            quality: get_str(&table, "quality").unwrap_or_else(|| "client".into()),
+            game_mode: get_bool(&table, "game_mode", false),
+            confirm_game: false,
             f_recv: get_bool(&table, "files_receive", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
@@ -675,6 +684,7 @@ impl App {
         t.insert("tls".into(), self.tls.into());
         t.insert("pairing".into(), self.tls.into());
         t.insert("lan_only".into(), self.lan_only.into());
+        t.insert("quality".into(), self.quality.clone().into());
         t.remove("ask_before_accept");
         t.insert("allow_attended".into(), self.ask.into());
         t.insert("files_receive".into(), self.f_recv.into());
@@ -785,6 +795,89 @@ impl App {
                 self.msg = Some((false, format!("The server did not restart: {e}")));
             }
         }
+    }
+
+    /// Saves game mode and restarts the server, which ends every connection.
+    fn set_game_mode(&mut self, ctx: &egui::Context, on: bool) {
+        self.msg = None;
+        self.saved = None;
+        self.table.insert("game_mode".into(), on.into());
+        if let Err(e) = self.write_config() {
+            self.msg = Some((false, format!("{e:#}")));
+            return;
+        }
+        self.game_mode = on;
+        self.spawn_task(
+            ctx,
+            After::Restarted,
+            "Ending the connections and restarting the server...",
+            restart_server,
+        );
+    }
+
+    /// Switch of the game mode, with the warning before turning it on.
+    fn game_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Game mode (beta)").strong());
+        if self.wizard {
+            ui.label("Available in the settings after this wizard.");
+            return;
+        }
+        ui.label(if self.game_mode {
+            "On: full quality, high frame rate and low delay for every session."
+        } else {
+            "Off. For playing: full quality, high frame rate and low delay."
+        });
+        let button = if self.game_mode {
+            "Turn off game mode"
+        } else {
+            "Turn on game mode (beta)"
+        };
+        if ui.button(button).clicked() {
+            self.confirm_game = true;
+        }
+        if !self.confirm_game {
+            return;
+        }
+        let on = !self.game_mode;
+        egui::Window::new(if on {
+            "Turn on game mode (beta)?"
+        } else {
+            "Turn off game mode?"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width(360.0);
+            if on {
+                ui.label("Game mode is a BETA: expect problems.");
+                ui.label("All connections open now will be ended.");
+                ui.label(
+                    "It uses much more network: full quality at up to 60 frames per second. \
+                     Use it on a fast local network.",
+                );
+                ui.label("Some online games forbid simulated input and may ban the account.");
+            } else {
+                ui.label("All connections open now will be ended.");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let yes = if on {
+                    "I understand, turn it on"
+                } else {
+                    "Turn it off"
+                };
+                if ui.button(yes).clicked() {
+                    self.confirm_game = false;
+                    self.set_game_mode(ui.ctx(), on);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_game = false;
+                }
+            });
+        });
     }
 
     /// "Finish" and "Save and restart the server".
@@ -1073,6 +1166,32 @@ impl App {
                         )
                     },
                 );
+                ui.add_space(4.0);
+                ui.label("Image quality");
+                for (value, label, tip) in [
+                    (
+                        "client",
+                        "The viewer chooses",
+                        "Full quality unless the viewer turns on the ultra fast mode.",
+                    ),
+                    (
+                        "prefer-optimized",
+                        "Prefer speed",
+                        "Every session gets up to 15 frames per second and no wallpaper, \
+                         animations or shadows. The viewer still chooses the colors.",
+                    ),
+                    (
+                        "force-optimized",
+                        "Always optimized",
+                        "Like \"Prefer speed\", and always 256 colors. Full quality is \
+                         never sent.",
+                    ),
+                ] {
+                    with_tip(ui, tip, |ui| {
+                        ui.radio_value(&mut self.quality, value.to_string(), label)
+                    });
+                }
+                self.game_ui(ui);
                 ui.add_space(4.0);
                 with_tip(
                     ui,
@@ -1778,6 +1897,9 @@ mod tests {
             control: true,
             tls: true,
             lan_only: true,
+            quality: "client".into(),
+            game_mode: false,
+            confirm_game: false,
             ask: false,
             autostart: true,
             f_recv: true,

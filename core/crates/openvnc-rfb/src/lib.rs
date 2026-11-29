@@ -161,6 +161,13 @@ pub enum Event {
     UpdateComplete,
     /// Bell.
     Bell,
+    /// The server knows game mode.
+    Game {
+        /// A full screen game was detected.
+        detected: bool,
+        /// Game mode is turned on there.
+        enabled: bool,
+    },
     /// Server clipboard (converted from Latin-1).
     CutText(String),
     /// The server changed the screen size (DesktopSize/ExtendedDesktopSize).
@@ -188,7 +195,7 @@ pub enum Event {
 }
 
 /// Advertised encodings: only the fully implemented ones.
-pub const ANNOUNCED_ENCODINGS: [i32; 9] = [
+pub const ANNOUNCED_ENCODINGS: [i32; 10] = [
     encoding::ZRLE,
     encoding::TIGHT,
     encoding::HEXTILE,
@@ -198,6 +205,7 @@ pub const ANNOUNCED_ENCODINGS: [i32; 9] = [
     encoding::EXTENDED_DESKTOP_SIZE,
     encoding::DESKTOP_SIZE,
     encoding::JPEG_QUALITY_8,
+    encoding::OPENVNC_GAME,
 ];
 
 /// Largest accepted cursor (side).
@@ -252,6 +260,8 @@ pub struct Client {
     codecs: CodecState,
     /// Format to apply on the next update request (see [`Client::set_fast`]).
     pending_pf: Option<PixelFormat>,
+    /// The server accepts the game mode messages.
+    game: bool,
 }
 
 fn pixel_format(fast: bool) -> PixelFormat {
@@ -289,6 +299,7 @@ impl Client {
             fb: None,
             codecs: CodecState::default(),
             pending_pf: None,
+            game: false,
         }
     }
 
@@ -687,6 +698,14 @@ impl Client {
                         self.resize(rect.width, rect.height)?;
                         0
                     }
+                    encoding::OPENVNC_GAME => {
+                        self.game = rect.x & 2 != 0;
+                        self.events.push_back(Event::Game {
+                            detected: rect.x & 1 != 0,
+                            enabled: self.game,
+                        });
+                        0
+                    }
                     _ => {
                         // ExtendedDesktopSize: n screens, 3 of padding, 16*n
                         if !self.need(b, 4) {
@@ -888,6 +907,23 @@ impl Client {
         self.cfg.fast = fast;
         let pf = pixel_format(fast);
         self.pending_pf = (pf != self.pf).then_some(pf);
+    }
+
+    /// Turns game mode on or off. Ignored by servers without it.
+    pub fn send_game_mode(&mut self, on: bool) {
+        if self.game {
+            self.out
+                .extend_from_slice(&[250, 0, u8::from(on), 0, 0, 0, 0, 0]);
+        }
+    }
+
+    /// Relative mouse movement with the button mask (game mode).
+    pub fn send_motion(&mut self, dx: i16, dy: i16, buttons: u8) {
+        if self.game {
+            self.out.extend_from_slice(&[250, 1, buttons, 0]);
+            self.out.extend_from_slice(&dx.to_be_bytes());
+            self.out.extend_from_slice(&dy.to_be_bytes());
+        }
     }
 
     /// KeyEvent.

@@ -37,6 +37,10 @@ pub mod encoding {
     pub const JPEG_QUALITY_8: i32 = -24;
     /// DesktopSize pseudo-encoding.
     pub const DESKTOP_SIZE: i32 = -223;
+    /// OpenVNC game mode (private pseudo-encoding). A client that lists it
+    /// may receive a header-only rectangle. In `x`, bit 0: a game seems to be
+    /// running; bit 1: game mode is turned on and message 250 is accepted.
+    pub const OPENVNC_GAME: i32 = -0x4F56_4E01;
     /// ExtendedDesktopSize pseudo-encoding.
     pub const EXTENDED_DESKTOP_SIZE: i32 = -308;
 }

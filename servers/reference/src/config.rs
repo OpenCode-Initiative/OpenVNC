@@ -14,6 +14,26 @@ pub enum CaptureKind {
     Native,
 }
 
+/// Who decides between quality and speed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Quality {
+    /// The viewer chooses ("ultra fast mode").
+    #[default]
+    Client,
+    /// Every session saves resources (fewer frames, no desktop effects); the
+    /// viewer still chooses the colors.
+    PreferOptimized,
+    /// Like `prefer-optimized`, and always 256 colors.
+    ForceOptimized,
+}
+
+/// Frame limit of an optimized session.
+pub const OPTIMIZED_FPS: u32 = 15;
+
+/// Frame rate aimed at in game mode.
+pub const GAME_FPS: u32 = 60;
+
 /// Configuration file. All fields are optional.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -34,6 +54,11 @@ pub struct Config {
     pub test_pattern_size: (u16, u16),
     /// Frames per second limit.
     pub max_fps: u32,
+    /// Image quality policy of this computer (see [`Quality`]).
+    pub quality: Quality,
+    /// Game mode (beta): full quality, high frame rate and low delay for every
+    /// session, with more network use. Overrides `quality`.
+    pub game_mode: bool,
     /// Simultaneous client limit.
     pub max_clients: usize,
     /// Desktop name.
@@ -181,6 +206,8 @@ impl Default for Config {
             lan_only: false,
             ask_before_accept: false,
             idle_timeout_secs: 60,
+            quality: Quality::Client,
+            game_mode: false,
             discovery: true,
             log_keep_days: 1,
             source: None,

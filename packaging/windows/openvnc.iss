@@ -1,10 +1,10 @@
 ; OpenVNC installer for Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=1.0.0 openvnc.iss
+;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.11.0 openvnc.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "0.11.0"
 #endif
 
 [Setup]
@@ -84,6 +84,8 @@ begin
   Add('ADMINPASSWORDFILE', 'admin-password-file');
   Add('ASKBEFOREACCEPT', 'ask-before-accept');
   Add('VIEWONLY', 'view-only');
+  Add('QUALITY', 'quality');
+  Add('GAMEMODE', 'game-mode');
   Add('FILESSEND', 'files-send');
   Add('FILESRECEIVE', 'files-receive');
   Add('FILESROOT', 'files-root');

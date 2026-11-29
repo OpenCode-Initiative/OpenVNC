@@ -1,10 +1,10 @@
 ; OpenVNC Server (management server) installer for Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<folder with the exe> /DAppVersion=1.0.0 windows.iss
+;   ISCC.exe /DBinDir=<folder with the exe> /DAppVersion=0.11.0 windows.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "0.11.0"
 #endif
 
 [Setup]

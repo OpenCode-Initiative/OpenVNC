@@ -8,10 +8,14 @@ use std::ptr;
 
 use openvnc_core::{Error, KeyEvent, PointerEvent, Result};
 use openvnc_framebuffer::Framebuffer;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
     HGDIOBJ, SRCCOPY,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -19,6 +23,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+};
+use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClipCursor, GetCursorInfo, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
+    GetWindowRect, CURSORINFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -249,6 +258,30 @@ fn mouse_input(dx: i32, dy: i32, data: i32, flags: u32) -> INPUT {
     }
 }
 
+/// Button and wheel events between two button masks.
+fn push_buttons(v: &mut Vec<INPUT>, old: u8, new: u8) {
+    for (b, down) in button_changes(old, new) {
+        let f = match (b, down) {
+            (0, true) => MOUSEEVENTF_LEFTDOWN,
+            (0, false) => MOUSEEVENTF_LEFTUP,
+            (1, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (1, false) => MOUSEEVENTF_MIDDLEUP,
+            (2, true) => MOUSEEVENTF_RIGHTDOWN,
+            (2, false) => MOUSEEVENTF_RIGHTUP,
+            (3, true) => {
+                v.push(mouse_input(0, 0, 120, MOUSEEVENTF_WHEEL));
+                continue;
+            }
+            (4, true) => {
+                v.push(mouse_input(0, 0, -120, MOUSEEVENTF_WHEEL));
+                continue;
+            }
+            _ => continue,
+        };
+        v.push(mouse_input(0, 0, 0, f));
+    }
+}
+
 /// X11 keysym -> (virtual key, extended).
 fn keysym_to_vk(ks: u32) -> Option<(u16, bool)> {
     Some(match ks {
@@ -351,28 +384,73 @@ impl InputInjector for SendInputInjector {
             0,
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         )];
-        for (b, down) in button_changes(self.buttons, ev.buttons) {
-            let f = match (b, down) {
-                (0, true) => MOUSEEVENTF_LEFTDOWN,
-                (0, false) => MOUSEEVENTF_LEFTUP,
-                (1, true) => MOUSEEVENTF_MIDDLEDOWN,
-                (1, false) => MOUSEEVENTF_MIDDLEUP,
-                (2, true) => MOUSEEVENTF_RIGHTDOWN,
-                (2, false) => MOUSEEVENTF_RIGHTUP,
-                (3, true) => {
-                    v.push(mouse_input(0, 0, 120, MOUSEEVENTF_WHEEL));
-                    continue;
-                }
-                (4, true) => {
-                    v.push(mouse_input(0, 0, -120, MOUSEEVENTF_WHEEL));
-                    continue;
-                }
-                _ => continue,
-            };
-            v.push(mouse_input(0, 0, 0, f));
-        }
+        push_buttons(&mut v, self.buttons, ev.buttons);
         self.buttons = ev.buttons;
         send(&v)
+    }
+
+    fn motion(&mut self, dx: i16, dy: i16, buttons: u8) -> Result<()> {
+        crate::windesk::sync_thread_desktop();
+        let mut v = Vec::new();
+        if dx != 0 || dy != 0 {
+            // relative: what games that capture the mouse expect
+            v.push(mouse_input(
+                i32::from(dx),
+                i32::from(dy),
+                0,
+                MOUSEEVENTF_MOVE,
+            ));
+        }
+        push_buttons(&mut v, self.buttons, buttons);
+        self.buttons = buttons;
+        if v.is_empty() {
+            return Ok(());
+        }
+        send(&v)
+    }
+}
+
+/// A full screen Direct3D program, or a window that covers its monitor while
+/// hiding or confining the cursor.
+pub(crate) fn game_running() -> bool {
+    crate::windesk::sync_thread_desktop();
+    let mut state = 0;
+    // SAFETY: valid out pointer.
+    if unsafe { SHQueryUserNotificationState(&mut state) } == 0
+        && state == QUNS_RUNNING_D3D_FULL_SCREEN
+    {
+        return true;
+    }
+    // SAFETY: every structure is initialized with its size before the call,
+    // and a null window only makes the calls fail.
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.is_null() || window == GetDesktopWindow() || window == GetShellWindow() {
+            return false;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        let mut monitor: MONITORINFO = std::mem::zeroed();
+        monitor.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetWindowRect(window, &mut rect) == 0
+            || GetMonitorInfoW(
+                MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            ) == 0
+        {
+            return false;
+        }
+        let m = monitor.rcMonitor;
+        if rect.left > m.left || rect.top > m.top || rect.right < m.right || rect.bottom < m.bottom
+        {
+            return false;
+        }
+        let mut cursor: CURSORINFO = std::mem::zeroed();
+        cursor.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        let hidden = GetCursorInfo(&mut cursor) != 0 && cursor.flags == 0;
+        let mut clip: RECT = std::mem::zeroed();
+        let (_, _, width, _) = virtual_screen();
+        let confined = GetClipCursor(&mut clip) != 0 && clip.right - clip.left < width;
+        hidden || confined
     }
 }
 

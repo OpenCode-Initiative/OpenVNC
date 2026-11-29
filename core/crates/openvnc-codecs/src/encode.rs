@@ -51,12 +51,20 @@ fn px(fb: &Framebuffer, x: u16, y: u16) -> [u8; 4] {
     [d[i], d[i + 1], d[i + 2], 255]
 }
 
-/// RGBA pixels of an area (which must be inside the framebuffer).
-fn area(fb: &Framebuffer, r: Rect, buf: &mut Vec<[u8; 4]>) {
+/// RGBA pixels of an area (which must be inside the framebuffer), as the
+/// client will see them. In 8 bits, colors are reduced first: a gradient
+/// tile then compresses as the few colors it really sends.
+fn area(fb: &Framebuffer, r: Rect, pf: &PixelFormat, buf: &mut Vec<[u8; 4]>) {
     buf.clear();
+    let reduce = pf.bits_per_pixel == 8;
     for y in r.y..r.y + r.height {
         for x in r.x..r.x + r.width {
-            buf.push(px(fb, x, y));
+            let p = px(fb, x, y);
+            buf.push(if reduce {
+                pf.to_rgba(pf.from_rgba(p))
+            } else {
+                p
+            });
         }
     }
 }
@@ -103,7 +111,7 @@ impl EncoderState {
             while tx < u32::from(r.width) {
                 let tw = (u32::from(r.width) - tx).min(64) as u16;
                 let t = Rect::new(r.x + tx as u16, r.y + ty as u16, tw, th);
-                area(fb, t, &mut tile);
+                area(fb, t, pf, &mut tile);
                 zrle_tile(&tile, tw, pf, &mut pal, raw);
                 tx += 64;
             }
@@ -291,7 +299,7 @@ fn encode_hextile(fb: &Framebuffer, r: Rect, pf: &PixelFormat, out: &mut Vec<u8>
         while tx < u32::from(r.width) {
             let tw = (u32::from(r.width) - tx).min(16) as u16;
             let t = Rect::new(r.x + tx as u16, r.y + ty as u16, tw, th);
-            area(fb, t, &mut tile);
+            area(fb, t, pf, &mut tile);
             let (tw_, th_) = (usize::from(tw), usize::from(th));
             let raw_len = 1 + tile.len() * bpp;
             let mono = palette(&tile, 2, &mut pal);
