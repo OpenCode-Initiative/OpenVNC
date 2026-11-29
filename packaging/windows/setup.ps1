@@ -9,6 +9,7 @@
 # the firewall and creates the OpenVNCServer service (LocalSystem, automatic start).
 # The service runs in session 0, with no screen: it launches a helper in the
 # console session, which reaches the desktop, the login screen and UAC.
+# The install is logged to %ProgramData%\OpenVNC\setup.log (no secrets).
 param(
     [switch]$Install,
     [switch]$Uninstall,
@@ -44,6 +45,8 @@ if (-not $Install) { throw 'use -Install or -Uninstall' }
 New-Item -ItemType Directory -Force $State | Out-Null
 # only Administrators and SYSTEM can read the data folder (password, TLS key, tokens)
 icacls $Data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+# the installer runs this hidden: the log is how a failure can be diagnosed
+Start-Transcript -Path (Join-Path $Data 'setup.log') -Force | Out-Null
 
 $server = Join-Path $Dir 'openvnc-server.exe'
 $Native = $Port + 1
@@ -91,15 +94,17 @@ if (-not $SetupDone) {
 # previous versions started the server through a scheduled task at logon
 Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
 
-# system service; the helper in the console session shows the tray icon
+# system service; the helper in the console session shows the tray icon.
+# Not "sc.exe create": Windows PowerShell 5.1 does not escape the quotes inside
+# an argument, which splits binPath at the space in "Program Files".
 $bin = "`"$server`" service --config `"$Config`""
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     sc.exe stop $Svc | Out-Null
-    sc.exe config $Svc binPath= $bin start= auto | Out-Null
+    Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $bin
+    Set-Service -Name $Svc -StartupType Automatic
 } else {
-    sc.exe create $Svc binPath= $bin start= auto DisplayName= 'OpenVNC Server' | Out-Null
+    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Server' -StartupType Automatic | Out-Null
 }
-if ($LASTEXITCODE -ne 0) { throw "sc.exe failed to configure the $Svc service (code $LASTEXITCODE)" }
 sc.exe description $Svc 'OpenVNC remote access: screen, keyboard and mouse of this machine.' | Out-Null
 # restarts on its own after a failure: 5 s, 30 s, 60 s; resets the count after 1 day
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
@@ -111,5 +116,6 @@ New-ItemProperty -Path $Pol -Name SoftwareSASGeneration -PropertyType DWord -Val
 Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
 # the service only starts after the wizard (setup_done = true)
 if ($SetupDone) {
-    sc.exe start $Svc | Out-Null
+    Start-Service $Svc
 }
+Stop-Transcript | Out-Null

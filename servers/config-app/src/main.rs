@@ -1,6 +1,6 @@
 //! OpenVNC Config: first run wizard and server settings screen. Edits
 //! `%ProgramData%\OpenVNC\openvnc.toml`, adjusts the firewall and the
-//! scheduled task and restarts the server. Must run elevated.
+//! Windows service and restarts the server. Must run elevated.
 //!
 //! `openvnc-config --stop` asks for the admin password (if any) and
 //! stops the server; it is what the tray calls on "Exit".
@@ -10,11 +10,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use anyhow::Context as _;
 use eframe::egui;
 use openvnc_security::passhash;
 
-const TASK: &str = "OpenVNC Server";
-/// Service created by setup.ps1 (newer versions); the task is the fallback.
+/// Scheduled task of previous versions, removed when the service is created.
+const LEGACY_TASK: &str = "OpenVNC Server";
+/// Service created by setup.ps1 (and recreated here if it is missing).
 const SERVICE: &str = "OpenVNCServer";
 const RULE: &str = "OpenVNC Server";
 
@@ -64,7 +66,13 @@ fn run(c: &mut Command, stdin: Option<&str>) -> anyhow::Result<String> {
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
-        anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        // sc.exe reports its errors on stdout
+        let err = if out.stderr.trim_ascii().is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
+        anyhow::bail!("{}", String::from_utf8_lossy(err).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -130,9 +138,65 @@ fn relaunch_elevated(args: &[&str]) -> anyhow::Result<()> {
     powershell(&script).map(|_| ())
 }
 
-/// Does the OpenVNCServer service exist (newer install)?
+/// Does the OpenVNCServer service exist?
 fn has_service() -> bool {
     run(cmd("sc.exe").args(["query", SERVICE]), None).is_ok()
+}
+
+/// Command line the service manager runs.
+fn service_command(server: &Path, config: &Path) -> String {
+    format!(
+        "\"{}\" service --config \"{}\"",
+        server.display(),
+        config.display()
+    )
+}
+
+/// Creates the service if the installer could not, with the same settings
+/// as setup.ps1.
+fn ensure_service() -> anyhow::Result<()> {
+    if has_service() {
+        return Ok(());
+    }
+    let bin = service_command(&server_exe(), &config_path());
+    run(
+        cmd("sc.exe")
+            .args(["create", SERVICE, "binPath=", &bin])
+            .args(["start=", "auto", "DisplayName=", "OpenVNC Server"]),
+        None,
+    )
+    .with_context(|| format!("could not create the {SERVICE} service"))?;
+    run(
+        cmd("sc.exe").args([
+            "description",
+            SERVICE,
+            "OpenVNC remote access: screen, keyboard and mouse of this machine.",
+        ]),
+        None,
+    )?;
+    run(
+        cmd("sc.exe")
+            .args(["failure", SERVICE, "reset=", "86400"])
+            .args(["actions=", "restart/5000/restart/30000/restart/60000"]),
+        None,
+    )?;
+    // lets the service generate Ctrl+Alt+Del (SendSAS): 1 = services
+    run(
+        cmd("reg.exe")
+            .args([
+                "add",
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            ])
+            .args(["/v", "SoftwareSASGeneration", "/t", "REG_DWORD"])
+            .args(["/d", "1", "/f"]),
+        None,
+    )?;
+    // a leftover task would start a second server; no task is not an error
+    let _ = run(
+        cmd("schtasks.exe").args(["/Delete", "/TN", LEGACY_TASK, "/F"]),
+        None,
+    );
+    Ok(())
 }
 
 /// Stops the server; a clear error (for example without administrator)
@@ -148,8 +212,6 @@ fn stop_server() -> anyhow::Result<()> {
             }
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
-    } else {
-        let _ = run(cmd("schtasks.exe").args(["/End", "/TN", TASK]), None);
     }
     // leftover from an old install or a hung process; no process is not an error
     let _ = run(
@@ -160,15 +222,13 @@ fn stop_server() -> anyhow::Result<()> {
 }
 
 fn restart_server() -> anyhow::Result<()> {
+    ensure_service()?;
     stop_server()?;
-    if has_service() {
-        // turned off in the wizard: the service stays stopped until the next change
-        if task_enabled() != Some(false) {
-            run(cmd("sc.exe").args(["start", SERVICE]), None)?;
-        }
-        return Ok(());
+    // turned off in the wizard: the service stays stopped until the next change
+    if autostart_enabled() != Some(false) {
+        run(cmd("sc.exe").args(["start", SERVICE]), None)
+            .with_context(|| format!("could not start the {SERVICE} service"))?;
     }
-    run(cmd("schtasks.exe").args(["/Run", "/TN", TASK]), None)?;
     Ok(())
 }
 
@@ -322,6 +382,8 @@ struct App {
     pair_out: Option<String>,
     fingerprint: Option<String>,
     msg: Option<(bool, String)>,
+    /// Confirmation shown next to the Save button of a password step.
+    saved: Option<(Page, &'static str)>,
     done: bool,
 }
 
@@ -342,7 +404,7 @@ impl App {
             .and_then(|l| l.rsplit_once(':').map(|(_, p)| p.to_string()))
             .unwrap_or_else(|| "5900".into());
         let locked = !wizard && table.contains_key("admin_password_hash");
-        let autostart = task_enabled().unwrap_or(true);
+        let autostart = autostart_enabled().unwrap_or(true);
         Ok(App {
             wizard,
             page: Page::Intro,
@@ -389,6 +451,7 @@ impl App {
             pair_out: None,
             fingerprint: None,
             msg: None,
+            saved: None,
             done: false,
             table,
         })
@@ -422,7 +485,11 @@ impl App {
                 if self.admin != self.admin2 {
                     return Err("the admin passwords do not match".into());
                 }
-                if !self.admin.is_empty() && self.admin == self.pw {
+                // the remote password may already be saved and the field empty
+                let same_as_saved = self.pw.is_empty()
+                    && get_str(&self.table, "password_hash")
+                        .is_some_and(|h| passhash::verify(self.admin.as_bytes(), &h));
+                if !self.admin.is_empty() && (self.admin == self.pw || same_as_saved) {
                     return Err("use an admin password different from the remote one".into());
                 }
                 Ok(())
@@ -451,41 +518,85 @@ impl App {
         self.port.trim().parse().unwrap_or(5900)
     }
 
-    /// Writes the config, adjusts the firewall and task and restarts the server.
+    /// Replaces the stored remote password with the typed one.
+    fn set_password(&mut self) -> anyhow::Result<()> {
+        // computed first: on failure the previous password is kept
+        let (key, value) = if self.legacy {
+            (
+                "password_protected",
+                server(&["protect-password"], Some(&self.pw))?,
+            )
+        } else {
+            (
+                "password_hash",
+                passhash::hash(&self.pw).map_err(anyhow::Error::msg)?,
+            )
+        };
+        for k in [
+            "password",
+            "password_env",
+            "password_hash",
+            "password_protected",
+        ] {
+            self.table.remove(k);
+        }
+        self.table.insert(key.into(), value.into());
+        Ok(())
+    }
+
+    fn set_admin_password(&mut self) -> anyhow::Result<()> {
+        let h = passhash::hash(&self.admin).map_err(anyhow::Error::msg)?;
+        self.table.insert("admin_password_hash".into(), h.into());
+        Ok(())
+    }
+
+    fn write_config(&self) -> anyhow::Result<()> {
+        let text = format!(
+            "# OpenVNC Server. Generated by OpenVNC Config.\n{}",
+            toml::to_string(&self.table)?
+        );
+        std::fs::write(config_path(), text)
+            .with_context(|| format!("could not write {}", config_path().display()))
+    }
+
+    /// Save button of the password steps: stores only that password, without
+    /// waiting for the last step. Returns the confirmation to show.
+    fn save_password(&mut self, page: Page) -> anyhow::Result<&'static str> {
+        self.check(page).map_err(anyhow::Error::msg)?;
+        if page == Page::Admin {
+            self.set_admin_password()?;
+            self.write_config()?;
+            return Ok("Admin password saved.");
+        }
+        self.set_password()?;
+        self.write_config()?;
+        if self.wizard {
+            return Ok("Password saved.");
+        }
+        restart_server().context("password saved, but the server did not restart")?;
+        Ok("Password saved and server restarted.")
+    }
+
+    /// Writes the config, adjusts the firewall and service and restarts the server.
     fn apply(&mut self) -> anyhow::Result<()> {
         for p in PAGES {
             self.check(p).map_err(anyhow::Error::msg)?;
         }
+        if !self.pw.is_empty() {
+            self.set_password()?;
+        } else if !self.legacy && self.table.contains_key("password_protected") {
+            anyhow::bail!("to turn off compatibility, type the password again");
+        }
+        if !self.admin.is_empty() {
+            self.set_admin_password()?;
+        }
+        let port = self.port();
         let t = &mut self.table;
-        let port = self.port.trim().parse::<u16>().unwrap_or(5900);
         t.insert("listen".into(), format!("0.0.0.0:{port}").into());
         t.insert(
             "native_listen".into(),
             format!("0.0.0.0:{}", port + 1).into(),
         );
-        if !self.pw.is_empty() {
-            for k in [
-                "password",
-                "password_env",
-                "password_hash",
-                "password_protected",
-            ] {
-                t.remove(k);
-            }
-            if self.legacy {
-                let enc = server(&["protect-password"], Some(&self.pw))?;
-                t.insert("password_protected".into(), enc.into());
-            } else {
-                let h = passhash::hash(&self.pw).map_err(anyhow::Error::msg)?;
-                t.insert("password_hash".into(), h.into());
-            }
-        } else if !self.legacy && t.contains_key("password_protected") {
-            anyhow::bail!("to turn off compatibility, type the password again");
-        }
-        if !self.admin.is_empty() {
-            let h = passhash::hash(&self.admin).map_err(anyhow::Error::msg)?;
-            t.insert("admin_password_hash".into(), h.into());
-        }
         t.insert("view_only".into(), (!self.control).into());
         t.insert("require_tls".into(), self.tls.into());
         t.insert("tls".into(), self.tls.into());
@@ -527,30 +638,9 @@ impl App {
                     .into(),
             );
         }
-        let text = format!(
-            "# OpenVNC Server. Generated by OpenVNC Config.\n{}",
-            toml::to_string(t)?
-        );
-        std::fs::write(config_path(), text)?;
-        firewall(port, self.lan_only)?;
-        if has_service() {
-            let start = if self.autostart { "auto" } else { "demand" };
-            run(
-                cmd("sc.exe").args(["config", SERVICE, "start=", start]),
-                None,
-            )?;
-        } else {
-            let flag = if self.autostart {
-                "/ENABLE"
-            } else {
-                "/DISABLE"
-            };
-            run(
-                cmd("schtasks.exe").args(["/Change", "/TN", TASK, flag]),
-                None,
-            )?;
-        }
-        restart_server()?;
+        self.write_config()?;
+        self.start_service(port)
+            .context("settings saved, but the server could not be started")?;
         self.pw.clear();
         self.pw2.clear();
         self.admin.clear();
@@ -558,19 +648,47 @@ impl App {
         self.wizard = false;
         Ok(())
     }
+
+    /// Firewall rules and service, after the config is written.
+    fn start_service(&self, port: u16) -> anyhow::Result<()> {
+        firewall(port, self.lan_only)?;
+        ensure_service()?;
+        let start = if self.autostart { "auto" } else { "demand" };
+        run(
+            cmd("sc.exe").args(["config", SERVICE, "start=", start]),
+            None,
+        )?;
+        restart_server()
+    }
+
+    /// Save button and visible confirmation of a password step.
+    fn save_row(&mut self, ui: &mut egui::Ui, label: &str, filled: bool) {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(filled, egui::Button::new(label)).clicked() {
+                self.msg = None;
+                self.saved = None;
+                match self.save_password(self.page) {
+                    Ok(text) => self.saved = Some((self.page, text)),
+                    Err(e) => self.msg = Some((false, format!("{e:#}"))),
+                }
+            }
+            if let Some((page, text)) = self.saved {
+                if page == self.page {
+                    ui.label(
+                        egui::RichText::new(format!("\u{2714} {text}"))
+                            .strong()
+                            .color(egui::Color32::from_rgb(80, 170, 90)),
+                    );
+                }
+            }
+        });
+    }
 }
 
-fn task_enabled() -> Option<bool> {
-    if has_service() {
-        let out = run(cmd("sc.exe").args(["qc", SERVICE]), None).ok()?;
-        return Some(out.contains("AUTO_START"));
-    }
-    let out = run(
-        cmd("schtasks.exe").args(["/Query", "/TN", TASK, "/FO", "LIST"]),
-        None,
-    )
-    .ok()?;
-    Some(!out.contains("Desabilitad") && !out.contains("Disabled"))
+fn autostart_enabled() -> Option<bool> {
+    let out = run(cmd("sc.exe").args(["qc", SERVICE]), None).ok()?;
+    Some(out.contains("AUTO_START"))
 }
 
 /// Inbound rules: RFB (TCP) and native (TCP, plus UDP for QUIC).
@@ -652,7 +770,8 @@ impl App {
                      but stay off until you turn them on deliberately.",
                     "Every step and every option has a (?): hover over it to see \
                      what it does and what it affects.",
-                    "Nothing is applied until you click Finish on the last step.",
+                    "Passwords have their own Save button. Everything else is applied only \
+                     by the button on the last step.",
                 ] {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("\u{2022}");
@@ -670,8 +789,11 @@ impl App {
                     );
                 }
                 ui.add_space(6.0);
-                secret(ui, &mut self.pw, self.show_pw, "password");
-                secret(ui, &mut self.pw2, self.show_pw, "repeat the password");
+                let a = secret(ui, &mut self.pw, self.show_pw, "password");
+                let b = secret(ui, &mut self.pw2, self.show_pw, "repeat the password");
+                if a.changed() || b.changed() {
+                    self.saved = None;
+                }
                 strength_bar(ui, &self.pw);
                 ui.horizontal(|ui| {
                     if ui.button("Generate strong password").clicked() {
@@ -679,6 +801,7 @@ impl App {
                         self.pw2 = self.pw.clone();
                         self.show_pw = true;
                         self.generated = true;
+                        self.saved = None;
                     }
                     ui.checkbox(&mut self.show_pw, "Show");
                     if self.generated && !self.pw.is_empty() && ui.button("Copy").clicked() {
@@ -716,18 +839,23 @@ impl App {
                     .small()
                     .weak(),
                 );
+                self.save_row(ui, "Save password", !self.pw.is_empty());
             }
             Page::Admin => {
                 ui.label("Optional. Protects this settings screen and the tray \"Exit\" command.");
                 ui.add_space(6.0);
-                secret(ui, &mut self.admin, false, "admin password (optional)");
-                secret(ui, &mut self.admin2, false, "repeat");
+                let a = secret(ui, &mut self.admin, false, "admin password (optional)");
+                let b = secret(ui, &mut self.admin2, false, "repeat");
+                if a.changed() || b.changed() {
+                    self.saved = None;
+                }
                 strength_bar(ui, &self.admin);
                 if self.table.contains_key("admin_password_hash") {
                     ui.label(
                         egui::RichText::new("One already exists. Leave blank to keep it.").weak(),
                     );
                 }
+                self.save_row(ui, "Save admin password", !self.admin.is_empty());
             }
             Page::Access => {
                 ui.horizontal(|ui| {
@@ -833,8 +961,8 @@ impl App {
                 });
                 with_tip(
                     ui,
-                    "Starts the server automatically when you sign in to Windows. \
-                     When off, it only runs when opened manually.",
+                    "Starts the server service together with Windows, even before anyone \
+                     signs in. When off, the service stays stopped until started manually.",
                     |ui| ui.checkbox(&mut self.autostart, "Start with Windows"),
                 );
             }
@@ -1048,22 +1176,22 @@ impl eframe::App for App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
-                if self.wizard {
-                    if cur > 0 && ui.button("Back").clicked() {
-                        self.page = PAGES[cur - 1];
-                        self.msg = None;
-                    }
-                    if cur + 1 < PAGES.len() {
-                        if ui.button("Next").clicked() {
-                            match self.check(self.page) {
-                                Ok(()) => {
-                                    self.page = PAGES[cur + 1];
-                                    self.msg = None;
-                                }
-                                Err(e) => self.msg = Some((false, e)),
+                if cur > 0 && ui.button("Back").clicked() {
+                    self.page = PAGES[cur - 1];
+                    self.msg = None;
+                }
+                if cur + 1 < PAGES.len() {
+                    if ui.button("Next").clicked() {
+                        match self.check(self.page) {
+                            Ok(()) => {
+                                self.page = PAGES[cur + 1];
+                                self.msg = None;
                             }
+                            Err(e) => self.msg = Some((false, e)),
                         }
-                    } else if ui.button("Finish").clicked() {
+                    }
+                } else if self.wizard {
+                    if ui.button("Finish").clicked() {
                         match self.apply() {
                             Ok(()) => self.done = true,
                             Err(e) => self.msg = Some((false, format!("{e:#}"))),
@@ -1083,8 +1211,9 @@ impl eframe::App for App {
                         });
                     }
                 }
-                show_msg(ui, &self.msg);
             });
+            // on its own line, so that long errors wrap instead of being cut off
+            show_msg(ui, &self.msg);
             ui.add_space(6.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1326,9 +1455,31 @@ mod tests {
             pair_out: None,
             fingerprint: None,
             msg: None,
+            saved: None,
             done: false,
             table,
         }
+    }
+
+    #[test]
+    fn service_command_quotes_paths_with_spaces() {
+        let c = service_command(
+            Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe"),
+            Path::new(r"C:\ProgramData\OpenVNC\openvnc.toml"),
+        );
+        assert_eq!(
+            c,
+            r#""C:\Program Files\OpenVNC\openvnc-server.exe" service --config "C:\ProgramData\OpenVNC\openvnc.toml""#
+        );
+    }
+
+    #[test]
+    fn admin_password_differs_from_the_saved_one() {
+        let h = passhash::hash("remote-pass").unwrap();
+        let mut a = app(&format!("password_hash = '{h}'"));
+        a.admin = "remote-pass".into();
+        a.admin2 = a.admin.clone();
+        assert!(a.check(Page::Admin).is_err());
     }
 
     #[test]
