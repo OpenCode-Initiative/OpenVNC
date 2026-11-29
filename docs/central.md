@@ -1,6 +1,6 @@
 # OpenVNC central server (on-premises)
 
-`openvnc-central` is a server run by the company itself that holds users,
+`openvnc-server` is a server run by the company itself that holds users,
 groups, machines and permissions. It does not depend on the internet or the
 cloud: it runs on a machine in the internal network, speaks only HTTPS and
 has its own CA.
@@ -16,6 +16,18 @@ Flow:
 4. The client connects over the native protocol and sends the ticket as an OIDC token.
 5. The machine's server verifies the signature using the central server's `/jwks`,
    checks that `openvnc_machine` is itself and applies the permissions.
+
+## Web console
+
+Open the server URL in a browser (by default `https://127.0.0.1:5899`) and sign
+in with an administrator account. The browser warns about the certificate until
+the CA from `openvnc-server export-ca` is trusted on that computer.
+
+The console manages machines, users, groups, access grants and clients,
+disconnects or renews everyone, and shows the server settings and the last 200
+log events. It is read-only for server settings: change those with
+`openvnc-server setup` (see [deployment.md](deployment.md)) and restart the
+service. Every change is written to the audit log with the administrator who made it.
 
 ## Installation
 
@@ -34,9 +46,9 @@ state_dir = "central-state"                   # CA, ES256 key and store.json
 ```
 
 ```sh
-openvnc-central -c central.toml init                 # CA, keys and empty database
-openvnc-central -c central.toml export-ca --out ca.pem
-openvnc-central -c central.toml serve
+openvnc-server -c central.toml init                 # CA, keys and empty database
+openvnc-server -c central.toml export-ca --out ca.pem
+openvnc-server -c central.toml serve
 ```
 
 Distribute `ca.pem` to clients and servers (or install it in the system store).
@@ -49,26 +61,34 @@ Passwords come from the `OPENVNC_CENTRAL_PASSWORD` variable or from a prompt,
 never from the command line. Passwords are stored with Argon2id.
 
 ```sh
-openvnc-central -c central.toml group add support
-openvnc-central -c central.toml user add alice --group support
-openvnc-central -c central.toml user add root --admin
-openvnc-central -c central.toml user passwd|disable|enable|del alice
-openvnc-central -c central.toml machine add pc-01 --name "Finance" \
+openvnc-server -c central.toml group add support
+openvnc-server -c central.toml user add alice --group support
+openvnc-server -c central.toml user add root --admin
+openvnc-server -c central.toml user passwd|disable|enable|del alice
+openvnc-server -c central.toml machine add pc-01 --name "Finance" \
     --address 10.0.0.5 --port 5901 --fingerprint AA:BB:...
 #   prints the machine secret (last line): save it, it is not shown again
-openvnc-central -c central.toml machine reset-secret pc-01
-openvnc-central -c central.toml grant --group support --machine pc-01 --perms view,control,files
-openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view --ask true
-openvnc-central -c central.toml revoke --user carol --machine pc-01
-openvnc-central -c central.toml grants
-openvnc-central -c central.toml audit --limit 100
-openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
+openvnc-server -c central.toml machine reset-secret pc-01
+openvnc-server -c central.toml grant --group support --machine pc-01 --perms view,control,files
+openvnc-server -c central.toml grant --user carol --machine pc-01 --perms view --ask true
+openvnc-server -c central.toml revoke --user carol --machine pc-01
+openvnc-server -c central.toml grants
+openvnc-server -c central.toml scan     # servers on the local network
+openvnc-server -c central.toml client set alice --name "Alice" --document 123 \
+  --id C-001 --mail alice@example.com --telephone "+1 555 0100"
+openvnc-server -c central.toml client block|unblock|del alice
+openvnc-server -c central.toml client list
+openvnc-server -c central.toml disconnect-all
+openvnc-server -c central.toml renew                          # right away
+openvnc-server -c central.toml renew --message "Sign in again" --grace 60
+openvnc-server -c central.toml audit --limit 100
+openvnc-server -c central.toml sheet alice --machine pc-01 --out alice.html
 ```
 
 Permissions: `view` (required to open the session), `control` (keyboard and
 mouse), `files` (file transfer), `clipboard` (reserved).
 `--ask true|false` overrides the local approval by whoever is at the machine.
-`--fingerprint` is the output of `openvnc-server -c s.toml fingerprint`; the
+`--fingerprint` is the output of `openvnc-host -c s.toml fingerprint`; the
 client pins TLS to it.
 
 ## Connection sheet (QR code)
@@ -76,7 +96,7 @@ client pins TLS to it.
 To give someone access (for example IT support), grant it and print a sheet:
 
 ```sh
-openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
+openvnc-server -c central.toml sheet alice --machine pc-01 --out alice.html
 ```
 
 Open the file in a browser and print it. It has two columns: on the left, the
@@ -118,7 +138,7 @@ secret never goes to the log).
 
 ## Clients
 
-Desktop: check **Company central server**, enter the URL and CA
+Desktop and Android: choose **Company sign-in**, enter the URL and CA
 (optional). On a domain-joined machine with `[kerberos]` enabled on the central
 server, the client shows "Signed in as CORP\jdoe" and **Sign in** uses the
 session account (SSPI on Windows, Kerberos cache via GSSAPI on Linux), without
@@ -383,5 +403,5 @@ audit log (events `central_login`, `central_user_precedence`).
 ## End-to-end test
 
 ```sh
-python -I tests/security/central_e2e.py <dir with openvnc-central, openvnc-server and openvnc>
+python -I tests/security/central_e2e.py <dir with openvnc-server, openvnc-host and openvnc>
 ```

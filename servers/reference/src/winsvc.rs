@@ -1,4 +1,4 @@
-//! Windows: system service (`openvnc-server service`) and error box.
+//! Windows: system service (`openvnc-host service`) and error box.
 //!
 //! The service runs as LocalSystem in session 0, which has no screen. It
 //! only supervises: it follows the console session
@@ -639,11 +639,11 @@ mod tests {
 
     #[test]
     fn helper_command_line() {
-        let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe");
+        let exe = Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe");
         let cfg = Path::new(r"C:\ProgramData\OpenVNC\openvnc.toml");
         assert_eq!(
             helper_cmdline(exe, Some(cfg)),
-            "\"C:\\Program Files\\OpenVNC\\openvnc-server.exe\" --config \
+            "\"C:\\Program Files\\OpenVNC\\openvnc-host.exe\" --config \
              \"C:\\ProgramData\\OpenVNC\\openvnc.toml\" --session-helper"
         );
         assert!(helper_cmdline(exe, None).ends_with("\" --session-helper"));

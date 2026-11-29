@@ -67,6 +67,17 @@ pub enum Command {
     Pointer(PointerEvent),
     /// Local clipboard -> server.
     CutText(String),
+    /// Turns game mode on or off (only hosts that offer it).
+    GameMode(bool),
+    /// Relative mouse movement and button mask (game mode).
+    Motion {
+        /// Horizontal movement.
+        dx: i16,
+        /// Vertical movement.
+        dy: i16,
+        /// Button mask.
+        buttons: u8,
+    },
     /// Turns ultra fast mode (8-bit color) on or off, without reconnecting.
     /// Ignored in the native protocol.
     SetFast(bool),
@@ -96,6 +107,13 @@ pub enum SessionEvent {
     Updated,
     /// Bell.
     Bell,
+    /// The host knows game mode.
+    Game {
+        /// A full screen game was detected.
+        detected: bool,
+        /// Game mode is turned on there.
+        enabled: bool,
+    },
     /// Remote clipboard.
     CutText(String),
     /// The remote screen changed size (the shared frame was recreated).
@@ -315,6 +333,9 @@ async fn session_once(
     }
 }
 
+/// How often an established RFB connection is checked.
+const PROBE_EVERY: Duration = Duration::from_secs(5);
+
 async fn drive(
     opts: &mut ConnectOptions,
     cmds: &mut tmpsc::UnboundedReceiver<Command>,
@@ -335,8 +356,19 @@ async fn drive(
     let mut start_tls = false;
     let mut buf = vec![0u8; 64 * 1024];
     let deadline = tokio::time::Instant::now() + opts.handshake_timeout;
+    // A still screen means silence from the server, and its closing notice can
+    // be lost (phone in the background, network change). Sending something
+    // makes a closed connection answer with an error. An update request does
+    // not count as user activity for the server's idle timeout.
+    let mut probe = tokio::time::interval(PROBE_EVERY);
+    probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = probe.tick() => {
+                if *connected {
+                    client.request_incremental();
+                }
+            }
             r = stream.read(&mut buf) => {
                 let n = r?;
                 if n == 0 {
@@ -360,6 +392,8 @@ async fn drive(
                 }
                 Some(_) if !*connected => {}
                 Some(Command::Key(k)) => client.send_key(k),
+                Some(Command::GameMode(on)) => client.send_game_mode(on),
+                Some(Command::Motion { dx, dy, buttons }) => client.send_motion(dx, dy, buttons),
                 Some(Command::Pointer(p)) => client.send_pointer(p),
                 Some(Command::CutText(t)) => client.send_cut_text(&t),
             },
@@ -464,7 +498,7 @@ async fn run_native(
                     tx.input(Input::Pointer { x: p.x, y: p.y, buttons: p.buttons })?
                 }
                 Some(Command::CutText(t)) => tx.clipboard(t)?,
-                Some(Command::SetFast(_)) => {}
+                Some(Command::SetFast(_) | Command::GameMode(_) | Command::Motion { .. }) => {}
             },
         }
     }
@@ -537,6 +571,7 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
         }
         Event::StartTls => {} // handled in drive
         Event::Bell => ctx.emit(SessionEvent::Bell),
+        Event::Game { detected, enabled } => ctx.emit(SessionEvent::Game { detected, enabled }),
         Event::CutText(t) => ctx.emit(SessionEvent::CutText(t)),
         Event::Resized { width, height } => {
             {

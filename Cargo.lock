@@ -1779,6 +1779,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b2eeee38fef3aa9b4cc5f1beea8a2444fc00e7377cafae396de3f5c2065e24"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1842,6 +1852,58 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jiff"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+dependencies = [
+ "jiff-tzdb",
+]
 
 [[package]]
 name = "jni"
@@ -2729,10 +2791,11 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openvnc-android"
-version = "0.8.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "eframe",
+ "jiff",
  "jni 0.21.1",
  "ndk-context",
  "openvnc-client",
@@ -2749,34 +2812,6 @@ dependencies = [
  "tracing-subscriber",
  "windows-sys 0.59.0",
  "winit",
-]
-
-[[package]]
-name = "openvnc-central"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "ldap3",
- "libloading",
- "openvnc-security",
- "openvnc-transport",
- "qrcode",
- "rand 0.8.8",
- "rcgen",
- "ring",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2835,6 +2870,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "embed-resource",
+ "jiff",
  "openvnc-security",
  "toml 0.8.23",
 ]
@@ -2854,6 +2890,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "embed-resource",
+ "jiff",
  "openvnc-client",
  "openvnc-core",
  "openvnc-framebuffer",
@@ -2883,6 +2920,35 @@ name = "openvnc-framebuffer"
 version = "0.0.1"
 dependencies = [
  "openvnc-core",
+]
+
+[[package]]
+name = "openvnc-host"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "embed-resource",
+ "flate2",
+ "getrandom 0.2.17",
+ "openvnc-client",
+ "openvnc-codecs",
+ "openvnc-core",
+ "openvnc-framebuffer",
+ "openvnc-platform",
+ "openvnc-protocol",
+ "openvnc-rfb",
+ "openvnc-security",
+ "openvnc-transport",
+ "quinn",
+ "serde",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2928,6 +2994,7 @@ dependencies = [
  "argon2",
  "base64",
  "des",
+ "if-addrs",
  "libloading",
  "openvnc-core",
  "rand 0.8.8",
@@ -2948,27 +3015,27 @@ name = "openvnc-server"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
- "embed-resource",
- "flate2",
- "getrandom 0.2.17",
- "openvnc-client",
- "openvnc-codecs",
- "openvnc-core",
- "openvnc-framebuffer",
- "openvnc-platform",
- "openvnc-protocol",
- "openvnc-rfb",
+ "ldap3",
+ "libloading",
  "openvnc-security",
  "openvnc-transport",
- "quinn",
+ "qrcode",
+ "rand 0.8.8",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+ "windows-service",
  "windows-sys 0.59.0",
 ]
 
@@ -3199,6 +3266,21 @@ name = "pollster"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "potential_utf"
@@ -5023,6 +5105,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5111,6 +5199,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d1043d8214f791817bab27572aaa8af63732e11bf84aa21a45a78d6c317ae0e"
 dependencies = [
  "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags 2.13.2",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

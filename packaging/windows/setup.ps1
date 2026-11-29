@@ -13,6 +13,8 @@
 param(
     [switch]$Install,
     [switch]$Uninstall,
+    # recreates the firewall rules from the configuration (unattended setup)
+    [switch]$ApplyRules,
     [string]$Dir = "$env:ProgramFiles\OpenVNC",
     [int]$Port = 5900
 )
@@ -36,7 +38,7 @@ if ($Uninstall) {
         sc.exe delete $Svc | Out-Null
     }
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
-    Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process openvnc-host -ErrorAction SilentlyContinue | Stop-Process -Force
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     exit 0
 }
@@ -48,7 +50,7 @@ icacls $Data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(C
 # the installer runs this hidden: the log is how a failure can be diagnosed
 Start-Transcript -Path (Join-Path $Data 'setup.log') -Force | Out-Null
 
-$server = Join-Path $Dir 'openvnc-server.exe'
+$server = Join-Path $Dir 'openvnc-host.exe'
 $Native = $Port + 1
 # previous versions stored the password in plain text in a separate file
 Remove-Item $Cred -Force -ErrorAction SilentlyContinue
@@ -81,14 +83,27 @@ $env:OPENVNC_SERVER_DIR = $State
 # initial rules (local network only) until the wizard has run; after
 # it, the chosen rules are kept
 $SetupDone = Select-String -Path $Config -Pattern '^\s*setup_done\s*=\s*true' -Quiet
-if (-not $SetupDone) {
+$Remote = @('LocalSubnet')
+if ($ApplyRules) {
+    $text = Get-Content $Config -Raw
+    if ($text -match '(?m)^\s*listen\s*=\s*"[^"]*:(\d+)"') { $Port = [int]$Matches[1]; $Native = $Port + 1 }
+    if ($text -match '(?s)allowed_networks\s*=\s*\[(.*?)\]') {
+        $nets = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        if ($nets.Count) { $Remote = $nets }
+    }
+}
+if (-not $SetupDone -or $ApplyRules) {
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Protocol TCP `
         -LocalPort $Port, $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress LocalSubnet | Out-Null
+        -RemoteAddress $Remote | Out-Null
     New-NetFirewallRule -DisplayName "$Rule (QUIC)" -Direction Inbound -Action Allow -Protocol UDP `
         -LocalPort $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress LocalSubnet | Out-Null
+        -RemoteAddress $Remote | Out-Null
+    # answers searches for this computer's ID
+    New-NetFirewallRule -DisplayName "$Rule (discovery)" -Direction Inbound -Action Allow -Protocol UDP `
+        -LocalPort 5902 -Program $server -Profile Private, Domain `
+        -RemoteAddress $Remote | Out-Null
 }
 
 # previous versions started the server through a scheduled task at logon
@@ -101,9 +116,9 @@ $bin = "`"$server`" service --config `"$Config`""
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     sc.exe stop $Svc | Out-Null
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $bin
-    Set-Service -Name $Svc -StartupType Automatic
+    Set-Service -Name $Svc -StartupType Automatic -DisplayName 'OpenVNC Host'
 } else {
-    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Server' -StartupType Automatic | Out-Null
+    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Host' -StartupType Automatic | Out-Null
 }
 sc.exe description $Svc 'OpenVNC remote access: screen, keyboard and mouse of this machine.' | Out-Null
 # restarts on its own after a failure: 5 s, 30 s, 60 s; resets the count after 1 day
@@ -113,7 +128,7 @@ sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/600
 $Pol = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 New-ItemProperty -Path $Pol -Name SoftwareSASGeneration -PropertyType DWord -Value 1 -Force | Out-Null
 
-Get-Process openvnc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process openvnc-host -ErrorAction SilentlyContinue | Stop-Process -Force
 # the service only starts after the wizard (setup_done = true)
 if ($SetupDone) {
     Start-Service $Svc

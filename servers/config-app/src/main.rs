@@ -7,6 +7,12 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "../../../clients/desktop/src/logview.rs"]
+mod logview;
+#[path = "../../../clients/desktop/src/theme.rs"]
+#[allow(dead_code)]
+mod theme;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -34,8 +40,8 @@ fn config_path() -> PathBuf {
 
 fn server_exe() -> PathBuf {
     std::env::current_exe()
-        .map(|e| e.with_file_name("openvnc-server.exe"))
-        .unwrap_or_else(|_| PathBuf::from("openvnc-server.exe"))
+        .map(|e| e.with_file_name("openvnc-host.exe"))
+        .unwrap_or_else(|_| PathBuf::from("openvnc-host.exe"))
 }
 
 /// Command without a console window.
@@ -71,7 +77,7 @@ fn service_error(code: i32) -> &'static str {
 fn command_error(program: &str, code: Option<i32>, output: &[u8]) -> String {
     let code_text = code.map_or_else(|| "unknown".into(), |c| c.to_string());
     match (program, code) {
-        ("openvnc-server", _) if !output.trim_ascii().is_empty() => {
+        ("openvnc-host", _) if !output.trim_ascii().is_empty() => {
             String::from_utf8_lossy(output).trim().to_string()
         }
         ("sc", Some(c)) => format!("Windows error {c}: {}", service_error(c)),
@@ -246,7 +252,7 @@ fn stop_server() -> anyhow::Result<()> {
     }
     // leftover from an old install or a hung process; no process is not an error
     let _ = run(
-        cmd("taskkill.exe").args(["/F", "/IM", "openvnc-server.exe"]),
+        cmd("taskkill.exe").args(["/F", "/IM", "openvnc-host.exe"]),
         None,
     );
     Ok(())
@@ -434,6 +440,12 @@ struct App {
     lan_only: bool,
     ask: bool,
     autostart: bool,
+    /// "client", "prefer-optimized" or "force-optimized".
+    quality: String,
+    /// Game mode (beta), as saved.
+    game_mode: bool,
+    /// The warning before turning game mode on is open.
+    confirm_game: bool,
     // files
     f_recv: bool,
     f_send: bool,
@@ -452,6 +464,8 @@ struct App {
     done: bool,
     /// Service work in progress; the screen is disabled meanwhile.
     task: Option<Task>,
+    /// Log screen, when open.
+    logs: Option<Logs>,
 }
 
 fn get_bool(t: &toml::Table, k: &str, d: bool) -> bool {
@@ -490,6 +504,9 @@ impl App {
             lan_only: get_bool(&table, "lan_only", true),
             ask: get_bool(&table, "allow_attended", true),
             autostart,
+            quality: get_str(&table, "quality").unwrap_or_else(|| "client".into()),
+            game_mode: get_bool(&table, "game_mode", false),
+            confirm_game: false,
             f_recv: get_bool(&table, "files_receive", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
@@ -521,6 +538,7 @@ impl App {
             saved: None,
             done: false,
             task: None,
+            logs: None,
             table,
         })
     }
@@ -666,6 +684,7 @@ impl App {
         t.insert("tls".into(), self.tls.into());
         t.insert("pairing".into(), self.tls.into());
         t.insert("lan_only".into(), self.lan_only.into());
+        t.insert("quality".into(), self.quality.clone().into());
         t.remove("ask_before_accept");
         t.insert("allow_attended".into(), self.ask.into());
         t.insert("files_receive".into(), self.f_recv.into());
@@ -778,6 +797,89 @@ impl App {
         }
     }
 
+    /// Saves game mode and restarts the server, which ends every connection.
+    fn set_game_mode(&mut self, ctx: &egui::Context, on: bool) {
+        self.msg = None;
+        self.saved = None;
+        self.table.insert("game_mode".into(), on.into());
+        if let Err(e) = self.write_config() {
+            self.msg = Some((false, format!("{e:#}")));
+            return;
+        }
+        self.game_mode = on;
+        self.spawn_task(
+            ctx,
+            After::Restarted,
+            "Ending the connections and restarting the server...",
+            restart_server,
+        );
+    }
+
+    /// Switch of the game mode, with the warning before turning it on.
+    fn game_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Game mode (beta)").strong());
+        if self.wizard {
+            ui.label("Available in the settings after this wizard.");
+            return;
+        }
+        ui.label(if self.game_mode {
+            "On: full quality, high frame rate and low delay for every session."
+        } else {
+            "Off. For playing: full quality, high frame rate and low delay."
+        });
+        let button = if self.game_mode {
+            "Turn off game mode"
+        } else {
+            "Turn on game mode (beta)"
+        };
+        if ui.button(button).clicked() {
+            self.confirm_game = true;
+        }
+        if !self.confirm_game {
+            return;
+        }
+        let on = !self.game_mode;
+        egui::Window::new(if on {
+            "Turn on game mode (beta)?"
+        } else {
+            "Turn off game mode?"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            ui.set_max_width(360.0);
+            if on {
+                ui.label("Game mode is a BETA: expect problems.");
+                ui.label("All connections open now will be ended.");
+                ui.label(
+                    "It uses much more network: full quality at up to 60 frames per second. \
+                     Use it on a fast local network.",
+                );
+                ui.label("Some online games forbid simulated input and may ban the account.");
+            } else {
+                ui.label("All connections open now will be ended.");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let yes = if on {
+                    "I understand, turn it on"
+                } else {
+                    "Turn it off"
+                };
+                if ui.button(yes).clicked() {
+                    self.confirm_game = false;
+                    self.set_game_mode(ui.ctx(), on);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_game = false;
+                }
+            });
+        });
+    }
+
     /// "Finish" and "Save and restart the server".
     fn apply_and_restart(&mut self, ctx: &egui::Context) {
         self.msg = None;
@@ -849,8 +951,11 @@ fn firewall(port: u16, lan_only: bool) -> anyhow::Result<()> {
          New-NetFirewallRule -DisplayName '{RULE}' -Direction Inbound -Action Allow -Protocol TCP \
            -LocalPort {port},{np} -Program '{exe}' -Profile {profile} {remote} | Out-Null; \
          New-NetFirewallRule -DisplayName '{RULE} (QUIC)' -Direction Inbound -Action Allow -Protocol UDP \
-           -LocalPort {np} -Program '{exe}' -Profile {profile} {remote} | Out-Null",
-        exe = exe.display()
+           -LocalPort {np} -Program '{exe}' -Profile {profile} {remote} | Out-Null; \
+         New-NetFirewallRule -DisplayName '{RULE} (discovery)' -Direction Inbound -Action Allow -Protocol UDP \
+           -LocalPort {discovery} -Program '{exe}' -Profile {profile} -RemoteAddress LocalSubnet | Out-Null",
+        exe = exe.display(),
+        discovery = openvnc_security::discovery::PORT
     );
     powershell(&script).map(|_| ())
 }
@@ -1061,6 +1166,32 @@ impl App {
                         )
                     },
                 );
+                ui.add_space(4.0);
+                ui.label("Image quality");
+                for (value, label, tip) in [
+                    (
+                        "client",
+                        "The viewer chooses",
+                        "Full quality unless the viewer turns on the ultra fast mode.",
+                    ),
+                    (
+                        "prefer-optimized",
+                        "Prefer speed",
+                        "Every session gets up to 15 frames per second and no wallpaper, \
+                         animations or shadows. The viewer still chooses the colors.",
+                    ),
+                    (
+                        "force-optimized",
+                        "Always optimized",
+                        "Like \"Prefer speed\", and always 256 colors. Full quality is \
+                         never sent.",
+                    ),
+                ] {
+                    with_tip(ui, tip, |ui| {
+                        ui.radio_value(&mut self.quality, value.to_string(), label)
+                    });
+                }
+                self.game_ui(ui);
                 ui.add_space(4.0);
                 with_tip(
                     ui,
@@ -1309,6 +1440,13 @@ impl eframe::App for App {
                     ui.disable();
                 }
                 ui.add_space(8.0);
+                theme::header(ui, 48.0, 22.0);
+                if let Some(id) = self.computer_id() {
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("This computer's ID").small().weak());
+                        ui.label(egui::RichText::new(id).strong().monospace());
+                    });
+                }
                 ui.heading(if self.wizard { "Wizard" } else { "Settings" });
                 ui.add_space(8.0);
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
@@ -1322,9 +1460,22 @@ impl eframe::App for App {
                     {
                         self.page = *p;
                         self.msg = None;
+                        self.logs = None;
+                    }
+                }
+                if !self.wizard {
+                    ui.add_space(12.0);
+                    ui.separator();
+                    let open = self.logs.is_some();
+                    if ui.selectable_label(open, "Logs").clicked() {
+                        self.logs = Some(self.read_logs());
                     }
                 }
             });
+        if self.logs.is_some() {
+            egui::CentralPanel::default().show(ctx, |ui| self.logs_ui(ui));
+            return;
+        }
         egui::TopBottomPanel::bottom("nav").show(ctx, |ui| {
             ui.add_space(6.0);
             if let Some(task) = &self.task {
@@ -1382,6 +1533,145 @@ impl eframe::App for App {
             }
             egui::ScrollArea::vertical().show(ui, |ui| self.page_ui(ui, ctx));
         });
+    }
+}
+
+/// Retention periods, in days.
+const LOG_PERIODS: [(u64, &str); 4] = [
+    (1, "24 hours"),
+    (7, "7 days"),
+    (30, "30 days"),
+    (90, "90 days"),
+];
+
+/// What the log screen shows.
+struct Logs {
+    days: u64,
+    /// Shorter period waiting for confirmation.
+    shorter: Option<u64>,
+    entries: Result<Vec<openvnc_security::audit::Entry>, String>,
+}
+
+impl App {
+    /// ID written by the server the first time it started.
+    fn computer_id(&self) -> Option<String> {
+        use openvnc_security::discovery;
+        let state = self
+            .table
+            .get("state_dir")
+            .and_then(|v| v.as_str())
+            .map_or_else(|| data_dir().join("state"), PathBuf::from);
+        let text = std::fs::read_to_string(state.join("machine-id")).ok()?;
+        discovery::parse_id(text.trim()).map(|id| discovery::format_id(&id))
+    }
+
+    fn log_path(&self) -> PathBuf {
+        let text = |k: &str| {
+            self.table
+                .get(k)
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+        };
+        text("audit_log").unwrap_or_else(|| {
+            text("state_dir")
+                .unwrap_or_else(|| data_dir().join("state"))
+                .join("audit.log")
+        })
+    }
+
+    fn read_logs(&self) -> Logs {
+        let days = self
+            .table
+            .get("log_keep_days")
+            .and_then(|v| v.as_integer())
+            .and_then(|d| u64::try_from(d).ok())
+            .unwrap_or(1)
+            .clamp(1, 90);
+        let path = self.log_path();
+        Logs {
+            days,
+            shorter: None,
+            entries: openvnc_security::audit::read_recent(&path, days * 86_400)
+                .map_err(|e| format!("could not read {}: {e}", path.display())),
+        }
+    }
+
+    /// Saves only the retention period, without the unsaved changes of other pages.
+    fn save_log_period(&mut self, days: u64) -> anyhow::Result<()> {
+        let value = toml::Value::Integer(i64::try_from(days)?);
+        let mut stored: toml::Table = std::fs::read_to_string(config_path())?.parse()?;
+        stored.insert("log_keep_days".into(), value.clone());
+        std::fs::write(
+            config_path(),
+            format!(
+                "# OpenVNC Server. Generated by OpenVNC Config.\n{}",
+                toml::to_string(&stored)?
+            ),
+        )?;
+        self.table.insert("log_keep_days".into(), value);
+        Ok(())
+    }
+
+    fn logs_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut days) = self.logs.as_ref().map(|l| l.days) else {
+            return;
+        };
+        let before = days;
+        let mut shorter = self.logs.as_ref().and_then(|l| l.shorter);
+        ui.heading("Logs");
+        ui.label("Keep events for (older ones are permanently deleted):");
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            let selected = LOG_PERIODS
+                .iter()
+                .find(|(d, _)| *d == days)
+                .map_or_else(|| format!("{days} days"), |(_, t)| (*t).to_owned());
+            egui::ComboBox::from_id_salt("log_period")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (d, label) in LOG_PERIODS {
+                        ui.selectable_value(&mut days, d, label);
+                    }
+                });
+            refresh = ui.button("Refresh").clicked();
+        });
+        if days < before {
+            // deleting cannot be undone: ask first
+            shorter = Some(days);
+            days = before;
+        }
+        if let Some(new) = shorter {
+            ui.horizontal(|ui| {
+                ui.label(format!("Delete events older than {new} day(s)?"));
+                if ui.button("Delete").clicked() {
+                    days = new;
+                    shorter = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    shorter = None;
+                }
+            });
+        }
+        if let Some(l) = &mut self.logs {
+            l.shorter = shorter;
+        }
+        if days != before {
+            if let Err(e) = self.save_log_period(days) {
+                self.msg = Some((false, format!("could not save the period: {e:#}")));
+            }
+            refresh = true;
+        }
+        show_msg(ui, &self.msg);
+        if refresh {
+            self.logs = Some(self.read_logs());
+        }
+        match self.logs.as_ref().map(|l| &l.entries) {
+            Some(Ok(entries)) => logview::show(ui, entries),
+            Some(Err(e)) => {
+                ui.colored_label(egui::Color32::from_rgb(210, 70, 70), e);
+            }
+            None => {}
+        }
     }
 }
 
@@ -1543,6 +1833,7 @@ fn ui_style(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = 6.0.into();
         s.visuals.widgets.active.corner_radius = 6.0.into();
     });
+    theme::apply(ctx);
 }
 
 /// Native folder picker dialog (via PowerShell, no dependencies).
@@ -1606,6 +1897,9 @@ mod tests {
             control: true,
             tls: true,
             lan_only: true,
+            quality: "client".into(),
+            game_mode: false,
+            confirm_game: false,
             ask: false,
             autostart: true,
             f_recv: true,
@@ -1621,6 +1915,7 @@ mod tests {
             saved: None,
             done: false,
             task: None,
+            logs: None,
             table,
         }
     }
@@ -1638,7 +1933,7 @@ mod tests {
             "powershell failed with exit code 1"
         );
         assert_eq!(
-            command_error("openvnc-server", Some(2), b"error: bad config\n"),
+            command_error("openvnc-host", Some(2), b"error: bad config\n"),
             "error: bad config"
         );
     }
@@ -1646,12 +1941,12 @@ mod tests {
     #[test]
     fn service_command_quotes_paths_with_spaces() {
         let c = service_command(
-            Path::new(r"C:\Program Files\OpenVNC\openvnc-server.exe"),
+            Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe"),
             Path::new(r"C:\ProgramData\OpenVNC\openvnc.toml"),
         );
         assert_eq!(
             c,
-            r#""C:\Program Files\OpenVNC\openvnc-server.exe" service --config "C:\ProgramData\OpenVNC\openvnc.toml""#
+            r#""C:\Program Files\OpenVNC\openvnc-host.exe" service --config "C:\ProgramData\OpenVNC\openvnc.toml""#
         );
     }
 

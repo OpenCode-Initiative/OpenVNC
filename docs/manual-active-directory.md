@@ -64,7 +64,7 @@ For approach A, additionally:
 
 ### 3.1 Install and initialize the central server
 
-Copy `openvnc-central` to the server (for example `C:\OpenVNC\Central` or
+Copy `openvnc-server` to the server (for example `C:\OpenVNC\Central` or
 `/opt/openvnc`) and create `central.toml` next to it:
 
 ```toml
@@ -101,8 +101,8 @@ admin = true
 Initialize it and export its CA:
 
 ```sh
-openvnc-central -c central.toml init
-openvnc-central -c central.toml export-ca --out ca.pem
+openvnc-server -c central.toml init
+openvnc-server -c central.toml export-ca --out ca.pem
 ```
 
 `init` creates the internal CA, the ticket signing key (ES256) and an empty
@@ -125,24 +125,24 @@ Permissions are granted to central groups (or to individual AD users) per
 machine:
 
 ```sh
-openvnc-central -c central.toml group add support
-openvnc-central -c central.toml group add admins
+openvnc-server -c central.toml group add support
+openvnc-server -c central.toml group add admins
 
-openvnc-central -c central.toml machine add pc-01 --name "Finance 01" \
+openvnc-server -c central.toml machine add pc-01 --name "Finance 01" \
     --address 10.0.0.5 --port 5901 --fingerprint AA:BB:...
 #   the last line printed is the machine secret: save it, it is not shown again
 
-openvnc-central -c central.toml grant --group support --machine pc-01 --perms view,control
-openvnc-central -c central.toml grant --group admins  --machine pc-01 --perms view,control,files
-openvnc-central -c central.toml grant --user maria@corp.local --machine pc-01 --perms view --ask true
-openvnc-central -c central.toml grants
+openvnc-server -c central.toml grant --group support --machine pc-01 --perms view,control
+openvnc-server -c central.toml grant --group admins  --machine pc-01 --perms view,control,files
+openvnc-server -c central.toml grant --user maria@corp.local --machine pc-01 --perms view --ask true
+openvnc-server -c central.toml grants
 ```
 
 - `view` is required to open a session, `control` allows keyboard and mouse,
   `files` allows file transfer.
 - `--ask true` forces the person at the machine to approve each session from
   that grant; `--ask false` skips the approval.
-- `--fingerprint` is the output of `openvnc-server fingerprint` on the
+- `--fingerprint` is the output of `openvnc-host fingerprint` on the
   machine; clients pin TLS to it.
 
 From now on, access is managed in AD: adding someone to `Support L1` gives
@@ -174,7 +174,7 @@ an emergency administrator that works with AD down, set `local_users = true`
 and create it with a name that does not exist in AD:
 
 ```sh
-openvnc-central -c central.toml user add breakglass --admin
+openvnc-server -c central.toml user add breakglass --admin
 ```
 
 `user_precedence` decides what happens when a name exists both locally and in
@@ -185,14 +185,14 @@ AD down, a login that depends on AD is always denied (HTTP 503,
 
 ### 3.5 Running the central server
 
-`openvnc-central serve` runs in the foreground; it has no built-in service
+`openvnc-server serve` runs in the foreground; it has no built-in service
 mode. Run it under your service manager, with the service account and with
 `OPENVNC_LDAP_PASSWORD` set only in that service's environment.
 
 - **Windows**: use a scheduled task "At startup", running as `CORP\svc-openvnc`
   (whether the user is logged on or not), or a service wrapper of your choice,
   with the action
-  `C:\OpenVNC\Central\openvnc-central.exe -c C:\OpenVNC\Central\central.toml serve`.
+  `C:\OpenVNC\Central\openvnc-server.exe -c C:\OpenVNC\Central\central.toml serve`.
   Running it as `svc-openvnc` is also what makes Kerberos work (section 4).
 - **Linux**: for example, a systemd unit (adjust paths and user; this is only
   an example, not a file shipped with OpenVNC):
@@ -206,7 +206,7 @@ mode. Run it under your service manager, with the service account and with
   User=openvnc
   WorkingDirectory=/opt/openvnc
   EnvironmentFile=/etc/openvnc/central.env   # OPENVNC_LDAP_PASSWORD=..., mode 0600
-  ExecStart=/opt/openvnc/openvnc-central -c /etc/openvnc/central.toml serve
+  ExecStart=/opt/openvnc/openvnc-server -c /etc/openvnc/central.toml serve
   Restart=on-failure
 
   [Install]
@@ -312,7 +312,7 @@ OpenVNCServer` on Windows).
 
 ## 6. Signing in from the clients
 
-**Desktop client.** Check **Company central server**, type the central server
+**Desktop client.** Choose **Company sign-in**, type the central server
 address (`https://central.corp.local:8443`) and, if `ca.pem` is not in the
 system store, select it in **Central server CA (PEM, optional)**. On a domain
 computer with Kerberos the client shows "Signed in as CORP\maria" and
@@ -414,7 +414,7 @@ On Linux and macOS, use the LDAP (`ldapwhoami` over LDAPS or `-ZZ`), Kerberos
 - Central server: `central_login` (with `user`, `display`, `ip`, `via` =
   `local`, `ldap` or `kerberos`, `result`, `reason`), `central_user_precedence`
   and `central_net_denied`. Read them with
-  `openvnc-central -c central.toml audit --limit 100`.
+  `openvnc-server -c central.toml audit --limit 100`.
 - Machines: `oidc_auth` and `session_perms` (approach A), `user_auth` and
   `user_auth_failed` (approach B), `rejected` with reason `require_central`.
 

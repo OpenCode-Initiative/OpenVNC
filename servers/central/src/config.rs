@@ -104,7 +104,11 @@ pub struct LdapConfig {
     /// Read-only service account (DN or UPN).
     pub bind_dn: String,
     /// Environment variable holding the service account password.
+    #[serde(default)]
     pub bind_password_env: String,
+    /// File holding the service account password (takes precedence).
+    #[serde(default)]
+    pub bind_password_file: Option<PathBuf>,
     /// Group cache (s). 0: no cache.
     #[serde(default = "d_cache")]
     pub group_cache_ttl: u64,
@@ -187,9 +191,9 @@ pub fn check_spn(spn: &str, realm: &str) -> Result<String> {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            listen: "0.0.0.0:8443".into(),
+            listen: "127.0.0.1:5899".into(),
             state_dir: PathBuf::from("central-state"),
-            issuer: "https://127.0.0.1:8443".into(),
+            issuer: "https://127.0.0.1:5899".into(),
             tls_names: vec![],
             client_id: "openvnc".into(),
             ticket_ttl: 120,
@@ -330,8 +334,8 @@ impl LdapConfig {
         if self.base_dn.trim().is_empty() || self.bind_dn.trim().is_empty() {
             bail!("[ldap] base_dn and bind_dn are required");
         }
-        if self.bind_password_env.trim().is_empty() {
-            bail!("[ldap] bind_password_env is required");
+        if self.bind_password_env.trim().is_empty() && self.bind_password_file.is_none() {
+            bail!("[ldap] bind_password_env or bind_password_file is required");
         }
         // login makes two round trips to AD, each capped at 4x timeout; up
         // to 20 s fits within the central's 180 s per connection limit
@@ -370,9 +374,13 @@ impl LdapConfig {
 
     /// Service account password (read from the variable; never logged).
     pub fn bind_password(&self) -> Option<String> {
-        std::env::var(&self.bind_password_env)
-            .ok()
-            .filter(|p| !p.is_empty())
+        match &self.bind_password_file {
+            Some(f) => std::fs::read_to_string(f)
+                .ok()
+                .map(|p| p.trim_end_matches(char::is_control).to_owned()),
+            None => std::env::var(&self.bind_password_env).ok(),
+        }
+        .filter(|p| !p.is_empty())
     }
 }
 

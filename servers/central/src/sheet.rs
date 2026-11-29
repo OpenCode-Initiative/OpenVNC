@@ -120,6 +120,7 @@ fn page(rows: &[(&str, String)], qr: &str) -> String {
             )
         })
         .collect();
+    let icon = include_str!("../../../assets/brand/openvnc.svg");
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -130,16 +131,21 @@ fn page(rows: &[(&str, String)], qr: &str) -> String {
 <style>
 @page {{ size: A4 landscape; margin: 12mm; }}
 body {{ font-family: system-ui, sans-serif; color: #000; background: #fff; margin: 16px; }}
-h1 {{ font-size: 18pt; margin: 0 0 6mm; }}
+header {{ display: flex; align-items: center; gap: 4mm; margin-bottom: 8mm; }}
+header svg {{ width: 14mm; height: 14mm; }}
+h1 {{ font-size: 18pt; margin: 0; color: #0B1B3A; }}
+h1 span {{ color: #1E6BFF; }}
 main {{ display: grid; grid-template-columns: 1fr auto; gap: 10mm; align-items: start; }}
-dt {{ font-size: 9pt; color: #555; margin-top: 4mm; }}
+dt {{ font-size: 9pt; color: #5B6B85; margin-top: 4mm; }}
 dd {{ font-family: ui-monospace, Consolas, monospace; font-size: 13pt; margin: 1mm 0 0; overflow-wrap: anywhere; }}
-svg {{ width: 90mm; height: 90mm; display: block; }}
-@media (max-width: 700px) {{ main {{ grid-template-columns: 1fr; }} svg {{ width: 100%; height: auto; }} }}
+main svg {{ width: 90mm; height: 90mm; display: block; }}
+@media (max-width: 700px) {{ main {{ grid-template-columns: 1fr; }} main svg {{ width: 100%; height: auto; }} }}
 </style>
 </head>
 <body>
-<h1>OpenVNC connection sheet</h1>
+<header>
+{icon}<h1>Open<span>VNC</span> connection sheet</h1>
+</header>
 <main>
 <section>
 <dl>

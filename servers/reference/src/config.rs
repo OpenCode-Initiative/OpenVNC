@@ -14,6 +14,26 @@ pub enum CaptureKind {
     Native,
 }
 
+/// Who decides between quality and speed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Quality {
+    /// The viewer chooses ("ultra fast mode").
+    #[default]
+    Client,
+    /// Every session saves resources (fewer frames, no desktop effects); the
+    /// viewer still chooses the colors.
+    PreferOptimized,
+    /// Like `prefer-optimized`, and always 256 colors.
+    ForceOptimized,
+}
+
+/// Frame limit of an optimized session.
+pub const OPTIMIZED_FPS: u32 = 15;
+
+/// Frame rate aimed at in game mode.
+pub const GAME_FPS: u32 = 60;
+
 /// Configuration file. All fields are optional.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -34,6 +54,11 @@ pub struct Config {
     pub test_pattern_size: (u16, u16),
     /// Frames per second limit.
     pub max_fps: u32,
+    /// Image quality policy of this computer (see [`Quality`]).
+    pub quality: Quality,
+    /// Game mode (beta): full quality, high frame rate and low delay for every
+    /// session, with more network use. Overrides `quality`.
+    pub game_mode: bool,
     /// Simultaneous client limit.
     pub max_clients: usize,
     /// Desktop name.
@@ -61,7 +86,7 @@ pub struct Config {
     /// Off by default.
     pub native_listen: Option<SocketAddr>,
     /// State directory. Default: `OPENVNC_SERVER_DIR`, otherwise
-    /// `%APPDATA%/openvnc-server` or `~/.local/share/openvnc-server`.
+    /// `%APPDATA%/openvnc-host` or `~/.local/share/openvnc-host`.
     pub state_dir: Option<PathBuf>,
     /// Argon2id (PHC) hash of the remote access password. Checked in
     /// X509Plain (user [`REMOTE_USER`], inside TLS).
@@ -81,6 +106,13 @@ pub struct Config {
     /// Ends the session after this long without any client action (keyboard
     /// or mouse), in seconds. Default 60; accepted from 60 to 3600.
     pub idle_timeout_secs: u64,
+    /// Answer searches for this computer's ID on the local network (UDP 5902).
+    pub discovery: bool,
+    /// Days of audit events kept (1 to 90); older ones are deleted.
+    pub log_keep_days: u64,
+    /// File this configuration was read from.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
     /// Allow connecting without a password, as long as the local user
     /// authorizes it on the spot (like AnyDesk). Whoever signs in with a
     /// password or a paired device skips the prompt.
@@ -174,6 +206,11 @@ impl Default for Config {
             lan_only: false,
             ask_before_accept: false,
             idle_timeout_secs: 60,
+            quality: Quality::Client,
+            game_mode: false,
+            discovery: true,
+            log_keep_days: 1,
+            source: None,
             allow_attended: false,
             files_send: false,
             files_receive: false,
@@ -233,14 +270,14 @@ impl Config {
             return d.into();
         }
         if let Some(d) = std::env::var_os("APPDATA") {
-            return PathBuf::from(d).join("openvnc-server");
+            return PathBuf::from(d).join("openvnc-host");
         }
         if let Some(d) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(d).join("openvnc-server");
+            return PathBuf::from(d).join("openvnc-host");
         }
         match std::env::var_os("HOME") {
-            Some(h) => PathBuf::from(h).join(".local/share/openvnc-server"),
-            None => PathBuf::from("openvnc-server"),
+            Some(h) => PathBuf::from(h).join(".local/share/openvnc-host"),
+            None => PathBuf::from("openvnc-host"),
         }
     }
 
@@ -313,10 +350,11 @@ impl Config {
     /// Validates dangerous combinations. Normalizes `require_tls -> tls`.
     pub fn validate(&mut self, password: &Option<String>) -> anyhow::Result<()> {
         self.idle_timeout_secs = self.idle_timeout_secs.clamp(60, 3600);
+        self.log_keep_days = self.log_keep_days.clamp(1, 90);
         self.tls |= self.require_tls;
         if self.password.is_some() {
             tracing::warn!(
-                "plain text `password` in the configuration file: prefer `password_hash` (generate it with `openvnc-server hash-password`) and remove the password from the file"
+                "plain text `password` in the configuration file: prefer `password_hash` (generate it with `openvnc-host hash-password`) and remove the password from the file"
             );
         }
         if self.require_central {

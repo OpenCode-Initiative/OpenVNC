@@ -1,6 +1,6 @@
-"""End-to-end central server: openvnc-central + openvnc-server + CLI --central.
+"""End-to-end central server: openvnc-server + openvnc-host + CLI --central.
 
-Usage: python -I tests/security/central_e2e.py <dir with openvnc-central, openvnc-server and openvnc>
+Usage: python -I tests/security/central_e2e.py <dir with openvnc-server, openvnc-host and openvnc>
 
 No container needed: the central generates its own CA. Random passwords and
 secrets live in a temporary directory deleted at the end. Ports: central
@@ -11,7 +11,7 @@ import urllib.error, urllib.request
 
 EXT = ".exe" if os.name == "nt" else ""
 T = pathlib.Path(sys.argv[1]).resolve()
-CEN, SRV, CLI = T / f"openvnc-central{EXT}", T / f"openvnc-server{EXT}", T / f"openvnc{EXT}"
+CEN, SRV, CLI = T / f"openvnc-server{EXT}", T / f"openvnc-host{EXT}", T / f"openvnc{EXT}"
 D = pathlib.Path(tempfile.mkdtemp(prefix="ovnc-central-"))
 B = "https://localhost:8471"
 CCFG = D / "central.toml"
@@ -30,7 +30,7 @@ def central(*a, pw=None):
         env["OPENVNC_CENTRAL_PASSWORD"] = pw
     r = subprocess.run([str(CEN), "-c", str(CCFG), *a], capture_output=True, text=True, env=env, timeout=60)
     if r.returncode != 0:
-        raise RuntimeError(f"openvnc-central {a[:2]}: {r.stderr.strip()[-200:]}")
+        raise RuntimeError(f"openvnc-server {a[:2]}: {r.stderr.strip()[-200:]}")
     return r.stdout
 
 

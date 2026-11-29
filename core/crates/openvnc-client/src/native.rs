@@ -556,11 +556,18 @@ impl NativeClient {
             }
             _ => return Err(perr("expected AUTH_RESULT")),
         }
+        // older hosts announce the monitors before DISPLAY_INFO
+        let xfer = Transfers::new();
+        let mut first = recv(next(&mut inbox, deadline).await?)?;
+        if let Message::ScreenInfo { index, count } = first {
+            let _ = xfer.ev_tx.send(NativeEvent::ScreenInfo { index, count });
+            first = recv(next(&mut inbox, deadline).await?)?;
+        }
         let Message::DisplayInfo {
             width,
             height,
             name,
-        } = recv(next(&mut inbox, deadline).await?)?
+        } = first
         else {
             return Err(perr("expected DISPLAY_INFO"));
         };
@@ -573,7 +580,7 @@ impl NativeClient {
             quic,
             #[cfg(feature = "h264")]
             video: None,
-            xfer: Transfers::new(),
+            xfer,
             files_only: false,
         })
     }

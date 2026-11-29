@@ -8,6 +8,7 @@ use openvnc_transport::tls::fingerprint;
 
 use super::catalog;
 use super::profiles::{self, Profile};
+use super::theme;
 use super::App;
 
 /// Link waiting for confirmation and the paste field of the side menu.
@@ -50,6 +51,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width().min(520.0));
                     ui.add_space(12.0);
+                    theme::header(ui, 56.0, 24.0);
                     ui.heading("Add this connection?");
                     ui.label(
                         "Only continue if this QR code or link came from your company's IT team.",
@@ -79,9 +81,7 @@ impl App {
                     }
                     ui.add_space(16.0);
                     let wide = egui::vec2(ui.available_width(), 44.0);
-                    add = ui
-                        .add(egui::Button::new("Add profile").min_size(wide))
-                        .clicked();
+                    add = ui.add(theme::primary("Add profile", wide.x)).clicked();
                     cancel = ui.add(egui::Button::new("Cancel").min_size(wide)).clicked();
                 });
         });

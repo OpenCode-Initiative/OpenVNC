@@ -205,6 +205,36 @@ impl Central {
         Ok(())
     }
 
+    /// Orders for this machine (`GET /api/control`).
+    pub fn control(&self, machine: &str, secret: &str) -> Result<ControlState, Error> {
+        let text = self
+            .agent
+            .get(&format!("{}/api/control", self.base))
+            .set("Authorization", &format!("Machine {machine} {secret}"))
+            .call()
+            .map_err(|e| api_err("control", e))?
+            .into_string()
+            .map_err(|e| Error(format!("control: {e}")))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| Error(format!("control: {e}")))?;
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Ok(ControlState {
+            kick: n("kick"),
+            renew: n("renew"),
+            grace: n("grace"),
+            message: v.get("message").and_then(Value::as_str).map(str::to_owned),
+            blocked: v
+                .get("blocked")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+
     /// Sends audit lines (one JSON per line) authenticated by the machine
     /// secret.
     pub fn send_audit(&self, machine: &str, secret: &str, lines: &str) -> Result<(), Error> {
@@ -216,6 +246,21 @@ impl Central {
             .map_err(|e| api_err("audit", e))?;
         Ok(())
     }
+}
+
+/// Orders of the central server to a machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ControlState {
+    /// Changes when everyone must be disconnected.
+    pub kick: u64,
+    /// Changes when everyone must sign in again.
+    pub renew: u64,
+    /// Seconds left before the renewal takes effect.
+    pub grace: u64,
+    /// Text to show while waiting.
+    pub message: Option<String>,
+    /// Blocked logins.
+    pub blocked: Vec<String>,
 }
 
 /// Session from the `/api/login` or `/api/login/negotiate` response.

@@ -196,9 +196,9 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends \
             xvfb tigervnc-viewer tigervnc-tools tigervnc-standalone-server \
             imagemagick x11-apps x11-xserver-utils procps xdotool
-      - run: cargo build --release -p openvnc-server -p openvnc-cli
-      - name: TigerVNC viewer x openvnc-server; openvnc x Xvnc
-        run: BIN=target/release/openvnc-server CLI=target/release/openvnc bash ci/interop/run.sh
+      - run: cargo build --release -p openvnc-host -p openvnc-cli
+      - name: TigerVNC viewer x openvnc-host; openvnc x Xvnc
+        run: BIN=target/release/openvnc-host CLI=target/release/openvnc bash ci/interop/run.sh
 
   interop-tls:
     runs-on: ubuntu-latest
@@ -207,9 +207,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           apt-get update && apt-get install -y --no-install-recommends             tigervnc-standalone-server tigervnc-tools
-      - run: cargo build --release -p openvnc-server -p openvnc-cli
+      - run: cargo build --release -p openvnc-host -p openvnc-cli
       - name: VeNCrypt (Xvnc X509Vnc and pairing on the reference server)
-        run: BIN=target/release/openvnc-server CLI=target/release/openvnc bash ci/tls/run.sh
+        run: BIN=target/release/openvnc-host CLI=target/release/openvnc bash ci/tls/run.sh
 
   wayland:
     runs-on: ubuntu-latest
@@ -224,10 +224,10 @@ jobs:
             imagemagick x11-apps procps foot \
             gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
       - run: rustup component add clippy
-      - run: cargo clippy -p openvnc-platform -p openvnc-server --features openvnc-server/wayland --all-targets -- -D warnings
-      - run: cargo build --release -p openvnc-server --features wayland
-      - name: PipeWire -> openvnc-server -> vncviewer
-        run: BIN=target/release/openvnc-server bash ci/wayland/run.sh
+      - run: cargo clippy -p openvnc-platform -p openvnc-host --features openvnc-host/wayland --all-targets -- -D warnings
+      - run: cargo build --release -p openvnc-host --features wayland
+      - name: PipeWire -> openvnc-host -> vncviewer
+        run: BIN=target/release/openvnc-host bash ci/wayland/run.sh
 
   x11-shm:
     runs-on: ubuntu-latest
@@ -244,5 +244,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy -p openvnc-platform -p openvnc-server --all-targets -- -D warnings
+      - run: cargo clippy -p openvnc-platform -p openvnc-host --all-targets -- -D warnings
       - run: cargo test -p openvnc-platform

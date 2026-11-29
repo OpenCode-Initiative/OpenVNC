@@ -80,9 +80,9 @@ Current version: see [VERSION](VERSION) and the
 |---|---|
 | `openvnc-desktop` | Graphical client (egui). Tabs, saved connections, file explorer, central server catalog. Also built as the Android app. |
 | `openvnc` | Command line client: `info`, `screenshot`, `type`, `native`, `central-login`. |
-| `openvnc-server` | Reference server. RFB on port 5900 and the native protocol on 5901. On Windows it runs as the `OpenVNCServer` service with a tray icon. |
+| `openvnc-host` | Reference server. RFB on port 5900 and the native protocol on 5901. On Windows it runs as the `OpenVNCServer` service with a tray icon. |
 | `openvnc-config` | Setup wizard and settings screen for the server (Windows, Linux, macOS). |
-| `openvnc-central` | Optional on-premises central server: users, groups, machines, grants, AD and Kerberos. |
+| `openvnc-server` | Optional on-premises central server: users, groups, machines, grants, AD and Kerberos. |
 
 Repository layout:
 
@@ -90,7 +90,7 @@ Repository layout:
 |---|---|
 | `core/crates/` | Rust libraries: protocol, RFB, codecs, transport, security, platform capture and input, C ABI (`openvnc-ffi`) |
 | `clients/` | `cli`, `desktop` and `android` |
-| `servers/` | `reference` (openvnc-server), `config-app` (openvnc-config), `central` (openvnc-central) |
+| `servers/` | `reference` (openvnc-host), `config-app` (openvnc-config), `central` (openvnc-server) |
 | `packaging/` | Installers and packages per platform |
 | `tests/`, `fuzz/` | Interoperability, security and end-to-end tests; cargo-fuzz targets |
 | `docs/` | Architecture, protocols, security, compatibility and manuals |
@@ -104,7 +104,7 @@ Download the package for your platform from the
 
 Run `OpenVNC-Setup-X.exe` (requires administrator rights). The installer:
 
-- copies `openvnc-desktop.exe`, `openvnc.exe`, `openvnc-server.exe` and
+- copies `openvnc-desktop.exe`, `openvnc.exe`, `openvnc-host.exe` and
   `openvnc-config.exe` to `C:\Program Files\OpenVNC`;
 - writes a base configuration to `%ProgramData%\OpenVNC\openvnc.toml` (only if
   it does not exist yet, with no password);
@@ -121,7 +121,7 @@ Uninstalling stops and removes the service and the firewall rules.
 - Any distribution: extract `openvnc-X-linux-x86_64.tar.gz`, or run the
   AppImage.
 
-The packages install `openvnc-desktop`, `openvnc-server` and `openvnc-config`
+The packages install `openvnc-desktop`, `openvnc-host` and `openvnc-config`
 in `/usr/bin` with desktop entries. The server is not started automatically on
 Linux: run it from your session or from a service manager (see
 [Running the server](#running-the-server)). Screen capture supports X11 (with
@@ -148,7 +148,7 @@ mouse and the system keyboard.
    example `10.0.0.5`) and the password, and click **Connect**.
 3. On the first TLS connection the client shows the server certificate
    fingerprint. Compare it with the one shown on the server
-   (`openvnc-server fingerprint`) and click **Accept and connect**. From then
+   (`openvnc-host fingerprint`) and click **Accept and connect**. From then
    on the client requires the same certificate.
 
 ## Using the clients
@@ -174,15 +174,24 @@ The native protocol listens by default on the VNC port + 1 (5901).
 - **Sign-in profiles** keep the central server address, CA and user of your
   company (Active Directory) login. The password is stored only if you check
   **Keep the password on this device**.
-- **Connection sheet**: `openvnc-central sheet` prints the sign-in data and a
+- **Connection sheet**: `openvnc-server sheet` prints the sign-in data and a
   QR code that sets up the profile and machine on the phone
   ([central.md](docs/central.md#connection-sheet-qr-code)).
 - Stored passwords are encrypted with DPAPI on Windows and with an Android
   Keystore key on Android. On other systems they go in a file readable only by
   your user.
+- **Computer ID**: each installed server has a 9-digit ID (shown in OpenVNC
+  Config). In the client, type it instead of the address, or use **Computers on
+  this network**. It is found by UDP broadcast (port 5902), so it does not cross
+  VPNs or subnets; the ID is not a password. `discovery = false` turns it off.
+- **Logs**: the client keeps its own activity of today and yesterday (side menu,
+  **Activity log**); older days are deleted at 00:00 or when the app opens.
+  The server keeps its audit for 24 hours by default, up to 90 days
+  (`log_keep_days`, or the **Logs** screen of OpenVNC Config), and permanently
+  deletes older events.
 - **Advanced options**: TLS mode (pinning, TOFU, internal CA), exclusive
   access, **Sign in with your company account (SSO)** and the SSO provider CA.
-- **Company central server**: sign in once and pick a machine from the list.
+- **Company sign-in** (central server): sign in once and pick a machine from the list.
   On a domain-joined computer with Kerberos enabled, the sign in uses your
   Windows (or Linux domain) session, with no password.
 - File explorer and file transfer (when the server allows them).
@@ -226,7 +235,7 @@ Run `openvnc <command> --help` for the full list.
 
 ### Configuration file
 
-`openvnc-server` reads a TOML file. Without `--config`, it uses the
+`openvnc-host` reads a TOML file. Without `--config`, it uses the
 `OPENVNC_CONFIG` variable and then the default path:
 
 | System | Default path |
@@ -249,7 +258,7 @@ native_listen = "0.0.0.0:5901"    # native protocol (QUIC + TCP/TLS)
 capture = "native"                # real screen (default: "test-pattern")
 view_only = false                 # accept keyboard and mouse
 require_tls = true                # offer only TLS (VeNCrypt / native)
-password_hash = "$argon2id$..."   # from: openvnc-server hash-password
+password_hash = "$argon2id$..."   # from: openvnc-host hash-password
 allowed_networks = ["10.0.0.0/8"] # or lan_only = true
 ask_before_accept = true          # the local user approves each session
 max_clients = 2
@@ -291,14 +300,14 @@ The full reference, with every key, is in
 ### Server commands
 
 ```sh
-openvnc-server --config openvnc.toml              # runs with a file
-openvnc-server --listen 0.0.0.0:5900 --capture native --require-tls
-openvnc-server hash-password                      # reads a password on stdin, prints the Argon2id hash
-openvnc-server protect-password                   # Windows: DPAPI-encrypts a password for password_protected
-openvnc-server fingerprint                        # SHA-256 of the TLS certificate (generates it if needed)
-openvnc-server pair add "Alice laptop"            # pairs a device and shows its token once
-openvnc-server pair list
-openvnc-server pair revoke dev-...
+openvnc-host --config openvnc.toml              # runs with a file
+openvnc-host --listen 0.0.0.0:5900 --capture native --require-tls
+openvnc-host hash-password                      # reads a password on stdin, prints the Argon2id hash
+openvnc-host protect-password                   # Windows: DPAPI-encrypts a password for password_protected
+openvnc-host fingerprint                        # SHA-256 of the TLS certificate (generates it if needed)
+openvnc-host pair add "Alice laptop"            # pairs a device and shows its token once
+openvnc-host pair list
+openvnc-host pair revoke dev-...
 ```
 
 Command line flags (`--listen`, `--capture`, `--max-fps`, `--tls`,
@@ -311,7 +320,7 @@ file.
   `sc.exe query|stop|start OpenVNCServer`. Logs are in
   `C:\ProgramData\OpenVNC\logs`. Details in
   [docs/enterprise.md, section 7](docs/enterprise.md#7-windows-service).
-- **Linux and macOS**: run `openvnc-server --config <file>` inside the graphical
+- **Linux and macOS**: run `openvnc-host --config <file>` inside the graphical
   session that will be shared (screen capture needs access to the display).
   Use your desktop's autostart, or a user-level service (for example a
   `systemd --user` unit), to start it at login.
@@ -360,7 +369,7 @@ cargo build --workspace --release
 cargo test --workspace
 cargo run -p openvnc-desktop                        # graphical client
 cargo run -p openvnc-cli -- info host:1             # command line client
-cargo run -p openvnc-server -- --capture native     # server
+cargo run -p openvnc-host -- --capture native     # server
 ```
 
 Packages and installers (output in `dist/`, see

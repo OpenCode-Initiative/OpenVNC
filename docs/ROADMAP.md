@@ -23,7 +23,7 @@ for production, **P2** desirable, **P3** future.
 ## Phase 0: stabilize what exists (now)
 
 - [ ] **P0** CI fully green on `main` (fixes pushed in `d41eefe`) and APK built by the pipeline.
-- [x] **P0** `openvnc-server.exe` without `-c` closes on its own on Windows: find the default configuration path and show the error.
+- [x] **P0** `openvnc-host.exe` without `-c` closes on its own on Windows: find the default configuration path and show the error.
 - [ ] **P0** Confirm that the server starts on its own after a Windows reboot.
 - [ ] **P1** Change the test password of the staging environment.
 - [ ] **P1** Run the full battery (`tests/security/battery.py`, `central_e2e.py`, `sso_e2e.py`) against the binaries of the next version.

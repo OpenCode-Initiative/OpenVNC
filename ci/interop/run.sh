@@ -2,7 +2,7 @@
 # Starts the server (test-pattern at 30 FPS and X11 capture of an Xvfb) and
 # connects TigerVNC's vncviewer. Measures FPS (server log) and CPU.
 set -euo pipefail
-BIN=${BIN:-target/release/openvnc-server}
+BIN=${BIN:-target/release/openvnc-host}
 export OPENVNC_PASSWORD=interop
 LOG=$(mktemp -d)
 

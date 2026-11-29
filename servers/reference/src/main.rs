@@ -6,16 +6,20 @@
 //! with CopyRect (vertical scrolling) + the preferred encoding.
 
 mod config;
+mod control;
 mod diff;
 mod dpapi;
+mod effects;
 mod extauth;
 mod files;
 mod fsexplorer;
+mod held;
 mod idle;
 mod inputlock;
 mod lockout;
 mod native;
 mod notice;
+mod setup;
 mod tray;
 mod trayipc;
 mod userctx;
@@ -106,6 +110,8 @@ enum Cmd {
     ProtectPassword,
     /// Runs as a Windows service (only through the Service Control Manager).
     Service,
+    /// Writes the configuration without the wizard (unattended installs).
+    Setup(Box<setup::SetupArgs>),
 }
 
 #[derive(Subcommand, Debug)]
@@ -134,6 +140,12 @@ pub struct Frame {
 enum Input {
     Key(KeyEvent),
     Pointer(PointerEvent),
+    /// Relative mouse movement (game mode).
+    Motion {
+        dx: i16,
+        dy: i16,
+        buttons: u8,
+    },
 }
 
 /// Choice of the captured monitor: client requests and current state.
@@ -248,7 +260,7 @@ fn main() {
     );
     init_tracing(quiet, path.as_deref());
     if let Err(e) = real_main(cli, path) {
-        let msg = format!("OpenVNC Server failed to start: {e:#}");
+        let msg = format!("OpenVNC Host failed to start: {e:#}");
         tracing::error!("{msg}");
         eprintln!("{msg}");
         #[cfg(windows)]
@@ -315,6 +327,10 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         #[cfg(not(windows))]
         anyhow::bail!("the `service` subcommand only exists on Windows (use systemd/launchd)");
     }
+    if let Some(Cmd::Setup(args)) = &cli.cmd {
+        let file = path.context("setup needs --config <file>")?;
+        return setup::run(&file, args);
+    }
     let mut cfg = match &path {
         Some(p) => {
             tracing::info!(config = %p.display(), "using configuration");
@@ -328,6 +344,7 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             Config::default()
         }
     };
+    cfg.source = path;
     if let Some(l) = cli.listen {
         cfg.listen = l;
     }
@@ -364,7 +381,7 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             println!("{}", dpapi::protect(read_stdin_secret()?.as_bytes())?);
             return Ok(());
         }
-        Some(Cmd::Service) | None => {}
+        Some(Cmd::Service | Cmd::Setup(_)) | None => {}
     }
     let mut password = cfg.resolve_password();
     if password.is_none() {
@@ -491,6 +508,102 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Asks the central server for its orders every few seconds.
+fn start_control(cfg: &Config) -> anyhow::Result<()> {
+    let (Some(url), Some(id)) = (&cfg.central_url, &cfg.central_machine_id) else {
+        return Ok(());
+    };
+    let secret = cfg
+        .central_secret()
+        .ok_or_else(|| anyhow::anyhow!("central_secret missing"))?;
+    let ca = match &cfg.oidc_ca {
+        Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
+        None => None,
+    };
+    let central = openvnc_security::central::Central::new(url, ca.as_deref())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let id = id.clone();
+    std::thread::Builder::new()
+        .name("central-control".into())
+        .spawn(move || {
+            let mut warned = false;
+            loop {
+                match central.control(&id, &secret) {
+                    Ok(state) => {
+                        control::apply(state);
+                        warned = false;
+                    }
+                    Err(e) if !warned => {
+                        tracing::warn!("no orders from the central server: {e}");
+                        warned = true;
+                    }
+                    Err(_) => {}
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        })?;
+    Ok(())
+}
+
+/// Answers searches for this computer's ID on the local network.
+fn start_discovery(cfg: &Config, port: u16) -> anyhow::Result<()> {
+    use openvnc_security::discovery;
+    let path = cfg.state_dir().join("machine-id");
+    let fingerprint = if cfg.tls {
+        Some(identity(cfg)?.fingerprint().to_string())
+    } else {
+        None
+    };
+    let name = cfg.name.clone();
+    let native_port = cfg.native_listen.map(|a| a.port());
+    std::thread::Builder::new()
+        .name("discovery".into())
+        .spawn(move || {
+            let run = || -> std::io::Result<()> {
+                let me = discovery::Announcement {
+                    id: discovery::load_or_create_id(&path)?,
+                    name,
+                    port,
+                    native_port,
+                    fingerprint,
+                };
+                tracing::info!(id = %discovery::format_id(&me.id), "computer ID");
+                let socket = std::net::UdpSocket::bind(("0.0.0.0", discovery::PORT))?;
+                discovery::respond(&socket, &me)
+            };
+            if let Err(e) = run() {
+                tracing::warn!("network discovery stopped: {e}");
+            }
+        })?;
+    Ok(())
+}
+
+/// Deletes audit entries older than `log_keep_days`, now and every 10
+/// minutes. The file is read again each time, so a change made in OpenVNC
+/// Config applies without a restart; if it cannot be read, nothing is deleted.
+fn start_audit_retention(cfg: &Config, audit: Arc<AuditLog>) -> std::io::Result<()> {
+    let source = cfg.source.clone();
+    let started_with = cfg.log_keep_days;
+    std::thread::Builder::new()
+        .name("audit-retention".into())
+        .spawn(move || loop {
+            let days = match &source {
+                Some(p) => std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|s| Config::from_toml(&s).ok())
+                    .map(|c| c.log_keep_days),
+                None => Some(started_with),
+            };
+            if let Some(days) = days {
+                if let Err(e) = audit.keep_last(days.clamp(1, 90) * 86_400) {
+                    tracing::warn!("audit retention: {e}");
+                }
+            }
+            std::thread::sleep(Duration::from_secs(600));
+        })?;
+    Ok(())
+}
+
 /// Starts capture and input, and accepts connections forever.
 async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> anyhow::Result<()> {
     let password = password.filter(|_| !cfg.require_central);
@@ -502,7 +615,13 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         CaptureKind::Native => openvnc_platform::native_capture()?,
     };
     tracing::info!(backend = capture.name(), size = ?capture.size(), "capture");
-    let (frames, screens) = spawn_capture(capture, cfg.max_fps)?;
+    let max_fps = match cfg.quality {
+        _ if cfg.game_mode => cfg.max_fps.max(config::GAME_FPS),
+        config::Quality::Client => cfg.max_fps,
+        _ => cfg.max_fps.min(config::OPTIMIZED_FPS),
+    };
+    let reduce = !cfg.game_mode && cfg.quality == config::Quality::ForceOptimized;
+    let (frames, screens) = spawn_capture(capture, max_fps, reduce, cfg.game_mode)?;
     let input = if cfg.view_only {
         None
     } else {
@@ -525,6 +644,16 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         Some(p) => AuditLog::open(&p)?,
         None => AuditLog::disabled(),
     });
+    start_audit_retention(&cfg, audit.clone())?;
+    // only for an installation with a configuration file
+    if cfg.discovery && cfg.source.is_some() {
+        if let Err(e) = start_discovery(&cfg, listener.local_addr()?.port()) {
+            tracing::warn!("network discovery disabled: {e:#}");
+        }
+    }
+    if let Err(e) = start_control(&cfg) {
+        tracing::warn!("orders of the central server disabled: {e:#}");
+    }
     if let Err(e) = start_audit_forward(&cfg, &audit) {
         tracing::warn!("audit forwarding to the central server disabled: {e}");
     }
@@ -649,7 +778,12 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             tracing::info!(%peer, "connected");
             let p = peer.to_string();
             sh.audit.record("connect", &[("peer", &p)]);
-            if let Err(e) = serve(sock, &sh, &p).await {
+            let mut gate = control::Gate::new(None);
+            let ended = tokio::select! {
+                r = serve(sock, &sh, &p) => r,
+                why = gate.closed() => Err(anyhow::anyhow!(why)),
+            };
+            if let Err(e) = ended {
                 tracing::info!(%peer, "disconnected: {e:#}");
                 sh.audit
                     .record("disconnect", &[("peer", &p), ("error", &format!("{e:#}"))]);
@@ -669,6 +803,8 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
 fn spawn_capture(
     mut cap: Box<dyn ScreenCapture>,
     max_fps: u32,
+    reduce: bool,
+    steady: bool,
 ) -> anyhow::Result<(watch::Receiver<Frame>, Screens)> {
     let (w, h) = cap.size();
     let req = Arc::new(AtomicU8::new(NO_REQUEST));
@@ -681,10 +817,15 @@ fn spawn_capture(
     cap.capture(&mut fb)?;
     let (tx, rx) = watch::channel(Frame {
         gen: 0,
-        fb: Arc::new(fb.clone()),
+        fb: Arc::new(shown(&fb, reduce)),
     });
     let min = Duration::from_secs(1) / max_fps;
-    let idle_max = Duration::from_millis(250).max(min);
+    // steady (game mode): never slow down, so the first change is not late
+    let idle_max = if steady {
+        min
+    } else {
+        Duration::from_millis(250).max(min)
+    };
     std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
@@ -719,11 +860,12 @@ fn spawn_capture(
                         return;
                     }
                 }
+                let next = shown(&fb, reduce);
                 let changed = {
                     let last = tx.borrow();
-                    last.fb.width() != fb.width()
-                        || last.fb.height() != fb.height()
-                        || last.fb.data() != fb.data()
+                    last.fb.width() != next.width()
+                        || last.fb.height() != next.height()
+                        || last.fb.data() != next.data()
                 };
                 if changed {
                     gen += 1;
@@ -731,7 +873,7 @@ fn spawn_capture(
                     if tx
                         .send(Frame {
                             gen,
-                            fb: Arc::new(fb.clone()),
+                            fb: Arc::new(next),
                         })
                         .is_err()
                     {
@@ -748,6 +890,25 @@ fn spawn_capture(
     Ok((rx, screens))
 }
 
+/// The frame that viewers get: with `reduce`, limited to 256 colors (applies
+/// to every protocol).
+fn shown(fb: &Framebuffer, reduce: bool) -> Framebuffer {
+    let mut out = fb.clone();
+    if reduce {
+        let pf = openvnc_core::PixelFormat::BGR233;
+        let mut row = Vec::with_capacity(usize::from(fb.width()));
+        for (y, line) in (0..fb.height()).zip(fb.data().chunks_exact(fb.stride())) {
+            row.clear();
+            row.extend(
+                line.chunks_exact(4)
+                    .map(|p| pf.to_rgba(pf.from_rgba([p[0], p[1], p[2], 255]))),
+            );
+            out.put_rgba_row(0, y, &row);
+        }
+    }
+    out
+}
+
 fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
     let (tx, rx) = mpsc::channel::<Input>();
     std::thread::spawn(move || {
@@ -758,6 +919,7 @@ fn spawn_injector(mut inj: Box<dyn InputInjector>) -> mpsc::Sender<Input> {
                     tracing::trace!(x = p.x, y = p.y, buttons = p.buttons, "pointer");
                     inj.pointer(p)
                 }
+                Input::Motion { dx, dy, buttons } => inj.motion(dx, dy, buttons),
             };
             match r {
                 Ok(()) => {}
@@ -891,6 +1053,12 @@ fn verifier(
     }))
 }
 
+/// How often the host looks for a full screen game.
+const GAME_LOOK: Duration = Duration::from_secs(2);
+
+/// Updates a game mode session may have on the way at once.
+const FRAMES_IN_FLIGHT: u32 = 2;
+
 async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     sock.set_nodelay(true)?;
     let mut sock: BoxStream = Box::new(sock);
@@ -939,7 +1107,29 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     let mut idle = idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
     let mut size = (first.fb.width(), first.fb.height());
     let (mut updates, mut bytes, mut since) = (0u32, 0usize, Instant::now());
+    // saving resources: by the policy of this computer or the viewer's choice
+    let mut fast = false;
+    let mut calm: Option<effects::Hold> = None;
+    let mut next_update = Instant::now();
+    // game mode: only where relative movement can be injected; turned on for
+    // the whole computer by whoever manages it
+    let knows_game = openvnc_platform::RELATIVE_MOTION && sh.input.is_some();
+    let offers_game = knows_game && sh.cfg.game_mode;
+    let mut game = false;
+    let mut hint: Option<bool> = None;
+    // updates sent and not yet followed by a request from the viewer
+    let mut unacked = 0u32;
+    let mut next_look = tokio::time::Instant::now();
+    // releases whatever is still pressed when the session ends
+    let mut held = held::Held::new(sh.input.clone());
     loop {
+        // a game needs every frame and the desktop as it is
+        let optimized = !sh.cfg.game_mode && (fast || sh.cfg.quality != config::Quality::Client);
+        if !(authed && optimized) {
+            calm = None;
+        } else if calm.is_none() && sh.cfg.capture == config::CaptureKind::Native {
+            calm = Some(effects::hold());
+        }
         let out = srv.take_output();
         if !out.is_empty() {
             bytes += out.len();
@@ -991,6 +1181,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 // (password_auth, device_auth or user_auth)
                 ServerEvent::PlainLogin { .. } => {}
                 ServerEvent::UpdateRequest { incremental, rect } => {
+                    unacked = unacked.saturating_sub(1);
                     // a non-incremental request overrides the pending incremental one
                     let inc = incremental && view.pending.is_none_or(|(i, _)| i);
                     let r = match view.pending {
@@ -1001,14 +1192,27 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 }
                 ServerEvent::Key(k) => {
                     idle.touch();
-                    if let Some(tx) = &sh.input {
-                        let _ = tx.send(Input::Key(k));
-                    }
+                    held.send(Input::Key(k));
                 }
                 ServerEvent::Pointer(p) => {
                     idle.touch();
-                    if let Some(tx) = &sh.input {
-                        let _ = tx.send(Input::Pointer(p));
+                    held.send(Input::Pointer(p));
+                }
+                ServerEvent::Motion { dx, dy, buttons } => {
+                    idle.touch();
+                    if game && offers_game {
+                        held.send(Input::Motion { dx, dy, buttons });
+                    }
+                }
+                ServerEvent::GameMode(on) => {
+                    idle.touch();
+                    if game != (on && offers_game) {
+                        game = on && offers_game;
+                        held.release();
+                        sh.audit.record(
+                            "game_mode",
+                            &[("peer", peer), ("on", if game { "true" } else { "false" })],
+                        );
                     }
                 }
                 ServerEvent::Initialized { shared, version } => {
@@ -1038,12 +1242,37 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     }
                 }
                 ServerEvent::Encodings(e) => tracing::debug!(?e, "encodings"),
-                ServerEvent::PixelFormatChanged(pf) => tracing::debug!(?pf, "format"),
+                ServerEvent::PixelFormatChanged(pf) => {
+                    fast = pf.bits_per_pixel == 8;
+                    tracing::debug!(?pf, "format");
+                }
                 ServerEvent::CutText(_) => {}
             }
         }
+        // tell the viewer about game mode, as the answer to a pending request
+        if authed
+            && knows_game
+            && view.pending.is_some()
+            && tokio::time::Instant::now() >= next_look
+        {
+            next_look = tokio::time::Instant::now() + GAME_LOOK;
+            let found = openvnc_platform::game_running();
+            if hint != Some(found) && srv.send_game_hint(found, offers_game) {
+                hint = Some(found);
+                view.pending = None;
+                unacked += 1;
+                continue;
+            }
+        }
         // answer the pending request if there is something new
-        if let Some((inc, area)) = view.pending {
+        let wait = optimized && Instant::now() < next_update;
+        // in game mode one frame may travel ahead of the viewer's request,
+        // which hides one round trip of delay without piling frames up
+        let ahead = game && view.sent.is_some() && unacked < FRAMES_IN_FLIGHT;
+        let wanted = view
+            .pending
+            .or_else(|| ahead.then(|| (true, Rect::new(0, 0, size.0, size.1))));
+        if let Some((inc, area)) = wanted.filter(|_| !wait) {
             let cur = frames.borrow().clone();
             let cur_size = (cur.fb.width(), cur.fb.height());
             if cur_size != size {
@@ -1065,6 +1294,8 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 if !copies.is_empty() || !rects.is_empty() || !inc {
                     srv.send_update(&cur.fb, &copies, &rects)?;
                     updates += 1;
+                    unacked += 1;
+                    next_update = Instant::now() + Duration::from_secs(1) / config::OPTIMIZED_FPS;
                     view.pending = None;
                     continue;
                 }
@@ -1096,7 +1327,9 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     return Err(e.into());
                 }
             }
-            r = frames.changed(), if view.pending.is_some() => {
+            _ = tokio::time::sleep_until(next_update.into()), if wait && view.pending.is_some() => {}
+            _ = tokio::time::sleep_until(next_look), if authed && knows_game && view.pending.is_some() => {}
+            r = frames.changed(), if (view.pending.is_some() || ahead) && !wait => {
                 if r.is_err() {
                     anyhow::bail!("capture ended");
                 }
@@ -1181,13 +1414,30 @@ fn start_audit_forward(cfg: &config::Config, audit: &AuditLog) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_frames_have_at_most_256_colors() {
+        let mut fb = Framebuffer::new(256, 64, DEFAULT_MAX_BYTES).unwrap();
+        for y in 0..64u16 {
+            let row: Vec<[u8; 4]> = (0..256u32)
+                .map(|x| [x as u8, (y * 4) as u8, 255 - x as u8, 255])
+                .collect();
+            fb.put_rgba_row(0, y, &row);
+        }
+        assert_eq!(shown(&fb, false).data(), fb.data());
+        let small = shown(&fb, true);
+        let colors: std::collections::HashSet<&[u8]> = small.data().chunks_exact(4).collect();
+        assert!(colors.len() <= 256);
+        // reducing again changes nothing
+        assert_eq!(shown(&small, true).data(), small.data());
+    }
     use openvnc_rfb::{Client, Config as CConfig, Event};
 
     /// The command line that setup.ps1 and OpenVNC Config register.
     #[test]
     fn service_command_line_parses() {
         let cli = Cli::try_parse_from([
-            "openvnc-server",
+            "openvnc-host",
             "service",
             "--config",
             r"C:\ProgramData\OpenVNC\openvnc.toml",
@@ -1387,6 +1637,8 @@ mod tests {
             .unwrap()
             .port();
         let mut cfg = tls_cfg(dir.path());
+        // like an installed host: with control, so monitors are announced
+        cfg.view_only = false;
         cfg.native_listen = Some(([127, 0, 0, 1], port).into());
         let fp = identity(&cfg).unwrap().fingerprint();
         start(cfg, Some("test")).await;
@@ -1414,11 +1666,19 @@ mod tests {
             (c.framebuffer().width(), c.framebuffer().height()),
             (64, 48)
         );
-        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), c.next_event())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(ev, NativeEvent::Frame(ref r) if !r.is_empty()));
+        // the monitors are announced and the first frame arrives
+        let (mut screens, mut frame) = (false, false);
+        while !(screens && frame) {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), c.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+            match ev {
+                NativeEvent::ScreenInfo { .. } => screens = true,
+                NativeEvent::Frame(r) => frame |= !r.is_empty(),
+                _ => {}
+            }
+        }
         assert!(c.framebuffer().data().iter().any(|&b| b != 0));
         c.send_input(openvnc_protocol::Input::Pointer {
             x: 1,

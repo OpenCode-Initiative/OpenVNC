@@ -7,13 +7,19 @@ mod catalog;
 mod drawer;
 mod enroll;
 pub(crate) mod explorer;
+mod find;
+mod game;
 mod hud;
 mod input;
 mod keybar;
+mod logs;
+mod logview;
 mod native;
 mod profiles;
 mod secret;
+mod theme;
 pub(crate) mod transfer;
+mod view;
 
 use std::sync::Arc;
 
@@ -241,6 +247,12 @@ struct Remote {
     fitted: bool,
     /// Gesture in progress on the virtual mouse.
     touch: Touch,
+    /// Game mode of this connection.
+    game: game::Game,
+    /// Computer ID used to connect, if any.
+    computer_id: Option<String>,
+    /// Zoom and position of the image.
+    view: view::View,
     /// Modifiers latched by the key bar (keysyms already sent).
     latch: Vec<u32>,
     /// Ultra fast mode (8-bit color) on this connection.
@@ -281,6 +293,14 @@ struct Touch {
 
 const REMOTE_FOCUS_ID: &str = "openvnc_remote_focus";
 const OSK_ID: &str = "openvnc_osk";
+const FULL_SCREEN_ID: &str = "openvnc_full_screen";
+
+/// Whether the phone should hide its system bars: while a session is on screen.
+#[allow(dead_code)]
+pub fn wants_full_screen(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new(FULL_SCREEN_ID)))
+        .unwrap_or(false)
+}
 
 /// Whether the phone's on-screen keyboard should appear: always for text fields;
 /// on the remote screen, only when the "Keyboard" button is on (otherwise every
@@ -439,6 +459,10 @@ struct App {
     prof: drawer::ProfileUi,
     /// Connection link import.
     enroll: enroll::EnrollUi,
+    /// Search for computers on the local network.
+    find: find::Find,
+    /// Activity log of today and yesterday.
+    logs: logs::Logs,
 }
 
 /// Saved connections state.
@@ -556,6 +580,7 @@ fn ui_style(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = 6.0.into();
         s.visuals.widgets.active.corner_radius = 6.0.into();
     });
+    theme::apply(ctx);
 }
 
 impl App {
@@ -602,6 +627,8 @@ impl App {
             drawer: drawer::Drawer::default(),
             prof: drawer::ProfileUi::load(),
             enroll: enroll::EnrollUi::default(),
+            find: find::Find::default(),
+            logs: logs::Logs::open(),
         };
         // a wide window starts with the side menu open when it has something
         app.drawer.open = !app.cat.list.is_empty() || !app.prof.list.is_empty();
@@ -620,6 +647,9 @@ impl App {
     /// Final address: if the field already has a port or display, use it as is;
     /// otherwise join the host with the chosen port.
     fn target(&self) -> String {
+        if let Some(address) = self.find.address(&self.host) {
+            return address;
+        }
         let h = self.host.trim();
         let port = match self.port.trim() {
             "" => "5900",
@@ -648,6 +678,10 @@ impl App {
     }
 
     fn connect_with(&mut self, ctx: &egui::Context, accept_new: bool) {
+        // an ID is first looked up on the network, then this runs again
+        if !self.find_id(ctx, accept_new) {
+            return;
+        }
         let addr = match openvnc_transport::parse_address(&self.target()) {
             Ok(a) => a,
             Err(e) => {
@@ -656,6 +690,9 @@ impl App {
             }
         };
         let mut o = ConnectOptions::new(addr.clone());
+        // phone: a lost session stays closed and says so; reconnecting on its own
+        // would also undo the server's idle timeout
+        o.reconnect = !self.mobile;
         o.config.shared = self.shared;
         o.config.fast = self.fast;
         o.tls = match build_tls(self.security, self.tls_arg.trim(), accept_new) {
@@ -665,6 +702,15 @@ impl App {
                 return;
             }
         };
+        // by ID the certificate belongs to the computer, whatever its address
+        let id = openvnc_security::discovery::parse_id(&self.host);
+        if self.security == Security::Tofu {
+            if let Some(fp) = id.as_deref().and_then(find::pinned) {
+                o.tls = Some(ClientTls {
+                    trust: Trust::Pinned(fp),
+                });
+            }
+        }
         if o.tls.is_none() && !self.user.is_empty() {
             self.error = Some("user/device requires TLS".into());
             return;
@@ -715,6 +761,7 @@ impl App {
             }
             return;
         }
+        self.logs.record("connect", &[("address", &addr)]);
         let had_password = !self.password.is_empty();
         if had_password {
             o.config.password = Some(Password::new(std::mem::take(&mut self.password)));
@@ -871,7 +918,9 @@ impl App {
         files_plan: Option<(String, NativeAuth)>,
         had_password: bool,
     ) {
+        let computer_id = openvnc_security::discovery::parse_id(&label);
         self.tabs.push(Remote {
+            computer_id,
             session,
             texture: None,
             generation: 0,
@@ -881,6 +930,8 @@ impl App {
             had_password,
             fitted: false,
             touch: Touch::default(),
+            game: game::Game::default(),
+            view: view::View::default(),
             latch: Vec::new(),
             fast: self.fast,
             title: addr,
@@ -932,7 +983,14 @@ impl App {
                         ..
                     } => {
                         remote.connected = true;
+                        self.logs
+                            .record("connected", &[("computer", &remote.label)]);
                         if let Some((addr, auth)) = remote.files_plan.take() {
+                            if remote.security == Security::Tofu {
+                                if let Some(id) = &remote.computer_id {
+                                    find::pin(id, &remote.title);
+                                }
+                            }
                             match files_tls(remote.security, &remote.tls_arg, &remote.title) {
                                 Ok(tls) => {
                                     remote.files = Some(transfer::FileLink::spawn(
@@ -961,6 +1019,11 @@ impl App {
                     }
                     SessionEvent::Disconnected { reason, retrying } => {
                         remote.connected = false;
+                        remote.game.disconnected();
+                        self.logs.record(
+                            "disconnected",
+                            &[("computer", &remote.label), ("reason", &reason)],
+                        );
                         remote.status = if retrying {
                             format!("connection lost ({reason}); reconnecting...")
                         } else {
@@ -1012,6 +1075,7 @@ impl App {
                     }
                     SessionEvent::Updated => remote.got_frame = true,
                     SessionEvent::Bell => {}
+                    SessionEvent::Game { detected, enabled } => remote.game.hint(detected, enabled),
                 }
             }
             if !drop_tab && remote.ended && !remote.connected && !remote.got_frame {
@@ -1030,6 +1094,42 @@ impl App {
                 i += 1;
             }
         }
+    }
+
+    /// Notice over the frozen image of a session that is no longer connected.
+    /// Returns true if the user closed it.
+    fn ended_notice(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(remote) = self.tabs.get(i) else {
+            return false;
+        };
+        if remote.connected || !remote.got_frame {
+            return false;
+        }
+        let (title, text) = if remote.ended {
+            ("Connection ended", ended_text(&remote.status))
+        } else {
+            ("Connection lost", remote.status.clone())
+        };
+        let mut close = false;
+        egui::Window::new(title)
+            .id(egui::Id::new("ended_notice"))
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width((ctx.screen_rect().width() - 48.0).min(380.0));
+                ui.add(egui::Label::new(text).wrap());
+                ui.add_space(10.0);
+                close = ui
+                    .add(theme::primary("Close", ui.available_width()))
+                    .clicked();
+            });
+        if close {
+            self.close_tab(i);
+            self.active = None;
+        }
+        close
     }
 
     /// Tab bar: one per connection, plus "+" to open another.
@@ -1165,9 +1265,14 @@ impl App {
     }
 
     fn connect_screen(&mut self, ctx: &egui::Context) {
-        if self.trust_dialog(ctx) || self.sso_screen(ctx) || self.enroll_screen(ctx) {
+        if self.trust_dialog(ctx)
+            || self.sso_screen(ctx)
+            || self.enroll_screen(ctx)
+            || self.log_screen(ctx)
+        {
             return;
         }
+        self.poll_find(ctx);
         self.drawer_ui(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             let height = ui.available_height();
@@ -1344,6 +1449,8 @@ impl App {
         };
         match msg {
             CentralMsg::Login(Ok((conn, m, remote))) => {
+                self.logs
+                    .record("company_sign_in", &[("server", &self.central.url)]);
                 self.central.conn = Some(conn);
                 self.central.machines = m;
                 if let Some(r) = remote {
@@ -1384,6 +1491,7 @@ impl App {
                 );
             }
             CentralMsg::Login(Err(e)) | CentralMsg::Ticket(Err(e)) => {
+                self.logs.record("company_error", &[("reason", &e)]);
                 self.error = Some(format!("central server: {e}"));
             }
             CentralMsg::Negotiate(_) => {}
@@ -1426,8 +1534,7 @@ impl App {
                 ui.label(format!("Signed in as {}", a.display));
                 ui.add_space(8.0);
                 let ok = !busy && !self.central.url.trim().is_empty();
-                let btn =
-                    egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
+                let btn = theme::primary("Sign in", ui.available_width());
                 if ui
                     .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
                     .inner
@@ -1457,7 +1564,7 @@ impl App {
                 && !self.central.user.trim().is_empty()
                 && !self.central.password.is_empty();
             let enter = p.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let btn = egui::Button::new("Sign in").min_size(egui::vec2(ui.available_width(), 40.0));
+            let btn = theme::primary("Sign in", ui.available_width());
             let clicked = ui
                 .vertical_centered_justified(|ui| ui.add_enabled(ok, btn))
                 .inner
@@ -1501,8 +1608,7 @@ impl App {
                 };
                 ui.add_space(8.0);
                 if let Some(m) = wanted {
-                    let b = egui::Button::new(format!("Connect to {name}"))
-                        .min_size(egui::vec2(ui.available_width(), 44.0));
+                    let b = theme::primary(format!("Connect to {name}"), ui.available_width());
                     if ui.add_enabled(!busy, b).clicked() {
                         pick = Some(m.clone());
                     }
@@ -1791,15 +1897,14 @@ impl App {
         if ui.add(menu).on_hover_text("Saved connections").clicked() {
             self.drawer.open = !self.drawer.open;
         }
-        ui.vertical_centered(|ui| {
-            ui.heading(egui::RichText::new("OpenVNC").size(26.0).strong());
-            ui.label(egui::RichText::new("Access another computer").weak());
-        });
-        ui.add_space(6.0);
+        theme::header(ui, if self.mobile { 64.0 } else { 72.0 }, 30.0);
+        ui.add_space(10.0);
+        let labels = ["Direct connection", "Company sign-in"];
+        if theme::switch(ui, &mut self.central.on, labels) {
+            self.error = None;
+        }
+        ui.add_space(8.0);
         if self.central.on {
-            if ui.button("< Direct connection").clicked() {
-                self.central.on = false;
-            }
             self.central_form(ui);
             return;
         }
@@ -1808,7 +1913,7 @@ impl App {
             .horizontal(|ui| {
                 let pw = 90.0;
                 let r = ui.add(big(egui::TextEdit::singleline(&mut self.host)
-                    .hint_text("e.g. 192.168.0.10 or pc-name")
+                    .hint_text("ID (123 456 789), IP or name")
                     .desired_width(ui.available_width() - pw - 10.0)));
                 ui.add(big(egui::TextEdit::singleline(&mut self.port)
                     .hint_text("5900")
@@ -1819,6 +1924,7 @@ impl App {
                 r
             })
             .inner;
+        self.find_ui(ui);
         field(
             ui,
             if self.user.is_empty() {
@@ -1833,8 +1939,6 @@ impl App {
             .desired_width(f32::INFINITY)));
         ui.add_space(10.0);
         egui::CollapsingHeader::new("Advanced options").show(ui, |ui| {
-            ui.checkbox(&mut self.central.on, "Company central server")
-                .on_hover_text("Signs in to the OpenVNC central server and lists the allowed machines.");
             field(ui, "Security");
             egui::ComboBox::from_id_salt("sec")
                 .width(ui.available_width())
@@ -1896,15 +2000,7 @@ impl App {
         let enter =
             (r.lost_focus() || p.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(16.0);
-        let btn = egui::Button::new(
-            egui::RichText::new("Connect")
-                .size(17.0)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .fill(egui::Color32::from_rgb(0x2F, 0x6F, 0xEB))
-        .corner_radius(8.0)
-        .min_size(egui::vec2(ui.available_width(), 40.0));
+        let btn = theme::primary("Connect", ui.available_width());
         let plain_pw = self.security == Security::None && !self.password.is_empty();
         if plain_pw {
             ui.checkbox(
@@ -1942,6 +2038,33 @@ impl App {
     }
 }
 
+/// Explains why a session that was showing the remote screen ended.
+fn ended_text(status: &str) -> String {
+    let s = status.to_lowercase();
+    let closed_by_server = [
+        "end of file",
+        "eof",
+        "close_notify",
+        "server closed",
+        "closed (",
+    ]
+    .iter()
+    .any(|w| s.contains(w));
+    if closed_by_server {
+        format!(
+            "The server ended the connection. It may have been closed for inactivity.
+
+{status}"
+        )
+    } else {
+        format!(
+            "The connection to the server was closed.
+
+{status}"
+        )
+    }
+}
+
 /// What to check after a common network error.
 fn error_hint(e: &str) -> Option<&'static str> {
     let e = e.to_lowercase();
@@ -1969,8 +2092,10 @@ impl eframe::App for App {
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new(REMOTE_FOCUS_ID), false);
             d.insert_temp(egui::Id::new(OSK_ID), false);
+            d.insert_temp(egui::Id::new(FULL_SCREEN_ID), false);
         });
         self.pump(ctx);
+        self.log_tick(ctx);
         // Ctrl+T: new connection; Ctrl+Tab: next tab
         let (new_tab, next_tab) = ctx.input(|i| {
             (
@@ -1997,6 +2122,19 @@ impl eframe::App for App {
             self.connect_screen(ctx);
             return;
         };
+        // before anything else: it also gives the mouse back when it ends
+        let touch = self.mobile || self.touch_seen;
+        let remote = &mut self.tabs[i];
+        for c in remote.game.update(ctx, touch) {
+            remote.session.send(c);
+        }
+        // a game is played with full colors
+        if remote.game.on && remote.game.supported {
+            set_fast(remote, false);
+        }
+        if self.ended_notice(ctx, i) {
+            return;
+        }
         let (f11, touched) = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::F11),
@@ -2025,6 +2163,9 @@ impl eframe::App for App {
 
         let mut disconnect = false;
         let mobile = self.mobile;
+        if mobile && remote.connected {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(FULL_SCREEN_ID), true));
+        }
         let (mut switch_to, mut new_conn) = (None, false);
         let tabs_list: Vec<(String, bool)> = if mobile {
             self.tabs
@@ -2040,6 +2181,7 @@ impl eframe::App for App {
             let mut want_screen = false;
             let many = remote.files.as_ref().is_some_and(|f| f.screen_count() > 1);
             let mut fast = remote.fast;
+            let mut game = remote.game.on;
             hud::show(
                 ctx,
                 hud::Hud {
@@ -2049,6 +2191,7 @@ impl eframe::App for App {
                     osk: &mut self.osk,
                     keybar: &mut self.keybar,
                     fast: &mut fast,
+                    game: remote.game.supported.then_some(&mut game),
                     show_files: &mut remote.show_files,
                     show_explorer: &mut remote.show_explorer,
                     files: remote.files.as_ref(),
@@ -2063,6 +2206,7 @@ impl eframe::App for App {
                 },
             );
             set_fast(remote, fast);
+            remote.game.on = game;
             if want_screen {
                 if let Some(f) = &remote.files {
                     f.next_screen();
@@ -2133,6 +2277,11 @@ impl eframe::App for App {
                 ui.toggle_value(&mut fast, "Ultra fast")
                     .on_hover_text("256 colors: uglier image, but much lighter and faster (games, slow networks)");
                 set_fast(remote, fast);
+                if remote.game.supported {
+                    ui.toggle_value(&mut remote.game.on, "Game mode (beta)").on_hover_text(
+                        "The mouse is captured and moves as in a local game; keys stay held.                          Ctrl+Alt+G gives the mouse back. Some online games forbid simulated                          input and may ban the account.",
+                    );
+                }
                 let osk = self.osk;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
                 ui.toggle_value(&mut self.recv_clipboard, "Receive clipboard")
@@ -2143,6 +2292,11 @@ impl eframe::App for App {
                 if remote.files.is_some() {
                     ui.toggle_value(&mut remote.show_files, "Files");
                     ui.toggle_value(&mut remote.show_explorer, "Explorer");
+                    if let Some(link) = remote.files.as_ref().filter(|f| f.screen_count() > 1) {
+                        if ui.button("Switch monitor").clicked() {
+                            link.next_screen();
+                        }
+                    }
                     if let Some(link) = &remote.files {
                         explorer::lock_toggle(ui, link, false);
                     }
@@ -2186,8 +2340,11 @@ impl eframe::App for App {
                 mobile,
             );
         }
+        remote.game.offer(ctx);
         let scale = self.scale;
-        let touchpad = self.touchpad;
+        let playing = remote.game.on && remote.game.supported;
+        // the game controls replace the virtual mouse
+        let touchpad = self.touchpad && !playing;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
@@ -2202,15 +2359,26 @@ impl eframe::App for App {
                         Scale::Fit => fit_scale(avail, size),
                         Scale::Native => 1.0,
                     };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(size * k, egui::Sense::click_and_drag());
+                    let (rect, resp) = match scale {
+                        // fitted image, which can be zoomed and moved
+                        Scale::Fit => {
+                            let (area, resp) =
+                                ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+                            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                            let cursor = touchpad.then_some((remote.last_pos, size));
+                            (remote.view.place(ui, area, size * k, cursor), resp)
+                        }
+                        Scale::Native => {
+                            ui.allocate_exact_size(size * k, egui::Sense::click_and_drag())
+                        }
+                    };
                     ui.painter().image(
                         tex.id(),
                         rect,
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
-                    if remote.connected {
+                    if remote.connected && !playing {
                         if touchpad {
                             touchpad_input(ui, remote, rect, size, &resp);
                         }
@@ -2222,6 +2390,7 @@ impl eframe::App for App {
                     // remote cursor (Cursor pseudo-encoding) drawn locally
                     let hover = resp.hover_pos().filter(|_| !touchpad);
                     if let (Some((cur, hot)), Some(pos)) = (&remote.cursor, hover) {
+                        let k = rect.width() / size.x;
                         let min = pos - *hot * k;
                         ui.painter().image(
                             cur.id(),
@@ -2235,9 +2404,7 @@ impl eframe::App for App {
                     }
                 };
                 match scale {
-                    Scale::Fit => {
-                        ui.centered_and_justified(|ui| draw(ui, remote));
-                    }
+                    Scale::Fit => draw(ui, remote),
                     Scale::Native => {
                         egui::ScrollArea::both().show(ui, |ui| draw(ui, remote));
                     }
@@ -2448,7 +2615,8 @@ fn touchpad_input(
     let multi = ui.input(|i| i.multi_touch());
     if let Some(m) = multi.filter(|m| m.num_touches >= 2) {
         remote.touch.multi = true;
-        if let Some(bit) = scroll_bit(m.translation_delta.y) {
+        let pinch = (m.zoom_delta - 1.0).abs() > 0.02 || remote.view.zoomed();
+        if let Some(bit) = scroll_bit(m.translation_delta.y).filter(|_| !pinch) {
             send(remote, bit);
             send(remote, 0);
         }
@@ -2468,8 +2636,9 @@ fn touchpad_input(
         )
     });
     // the touch starts on the image and outside menus/windows on top of it
+    let visible = rect.intersect(ui.clip_rect());
     let on_image = |o: egui::Pos2| {
-        rect.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
+        visible.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
     };
     if down {
         let t = &mut remote.touch;
@@ -2622,10 +2791,18 @@ fn handle_input(
             .send(Command::Pointer(PointerEvent { buttons, x, y }));
     };
     let hovered = resp.hovered();
+    // a zoomed image goes beyond the area it is shown in
+    let visible = rect.intersect(ui.clip_rect());
+    // two fingers are a gesture on the image, not a remote click or drag
+    if remote.view.gesture && !touchpad && remote.buttons != 0 {
+        remote.buttons = 0;
+        send_ptr(remote, 0);
+    }
+    let pointer = !touchpad && !remote.view.gesture;
     tracing::trace!(focus = resp.has_focus(), n = events.len(), "input");
     for ev in &events {
         match ev {
-            egui::Event::PointerMoved(p) if rect.contains(*p) && !touchpad => {
+            egui::Event::PointerMoved(p) if visible.contains(*p) && pointer => {
                 remote.last_pos = to_remote(*p);
                 send_ptr(remote, remote.buttons);
             }
@@ -2634,7 +2811,7 @@ fn handle_input(
                 button,
                 pressed,
                 ..
-            } if !touchpad && (rect.contains(*pos) || remote.buttons != 0) => {
+            } if pointer && (visible.contains(*pos) || remote.buttons != 0) => {
                 remote.last_pos = to_remote(*pos);
                 let bit = match button {
                     egui::PointerButton::Primary => 1,

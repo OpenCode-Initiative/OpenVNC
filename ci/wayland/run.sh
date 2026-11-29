@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end Wayland capture: headless sway -> xdg-desktop-portal-wlr
-# -> PipeWire -> openvnc-server -> vncviewer (Xvfb). portal-wlr has no
+# -> PipeWire -> openvnc-host -> vncviewer (Xvfb). portal-wlr has no
 # RemoteDesktop, so only capture is tested here.
 set -uo pipefail
-BIN=${BIN:-target/release/openvnc-server}
+BIN=${BIN:-target/release/openvnc-host}
 export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 "$XDG_RUNTIME_DIR"
 LOG=$(mktemp -d)
 eval "$(dbus-launch --sh-syntax)"
@@ -40,7 +40,7 @@ convert "$LOG/shot.png" -format '%c' histogram:info:- | sort -rn | head -3
 convert "$LOG/shot.png" -format "%c" histogram:info:- > "$LOG/h1.txt"; grep -qi "336699" "$LOG/h1.txt" && echo "PORTAL OK"
 
 # Phase 2: end-to-end PipeWire path without the portal (videotestsrc ->
-# pipewiresink -> openvnc-server -> vncviewer). Needed because
+# pipewiresink -> openvnc-host -> vncviewer). Needed because
 # xdg-desktop-portal-wlr 0.7 requires a GPU (/dev/dri + gbm) for screencopy.
 gst-launch-1.0 -q videotestsrc pattern=solid-color foreground-color=0xff336699 \
   ! video/x-raw,format=BGRx,width=320,height=240,framerate=15/1 \

@@ -427,6 +427,11 @@ impl Ad {
         })
     }
 
+    /// Connects and binds with the service account (used by `setup`).
+    pub fn check(&self) -> Result<(), AdError> {
+        self.rt.block_on(async { self.service().await.map(drop) })
+    }
+
     /// Configuration.
     pub fn cfg(&self) -> &LdapConfig {
         &self.cfg
@@ -465,10 +470,9 @@ impl Ad {
 
     async fn service(&self) -> Result<Ldap, AdError> {
         let Some(pw) = self.cfg.bind_password() else {
-            return Err(AdError::Unavailable(format!(
-                "service account variable {} is empty",
-                self.cfg.bind_password_env
-            )));
+            return Err(AdError::Unavailable(
+                "service account password is empty or unreadable".into(),
+            ));
         };
         let mut l = self.connect().await?;
         let r = l
@@ -947,6 +951,7 @@ mod tests {
             ca_file: None,
             bind_dn: "svc".into(),
             bind_password_env: "X".into(),
+            bind_password_file: None,
             group_cache_ttl: 300,
             timeout: 5,
             upn_suffixes: vec![],

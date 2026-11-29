@@ -5,7 +5,7 @@
 | TigerVNC (Xvnc, Linux) | 3.3 / 3.7 / 3.8 | Manually verified (see below); steps of the `interop-tigervnc` CI job run on Ubuntu 24.04 (container) |
 | TightVNC (Xtightvnc 1.3, Linux) | 3.3 / 3.7 / 3.8 | Verified: image, auth, keyboard/mouse through the GUI; `interop-tightvnc` CI job |
 | TightVNC 2.x (Windows) | 3.8 | Connects, `info` and screenshot; the image came out black (see caveat) |
-| openvnc-server (reference) | 3.8 | Verified: TigerVNC vncviewer at 30 FPS; `interop-reference` CI job |
+| openvnc-host (reference) | 3.8 | Verified: TigerVNC vncviewer at 30 FPS; `interop-reference` CI job |
 | RealVNC | 3.8 | later |
 | x11vnc | 3.8 | planned |
 | macOS Screen Sharing | 3.889 | planned |
@@ -65,4 +65,4 @@ With `OPENVNC_RENDERER=wgpu` (Vulkan) usage rises to about 360 MB, almost all fr
 | Server | Subtype | Result |
 |---|---|---|
 | TigerVNC Xvnc (container) | X509Vnc | ok: TLS 1.3 with pin, wrong password refused, wrong pin refused, no TLS refused, 320x200 screenshot |
-| openvnc-server | X509Plain (pairing), X509Vnc | ok, including revoked device refused |
+| openvnc-host | X509Plain (pairing), X509Vnc | ok, including revoked device refused |

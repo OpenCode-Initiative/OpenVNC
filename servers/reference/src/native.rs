@@ -706,6 +706,10 @@ async fn session(
         close(ctrl, close_code::AUTH_FAILED, "refused by the local user").await;
         bail!("refused by the local user");
     }
+    let _calm = (!sh.cfg.game_mode
+        && sh.cfg.quality != crate::config::Quality::Client
+        && sh.cfg.capture == crate::config::CaptureKind::Native)
+        .then(crate::effects::hold);
     // in the SYSTEM helper, files only as the logged-on user (no user:
     // refused); outside it, the process token
     let file_user = crate::userctx::FileUser::for_connection();
@@ -734,13 +738,13 @@ async fn session(
     let mut lock: Option<Locked> = None;
     let mut last_seen = std::time::Instant::now();
     let mut idle = crate::idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
+    let mut gate = crate::control::Gate::new(Some(user.clone()));
     let mut screens = caps
         .contains(&capability::SCREEN_SELECT)
         .then(|| sh.screens.info.clone());
-    if let Some(rx) = &mut screens {
-        let (index, count) = *rx.borrow_and_update();
-        ctrl.send(Message::ScreenInfo { index, count }).await?;
-    }
+    // announced after the first DISPLAY_INFO: clients expect it right after
+    // AUTH_RESULT
+    let mut announced = false;
     let zlib = caps.contains(&capability::TILE_ZLIB);
     let mut video = Video::new(caps.contains(&capability::VIDEO_H264));
     let mut frames = sh.frames.clone();
@@ -761,6 +765,11 @@ async fn session(
                         name: sh.cfg.name.clone(),
                     })
                     .await?;
+                    if let Some(rx) = screens.as_mut().filter(|_| !announced) {
+                        let (index, count) = *rx.borrow_and_update();
+                        ctrl.send(Message::ScreenInfo { index, count }).await?;
+                        announced = true;
+                    }
                 }
                 let rects = match (&sent, resized) {
                     (Some(old), false) => diff::dirty_tiles(&old.fb, &cur.fb),
@@ -943,6 +952,11 @@ async fn session(
                     close(ctrl, close_code::SERVER_SHUTDOWN, "capture ended").await;
                     return Ok(());
                 }
+            }
+            why = gate.closed() => {
+                sh.audit.record("admin_disconnect", &[("peer", peer), ("user", &user), ("reason", why)]);
+                close(ctrl, close_code::SERVER_SHUTDOWN, why).await;
+                return Ok(());
             }
             _ = tokio::time::sleep_until(idle.deadline().into()) => {
                 if !idle.expired() {

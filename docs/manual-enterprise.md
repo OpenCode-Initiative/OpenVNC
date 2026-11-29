@@ -29,7 +29,7 @@ configure them).
 
 ```
             HTTPS 8443                         native protocol 5901 (QUIC or TCP, TLS 1.3)
- client ---------------> openvnc-central       client ------------------------------> machine (openvnc-server)
+ client ---------------> openvnc-server       client ------------------------------> machine (openvnc-host)
    1. sign in (AD, Kerberos,    |                 4. presents the ticket                 5. checks the signature (/jwks),
       local, device code)       |                                                           the machine id and the perms
    2. machine catalog           |
@@ -39,7 +39,7 @@ configure them).
 - The **central server** holds users, groups, machines and grants, and issues
   tickets: ES256 JWTs valid for 120 s by default, bound to one machine and
   carrying its permissions.
-- Each **machine** runs `openvnc-server` and trusts the central server as an
+- Each **machine** runs `openvnc-host` and trusts the central server as an
   OIDC issuer. It never stores user passwords.
 - Without a central server, each machine can authenticate on its own with a
   password hash, paired devices, `auth_command` or an external OIDC provider.
@@ -85,7 +85,7 @@ Notes:
   machine, means no session (unless `allow_attended` says otherwise).
 - Failed logins lock the IP out: after 5 failures, 30 s, doubling up to 15
   minutes.
-- Generate hashes with `openvnc-server hash-password` (reads stdin). Never
+- Generate hashes with `openvnc-host hash-password` (reads stdin). Never
   put a plaintext password in the file.
 - For outside access, use the company VPN. Never expose the ports to the
   internet.
@@ -109,9 +109,9 @@ allowed_networks = ["10.0.0.0/8"]
 ```
 
 ```sh
-openvnc-central -c central.toml init
-openvnc-central -c central.toml export-ca --out ca.pem
-openvnc-central -c central.toml serve
+openvnc-server -c central.toml init
+openvnc-server -c central.toml export-ca --out ca.pem
+openvnc-server -c central.toml serve
 ```
 
 `serve` runs in the foreground: run it under a service manager with a
@@ -126,21 +126,21 @@ password comes from `OPENVNC_CENTRAL_PASSWORD` or a prompt, never from the
 command line.
 
 ```sh
-openvnc-central -c central.toml group add support
-openvnc-central -c central.toml user add alice --group support
-openvnc-central -c central.toml user add root --admin
-openvnc-central -c central.toml group add-user support bob
-openvnc-central -c central.toml user disable bob
+openvnc-server -c central.toml group add support
+openvnc-server -c central.toml user add alice --group support
+openvnc-server -c central.toml user add root --admin
+openvnc-server -c central.toml group add-user support bob
+openvnc-server -c central.toml user disable bob
 
-openvnc-central -c central.toml machine add pc-01 --name "Finance 01" \
+openvnc-server -c central.toml machine add pc-01 --name "Finance 01" \
     --address 10.0.0.5 --port 5901 --fingerprint AA:BB:...
-openvnc-central -c central.toml machine reset-secret pc-01
+openvnc-server -c central.toml machine reset-secret pc-01
 
-openvnc-central -c central.toml grant --group support --machine pc-01 --perms view,control,files
-openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view --ask true
-openvnc-central -c central.toml revoke --user carol --machine pc-01
-openvnc-central -c central.toml grants
-openvnc-central -c central.toml audit --limit 100
+openvnc-server -c central.toml grant --group support --machine pc-01 --perms view,control,files
+openvnc-server -c central.toml grant --user carol --machine pc-01 --perms view --ask true
+openvnc-server -c central.toml revoke --user carol --machine pc-01
+openvnc-server -c central.toml grants
+openvnc-server -c central.toml audit --limit 100
 ```
 
 | Permission | Allows |
@@ -172,7 +172,7 @@ permissions, and refuses a ticket used twice (the used ids are kept in
 
 ### 3.4 Signing in
 
-- **Desktop**: check **Company central server**, type the address and the CA
+- **Desktop**: choose **Company sign-in**, type the address and the CA
   if needed, sign in and pick a machine.
 - **CLI**: `openvnc central-login https://central.corp.local:8443 --user alice --ca ca.pem`
   and then `openvnc native pc-01 --central https://central.corp.local:8443 --central-ca ca.pem`.
@@ -297,7 +297,7 @@ sc.exe start OpenVNCServer
 - Logs: `C:\ProgramData\OpenVNC\logs\service.log` and `helper.log` (rotated at
   5 MB). Set `RUST_LOG=debug` in the service environment for more detail.
 - To test by hand, stop the service and run
-  `openvnc-server.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
+  `openvnc-host.exe --config C:\ProgramData\OpenVNC\openvnc.toml`.
 - Because the helper runs as SYSTEM, keep `state_dir` in
   `C:\ProgramData\OpenVNC\state` (Administrators and SYSTEM only) and set
   `admin_password_hash`.
@@ -357,7 +357,7 @@ with name and size, never content.
 | Option | When to use |
 |---|---|
 | `password_hash` | small sites, one shared secret per machine (Argon2id) |
-| Paired devices (`pairing = true`, `openvnc-server pair add`) | fixed support workstations, revocable tokens per device |
+| Paired devices (`pairing = true`, `openvnc-host pair add`) | fixed support workstations, revocable tokens per device |
 | `auth_command` | LDAP, AD, RADIUS with MFA, PAM/SSSD, Kerberos (password checked against the KDC), SSO portal codes |
 | `oidc_*` | SSO straight with the identity provider (section 4) |
 | Central server | one place for users, groups and permissions (section 3) |
@@ -380,4 +380,4 @@ Examples for each directory are in
 - [ ] `files_send` and `files_receive` off unless needed
 - [ ] Audit logs from machines and the central server collected by the SIEM, with alerts
 - [ ] Central server running as a dedicated account, its `state_dir` protected and backed up
-- [ ] Security battery run against the binary going to production: `python -I tests/security/battery.py path/to/openvnc-server`
+- [ ] Security battery run against the binary going to production: `python -I tests/security/battery.py path/to/openvnc-host`

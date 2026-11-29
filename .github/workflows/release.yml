@@ -56,6 +56,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
+      - name: Release version
+        shell: bash
+        run: bash ci/release/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -65,6 +68,8 @@ jobs:
         run: choco install innosetup --no-progress -y
       - name: .exe installer
         run: bash packaging/windows/build.sh "${{ needs.version.outputs.version }}" dist
+      - name: Server installer (.exe)
+        run: bash packaging/server/windows.sh "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-windows
@@ -79,6 +84,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
+      - name: Release version
+        shell: bash
+        run: bash ci/release/set-version.sh "${{ needs.version.outputs.version }}"
       - name: .tar.gz and .deb (container)
         env:
           ENGINE: docker
@@ -90,6 +98,10 @@ jobs:
           chmod +x /usr/local/bin/appimagetool
       - name: .AppImage
         run: bash packaging/linux/appimage.sh "${{ needs.version.outputs.version }}" dist
+      - name: Server .tar.gz, .deb and .AppImage
+        env:
+          ENGINE: docker
+        run: bash packaging/server/linux.sh "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-linux
@@ -107,6 +119,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
+      - name: Release version
+        shell: bash
+        run: bash ci/release/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -120,6 +135,12 @@ jobs:
           ST: ${{ runner.temp }}/stage
           UNIVERSAL: "1"
         run: bash packaging/macos/build-dmg.sh "${{ needs.version.outputs.version }}"
+      - name: Server .dmg
+        env:
+          SRC: ${{ github.workspace }}
+          OUT: ${{ github.workspace }}/dist
+          ST: ${{ runner.temp }}/server-stage
+        run: bash packaging/server/macos.sh "${{ needs.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-macos
@@ -136,6 +157,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
+      - name: Release version
+        shell: bash
+        run: bash ci/release/set-version.sh "${{ needs.version.outputs.version }}"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -183,6 +207,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
+      - name: Release version
+        shell: bash
+        run: bash ci/release/set-version.sh "${{ needs.version.outputs.version }}"
       - name: Check prerequisites
         id: pre
         run: |

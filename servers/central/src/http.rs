@@ -262,7 +262,12 @@ pub async fn write_response<S: AsyncWrite + Unpin>(s: &mut S, r: &Response) -> s
         r.ctype,
         r.body.len()
     );
-    if r.ctype.starts_with("text/html") {
+    // a response with its own policy keeps only that one: browsers intersect them
+    let own_policy = r
+        .headers
+        .iter()
+        .any(|(k, _)| *k == "Content-Security-Policy");
+    if r.ctype.starts_with("text/html") && !own_policy {
         h.push_str(
             "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; \
              form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n",
@@ -320,5 +325,28 @@ mod tests {
         assert_eq!(read_request(&mut &chunked[..], ip).await.unwrap_err(), 400);
         let huge = vec![b'a'; MAX_HEAD + 10];
         assert_eq!(read_request(&mut &huge[..], ip).await.unwrap_err(), 431);
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    /// Browsers apply every policy sent: a second one blocked the console.
+    #[test]
+    fn a_single_content_security_policy() {
+        let mut own = Response::html(200, String::new());
+        own.headers
+            .push(("Content-Security-Policy", "default-src 'self'".into()));
+        for response in [own, Response::html(200, String::new())] {
+            let mut out = Vec::new();
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(write_response(&mut out, &response))
+                .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.matches("Content-Security-Policy:").count(), 1);
+        }
     }
 }

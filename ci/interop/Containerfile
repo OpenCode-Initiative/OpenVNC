@@ -1,4 +1,4 @@
-# Interop: TigerVNC vncviewer against openvnc-server, and the OpenVNC
+# Interop: TigerVNC vncviewer against openvnc-host, and the OpenVNC
 # client against Xvnc (Tight, Cursor, ExtendedDesktopSize), all on Xvfb.
 FROM docker.io/library/rust:1
 RUN apt-get update && apt-get install -y --no-install-recommends \
