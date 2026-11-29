@@ -184,8 +184,10 @@ The native protocol listens by default on the VNC port + 1 (5901).
   Config). In the client, type it instead of the address, or use **Computers on
   this network**. It is found by UDP broadcast (port 5902), so it does not cross
   VPNs or subnets; the ID is not a password. `discovery = false` turns it off.
-- **Logs**: the client keeps its own activity of today and yesterday (side menu,
-  **Activity log**); older days are deleted at 00:00 or when the app opens.
+- **Logs**: the client keeps its own activity for 7 days, or records nothing if
+  turned off (side menu, **Activity log**, which also exports and clears it);
+  older days are deleted at 00:00 or when the app opens. For longer retention,
+  use the management server.
   The server keeps its audit for 24 hours by default, up to 90 days
   (`log_keep_days`, or the **Logs** screen of OpenVNC Config), and permanently
   deletes older events.

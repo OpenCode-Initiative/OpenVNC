@@ -1,0 +1,7 @@
+Template: openvnc/firewall
+Type: boolean
+Default: false
+Description: Allow OpenVNC through the firewall?
+ Other computers on private networks need ports 5900 and 5901 (TCP), 5901 and
+ 5902 (UDP) to connect to this computer and to find it. Answer no to keep the
+ firewall as it is.

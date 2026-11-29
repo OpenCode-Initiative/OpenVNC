@@ -104,7 +104,11 @@ pub fn default_path() -> Option<PathBuf> {
 
 /// Suggested export file (Downloads folder).
 pub fn export_path() -> String {
-    let name = "openvnc-connections.json";
+    download_path("openvnc-connections.json")
+}
+
+/// A file in the Downloads folder of this device.
+pub fn download_path(name: &str) -> String {
     if cfg!(target_os = "android") {
         return format!("/storage/emulated/0/Download/{name}");
     }

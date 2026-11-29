@@ -36,8 +36,12 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: OpenCode Initiative
-Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1
+Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, debconf | debconf-2.0
 Description: OpenVNC, VNC-compatible remote access
  OpenVNC client, server and configuration tool.
 C
+cp packaging/linux/deb/templates packaging/linux/deb/config packaging/linux/deb/postinst \
+  packaging/linux/deb/postrm "$P/DEBIAN/"
+chmod 644 "$P/DEBIAN/templates"
+chmod 755 "$P/DEBIAN/config" "$P/DEBIAN/postinst" "$P/DEBIAN/postrm"
 dpkg-deb --root-owner-group --build "$P" "/out/openvnc_${VER}_amd64.deb"

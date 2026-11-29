@@ -951,7 +951,7 @@ fn firewall(port: u16, lan_only: bool) -> anyhow::Result<()> {
     };
     let np = port + 1;
     let script = format!(
-        "Get-NetFirewallRule -DisplayName '{RULE}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+        "Get-NetFirewallRule -DisplayName '{RULE}','{RULE} (QUIC)','{RULE} (discovery)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
          New-NetFirewallRule -DisplayName '{RULE}' -Direction Inbound -Action Allow -Protocol TCP \
            -LocalPort {port},{np} -Program '{exe}' -Profile {profile} {remote} | Out-Null; \
          New-NetFirewallRule -DisplayName '{RULE} (QUIC)' -Direction Inbound -Action Allow -Protocol UDP \

@@ -47,6 +47,8 @@ Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tas
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "firewall"; Description: "Allow OpenVNC Host through the Windows Firewall (needed to connect to this computer and to find it on the network)"; GroupDescription: "Network access:"
+Name: "firewall\public"; Description: "Also on networks that Windows marks as public"; Flags: unchecked
 
 [Run]
 Filename: "{app}\openvnc-config.exe"; Description: "Configure the server now (wizard)"; Flags: postinstall nowait skipifsilent; Check: Unconfigured
@@ -148,6 +150,10 @@ begin
   WizardForm.StatusLabel.Caption := 'Configuring the host...';
   Script := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup.ps1') +
     '" -Install -Dir "' + ExpandConstant('{app}') + '"';
+  if not WizardIsTaskSelected('firewall') then
+    Script := Script + ' -NoFirewall'
+  else if WizardIsTaskSelected('firewall\public') then
+    Script := Script + ' -PublicNetworks';
   Config := ExpandConstant('{commonappdata}\OpenVNC\openvnc.toml');
   Ok := RunOk('powershell.exe', Script);
   // unattended configuration, then the firewall and the service follow it

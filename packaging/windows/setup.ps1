@@ -15,6 +15,10 @@ param(
     [switch]$Uninstall,
     # recreates the firewall rules from the configuration (unattended setup)
     [switch]$ApplyRules,
+    # the user did not allow the installer to change the firewall
+    [switch]$NoFirewall,
+    # also on networks Windows marks as public (still limited to the allowed addresses)
+    [switch]$PublicNetworks,
     [string]$Dir = "$env:ProgramFiles\OpenVNC",
     [int]$Port = 5900
 )
@@ -26,6 +30,8 @@ $Cred = Join-Path $Data 'credenciais.txt'
 $Task = 'OpenVNC Server'   # scheduled task from previous versions
 $Svc = 'OpenVNCServer'
 $Rule = 'OpenVNC Server'
+# exact names: "OpenVNC Server*" would also match the management server's rule
+$RuleNames = @($Rule, "$Rule (QUIC)", "$Rule (discovery)")
 
 # UTF-8 without BOM (Windows PowerShell 5.1 writes a BOM, which TOML rejects)
 function Write-Utf8([string]$Path, [Parameter(ValueFromPipeline)][string]$Text) {
@@ -39,7 +45,7 @@ if ($Uninstall) {
     }
     Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
     Get-Process openvnc-host -ErrorAction SilentlyContinue | Stop-Process -Force
-    Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -DisplayName $RuleNames -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     exit 0
 }
 if (-not $Install) { throw 'use -Install or -Uninstall' }
@@ -80,30 +86,50 @@ if (-not (Select-String -Path $Config -Pattern '^\s*view_only\s*=' -Quiet)) {
 $env:OPENVNC_SERVER_DIR = $State
 & $server --config $Config fingerprint | Out-Null
 
-# initial rules (local network only) until the wizard has run; after
-# it, the chosen rules are kept
-$SetupDone = Select-String -Path $Config -Pattern '^\s*setup_done\s*=\s*true' -Quiet
-$Remote = @('LocalSubnet')
-if ($ApplyRules) {
-    $text = Get-Content $Config -Raw
-    if ($text -match '(?m)^\s*listen\s*=\s*"[^"]*:(\d+)"') { $Port = [int]$Matches[1]; $Native = $Port + 1 }
-    if ($text -match '(?s)allowed_networks\s*=\s*\[(.*?)\]') {
-        $nets = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
-        if ($nets.Count) { $Remote = $nets }
-    }
-}
-if (-not $SetupDone -or $ApplyRules) {
-    Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Protocol TCP `
-        -LocalPort $Port, $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress $Remote | Out-Null
-    New-NetFirewallRule -DisplayName "$Rule (QUIC)" -Direction Inbound -Action Allow -Protocol UDP `
-        -LocalPort $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress $Remote | Out-Null
+# firewall: initial rules for the local network until the wizard has run.
+# After it, the chosen rules are kept, but repointed to the current program
+# (the host was renamed, and old rules blocked every connection).
+function Add-DiscoveryRule([string[]]$Profiles) {
     # answers searches for this computer's ID
     New-NetFirewallRule -DisplayName "$Rule (discovery)" -Direction Inbound -Action Allow -Protocol UDP `
-        -LocalPort 5902 -Program $server -Profile Private, Domain `
-        -RemoteAddress $Remote | Out-Null
+        -LocalPort 5902 -Program $server -Profile $Profiles -RemoteAddress LocalSubnet | Out-Null
+}
+
+$SetupDone = Select-String -Path $Config -Pattern '^\s*setup_done\s*=\s*true' -Quiet
+if (-not $NoFirewall) {
+    $Remote = @('LocalSubnet')
+    $Profiles = @('Private', 'Domain')
+    $text = Get-Content $Config -Raw
+    if ($ApplyRules -or $SetupDone) {
+        if ($text -match '(?m)^\s*listen\s*=\s*"[^"]*:(\d+)"') { $Port = [int]$Matches[1]; $Native = $Port + 1 }
+        if ($text -match '(?m)^\s*lan_only\s*=\s*false') { $Profiles = @('Any') }
+        if ($text -match '(?s)allowed_networks\s*=\s*\[(.*?)\]') {
+            $nets = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+            if ($nets.Count) { $Remote = $nets }
+        }
+    }
+    if ($PublicNetworks) { $Profiles = @('Any') }
+
+    $current = Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($SetupDone -and -not $ApplyRules -and $current) {
+        Get-NetFirewallRule -DisplayName $RuleNames -ErrorAction SilentlyContinue |
+            Set-NetFirewallRule -Program $server
+        if (-not (Get-NetFirewallRule -DisplayName "$Rule (discovery)" -ErrorAction SilentlyContinue)) {
+            Add-DiscoveryRule @("$($current.Profile)" -split ',\s*')
+        }
+        if ($PublicNetworks) {
+            Get-NetFirewallRule -DisplayName $RuleNames | Set-NetFirewallRule -Profile Any
+        }
+    } else {
+        Get-NetFirewallRule -DisplayName $RuleNames -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Protocol TCP `
+            -LocalPort $Port, $Native -Program $server -Profile $Profiles `
+            -RemoteAddress $Remote | Out-Null
+        New-NetFirewallRule -DisplayName "$Rule (QUIC)" -Direction Inbound -Action Allow -Protocol UDP `
+            -LocalPort $Native -Program $server -Profile $Profiles `
+            -RemoteAddress $Remote | Out-Null
+        Add-DiscoveryRule $Profiles
+    }
 }
 
 # previous versions started the server through a scheduled task at logon
