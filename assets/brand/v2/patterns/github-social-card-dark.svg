@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640"><defs>
+<pattern id="p" width="96" height="96" patternUnits="userSpaceOnUse"><rect x="20" y="28" width="40" height="28" rx="6" fill="none" stroke="#fff" stroke-opacity="0.06" stroke-width="2.5"/><rect x="32" y="40" width="40" height="28" rx="6" fill="none" stroke="#fff" stroke-opacity="0.035" stroke-width="2.5"/></pattern>
+<radialGradient id="g" cx=".5" cy="0" r=".9"><stop offset="0" stop-color="#1E6BFF" stop-opacity="0.35"/><stop offset="1" stop-color="#1E6BFF" stop-opacity="0"/></radialGradient></defs>
+<rect width="1280" height="640" fill="#0B1220"/><rect width="1280" height="640" fill="url(#p)"/><rect width="1280" height="640" fill="url(#g)"/>
+<g transform="translate(386 110) scale(1.1)"><defs><linearGradient id="bgc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1E6BFF"/><stop offset="1" stop-color="#0A2A6B"/></linearGradient>
+<linearGradient id="hlc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+<rect width="120" height="120" rx="28" fill="url(#bgc)"/><rect width="120" height="120" rx="28" fill="url(#hlc)"/>
+<rect x="40" y="24" width="56" height="40" rx="7" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="6"/>
+<rect x="24" y="42" width="60" height="42" rx="8" fill="#0B2A66" stroke="#fff" stroke-width="6"/>
+<path d="M54 84v10M40 96h28" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+<path d="M46 49v23l6-5.5 4.2 9 4-1.9-4.2-8.8H64z" fill="#5EE1FF" stroke="#0B2A66" stroke-width="1.5"/><text x="144" y="84" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="68" font-weight="700" letter-spacing="-2.2"><tspan fill="#fff">Open</tspan><tspan fill="#4D8DFF" font-weight="800">VNC</tspan></text></g>
+<text x="640" y="380" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="54" font-weight="700" letter-spacing="-1.4" fill="#FFFFFF">Secure Remote Access</text>
+<text x="640" y="440" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="28" font-weight="400" fill="#A9B6CC">Open-source remote desktop for organizations.</text>
+<text x="640" y="482" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="28" font-weight="400" fill="#A9B6CC">End-to-end encrypted, self-hosted, Active Directory ready.</text>
+<rect x="0" y="626" width="1280" height="14" fill="#1E6BFF"/><rect x="0" y="626" width="320" height="14" fill="#5EE1FF"/></svg>
