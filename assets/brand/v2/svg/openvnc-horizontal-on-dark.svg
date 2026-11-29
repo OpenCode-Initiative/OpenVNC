@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 120" width="520" height="120"><defs><linearGradient id="bgopenvnc-horizontal-on-dark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1E6BFF"/><stop offset="1" stop-color="#0A2A6B"/></linearGradient>
+<linearGradient id="hlopenvnc-horizontal-on-dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+<rect width="120" height="120" rx="28" fill="url(#bgopenvnc-horizontal-on-dark)"/><rect width="120" height="120" rx="28" fill="url(#hlopenvnc-horizontal-on-dark)"/>
+<rect x="40" y="24" width="56" height="40" rx="7" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="6"/>
+<rect x="24" y="42" width="60" height="42" rx="8" fill="#0B2A66" stroke="#fff" stroke-width="6"/>
+<path d="M54 84v10M40 96h28" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+<path d="M46 49v23l6-5.5 4.2 9 4-1.9-4.2-8.8H64z" fill="#5EE1FF" stroke="#0B2A66" stroke-width="1.5"/><text x="144" y="84" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="68" font-weight="700" letter-spacing="-2.2"><tspan fill="#fff">Open</tspan><tspan fill="#4D8DFF" font-weight="800">VNC</tspan></text><text x="147" y="112" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="4.6" fill="#fff" fill-opacity=".6">SECURE REMOTE ACCESS</text></svg>

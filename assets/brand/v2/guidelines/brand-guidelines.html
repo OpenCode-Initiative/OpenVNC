@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenVNC Brand Guidelines</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  :root {
+    --navy: #0B1B3A; --blue: #1E6BFF; --blue-light: #4D8DFF; --deep: #0A2A6B;
+    --cyan: #5EE1FF; --ink: #0B1220; --slate: #5B6B85; --mist: #EEF3FB;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: Inter, "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: var(--navy); background: #fff; }
+  .slide { width: 1280px; height: 720px; padding: 64px 80px; position: relative; overflow: hidden; page-break-after: always; break-after: page; }
+  .slide.dark { background: var(--ink); color: #fff; }
+  .slide.mist { background: var(--mist); }
+  .kicker { font-size: 13px; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; color: var(--blue); margin-bottom: 14px; }
+  .dark .kicker { color: var(--blue-light); }
+  h1 { font-size: 64px; font-weight: 800; letter-spacing: -.03em; line-height: 1.02; }
+  h2 { font-size: 44px; font-weight: 800; letter-spacing: -.025em; line-height: 1.08; margin-bottom: 18px; }
+  h3 { font-size: 18px; font-weight: 700; margin-bottom: 6px; }
+  p, li { font-size: 17px; line-height: 1.55; color: var(--slate); }
+  .dark p, .dark li { color: #A9B6CC; }
+  .foot { position: absolute; left: 80px; right: 80px; bottom: 32px; display: flex; justify-content: space-between; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--slate); }
+  .dark .foot { color: #6C7A93; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .card { border-radius: 18px; padding: 28px; display: flex; align-items: center; justify-content: center; min-height: 170px; }
+  .card.l { background: #fff; border: 1px solid #DCE3EF; }
+  .card.d { background: var(--ink); }
+  .card.b { background: linear-gradient(135deg, var(--blue), var(--deep)); }
+  .card.m { background: var(--mist); }
+  .cap { font-size: 13px; color: var(--slate); margin-top: 10px; }
+  .sw { border-radius: 16px; height: 150px; padding: 16px; display: flex; flex-direction: column; justify-content: flex-end; font-size: 13px; font-weight: 600; }
+  .sw b { font-size: 16px; display: block; margin-bottom: 2px; }
+  .cover-bg { position: absolute; inset: 0; background-image: url(../patterns/pattern-screens-dark.svg); background-size: cover; }
+  .dont { position: relative; }
+  .dont::after { content: ""; position: absolute; top: 12px; right: 12px; width: 26px; height: 26px; border-radius: 50%; background: #E5484D url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 26"><path d="M8 8l10 10M18 8L8 18" stroke="white" stroke-width="2.6" stroke-linecap="round"/></svg>'); }
+  .type-row { display: flex; align-items: baseline; gap: 28px; border-bottom: 1px solid #DCE3EF; padding: 14px 0; }
+  .type-row span { font-size: 13px; color: var(--slate); width: 170px; flex: none; }
+  ul { padding-left: 20px; }
+</style>
+</head>
+<body>
+
+<!-- 1. Cover -->
+<section class="slide dark">
+  <div class="cover-bg"></div>
+  <div style="position:relative;height:100%;display:flex;flex-direction:column;justify-content:center">
+    <img src="../svg/openvnc-horizontal-on-dark.svg" style="width:620px">
+    <h1 style="margin-top:56px;font-size:40px;font-weight:700;color:#fff">Brand Guidelines</h1>
+    <p style="margin-top:8px">Version 2.0 · Logo, color, typography, patterns and usage</p>
+  </div>
+  <div class="foot" style="position:absolute"><span>OpenCode Initiative</span><span>2026</span></div>
+</section>
+
+<!-- 2. Brand idea -->
+<section class="slide">
+  <div class="grid2">
+    <div>
+      <div class="kicker">01 · Brand study</div>
+      <h2>Open, secure,<br>always within reach.</h2>
+      <p>OpenVNC is open-source remote access built for organizations. The brand should feel like infrastructure people trust: calm, precise and quietly confident, never flashy.</p>
+      <ul style="margin-top:20px">
+        <li><b style="color:var(--navy)">Trustworthy</b> — deep navy grounds every layout.</li>
+        <li><b style="color:var(--navy)">Connected</b> — two screens, one session.</li>
+        <li><b style="color:var(--navy)">Open</b> — clear geometry, nothing hidden.</li>
+        <li><b style="color:var(--navy)">Precise</b> — the cursor is the moment of control.</li>
+      </ul>
+    </div>
+    <div class="card b" style="min-height:420px"><img src="../svg/openvnc-icon.svg" style="width:240px;filter:drop-shadow(0 20px 40px #0006)"></div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>02</span></div>
+</section>
+
+<!-- 3. Symbol anatomy -->
+<section class="slide mist">
+  <div class="kicker">02 · The symbol</div>
+  <h2>Anatomy of the icon</h2>
+  <div class="grid2" style="grid-template-columns:420px 1fr">
+    <div class="card l" style="min-height:400px"><img src="../svg/openvnc-icon.svg" style="width:300px"></div>
+    <div>
+      <h3>1 · Rounded tile</h3><p>A 120-unit square with a 28-unit corner radius and a blue-to-deep diagonal gradient. It gives the mark a solid, app-ready silhouette.</p><br>
+      <h3>2 · Remote screen</h3><p>The rear outline, at 45% opacity, is the machine you reach.</p><br>
+      <h3>3 · Local screen</h3><p>The front monitor, solid white, is where you sit.</p><br>
+      <h3>4 · Cursor</h3><p>Cyan #5EE1FF: the single accent that signals live control. It is never recolored.</p>
+    </div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>03</span></div>
+</section>
+
+<!-- 4. Logo variations -->
+<section class="slide">
+  <div class="kicker">03 · Logo</div>
+  <h2>Primary lockups</h2>
+  <div class="grid2" style="gap:24px">
+    <div><div class="card l"><img src="../svg/openvnc-horizontal-on-light.svg" style="width:440px"></div><div class="cap">Horizontal · on light backgrounds (primary)</div></div>
+    <div><div class="card d"><img src="../svg/openvnc-horizontal-on-dark.svg" style="width:440px"></div><div class="cap">Horizontal · on dark backgrounds</div></div>
+    <div><div class="card l" style="min-height:230px"><img src="../svg/openvnc-stacked-on-light.svg" style="width:230px"></div><div class="cap">Stacked · square spaces, splash screens</div></div>
+    <div><div class="card d" style="min-height:230px"><img src="../svg/openvnc-stacked-on-dark.svg" style="width:230px"></div><div class="cap">Stacked · on dark backgrounds</div></div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>04</span></div>
+</section>
+
+<!-- 5. Secondary versions -->
+<section class="slide">
+  <div class="kicker">03 · Logo</div>
+  <h2>Secondary versions</h2>
+  <div class="grid3">
+    <div><div class="card l"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:300px"></div><div class="cap">Without tagline · small sizes, UI headers</div></div>
+    <div><div class="card l"><img src="../svg/openvnc-horizontal-mono-black.svg" style="width:300px"></div><div class="cap">Mono black · print, fax, engraving</div></div>
+    <div><div class="card b"><img src="../svg/openvnc-horizontal-mono-white.svg" style="width:300px"></div><div class="cap">Mono white · on photos or brand blue</div></div>
+    <div><div class="card m"><img src="../svg/openvnc-icon.svg" style="width:110px"></div><div class="cap">Icon · app, favicon, avatar</div></div>
+    <div><div class="card l"><img src="../svg/openvnc-icon-mono-black.svg" style="width:110px"></div><div class="cap">Icon mono black</div></div>
+    <div><div class="card d"><img src="../svg/openvnc-icon-mono-white.svg" style="width:110px"></div><div class="cap">Icon mono white</div></div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>05</span></div>
+</section>
+
+<!-- 6. Clear space -->
+<section class="slide mist">
+  <div class="grid2">
+    <div>
+      <div class="kicker">04 · Clear space &amp; size</div>
+      <h2>Give it room</h2>
+      <p>Keep a clear space equal to <b style="color:var(--navy)">X</b>, half the icon height, on every side. No text, edge or graphic may enter it.</p><br>
+      <h3>Minimum sizes</h3>
+      <ul>
+        <li>Horizontal logo: 140 px / 35 mm wide</li>
+        <li>Horizontal without tagline: 100 px / 25 mm</li>
+        <li>Icon: 16 px / 5 mm</li>
+        <li>Below 240 px wide, drop the tagline.</li>
+      </ul>
+    </div>
+    <div class="card l" style="min-height:360px;padding:0">
+      <div style="position:relative;padding:60px;outline:2px dashed var(--blue);outline-offset:-30px">
+        <img src="../svg/openvnc-horizontal-on-light.svg" style="width:420px;display:block">
+        <span style="position:absolute;top:8px;left:50%;font-weight:800;color:var(--blue)">X</span>
+        <span style="position:absolute;left:10px;top:45%;font-weight:800;color:var(--blue)">X</span>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>06</span></div>
+</section>
+
+<!-- 7. Colors -->
+<section class="slide">
+  <div class="kicker">05 · Color</div>
+  <h2>Color palette</h2>
+  <div class="grid3" style="grid-template-columns:repeat(4,1fr);gap:18px">
+    <div class="sw" style="background:#1E6BFF;color:#fff"><b>Signal Blue</b>#1E6BFF · RGB 30 107 255<br>Primary accent, links, CTAs</div>
+    <div class="sw" style="background:#0B1B3A;color:#fff"><b>Navy</b>#0B1B3A · RGB 11 27 58<br>Wordmark, headings</div>
+    <div class="sw" style="background:#0A2A6B;color:#fff"><b>Deep Blue</b>#0A2A6B · RGB 10 42 107<br>Gradient end, surfaces</div>
+    <div class="sw" style="background:#5EE1FF;color:#0B1B3A"><b>Cursor Cyan</b>#5EE1FF · RGB 94 225 255<br>Highlight, use sparingly</div>
+    <div class="sw" style="background:#0B1220;color:#fff"><b>Ink</b>#0B1220 · RGB 11 18 32<br>Dark backgrounds</div>
+    <div class="sw" style="background:#4D8DFF;color:#fff"><b>Blue Light</b>#4D8DFF · RGB 77 141 255<br>Accent on dark</div>
+    <div class="sw" style="background:#5B6B85;color:#fff"><b>Slate</b>#5B6B85 · RGB 91 107 133<br>Body text, captions</div>
+    <div class="sw" style="background:#EEF3FB;color:#0B1B3A"><b>Mist</b>#EEF3FB · RGB 238 243 251<br>Light surfaces</div>
+  </div>
+  <p style="margin-top:22px">Suggested proportion: 60% white or Ink · 25% Navy · 12% Signal Blue · 3% Cursor Cyan. Brand gradient: Signal Blue → Deep Blue, at 135°.</p>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>07</span></div>
+</section>
+
+<!-- 8. Typography -->
+<section class="slide">
+  <div class="kicker">06 · Typography</div>
+  <h2>Inter, everywhere</h2>
+  <p style="margin-bottom:16px">Inter is free (SIL Open Font License), highly legible on screens and ships with a full weight range. Fallback: Segoe UI, Helvetica Neue, Arial.</p>
+  <div class="type-row"><span>Display · ExtraBold 800 · −3%</span><div style="font-size:52px;font-weight:800;letter-spacing:-.03em">Remote access, simplified.</div></div>
+  <div class="type-row"><span>Heading · Bold 700 · −2%</span><div style="font-size:30px;font-weight:700;letter-spacing:-.02em">Connect to any desktop in seconds</div></div>
+  <div class="type-row"><span>Body · Regular 400 · 17/26</span><div style="font-size:17px;color:var(--slate)">End-to-end encrypted sessions, Active Directory login and full audit logs, all open source.</div></div>
+  <div class="type-row"><span>Label · SemiBold 600 · +30%</span><div style="font-size:13px;font-weight:600;letter-spacing:.3em;color:var(--blue)">SECURE REMOTE ACCESS</div></div>
+  <div class="type-row" style="border:0"><span>Code · JetBrains Mono</span><div style="font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;font-size:16px">openvnc connect --host srv-01</div></div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>08</span></div>
+</section>
+
+<!-- 9. Patterns -->
+<section class="slide dark">
+  <div class="kicker">07 · Patterns</div>
+  <h2>Graphic patterns</h2>
+  <div class="grid3">
+    <div><div class="card" style="background:url(../patterns/pattern-screens-dark.svg) center/cover;min-height:180px"></div><div class="cap">Screens · dark</div></div>
+    <div><div class="card" style="background:url(../patterns/pattern-screens-light.svg) center/cover;min-height:180px"></div><div class="cap">Screens · light</div></div>
+    <div><div class="card" style="background:url(../patterns/pattern-signal-blue.svg) center/cover;min-height:180px"></div><div class="cap">Signal · brand blue</div></div>
+    <div><div class="card" style="background:url(../patterns/pattern-dots-dark.svg) center/cover;min-height:180px"></div><div class="cap">Dot grid · dark</div></div>
+    <div><div class="card" style="background:url(../patterns/pattern-dots-light.svg) center/cover;min-height:180px"></div><div class="cap">Dot grid · light</div></div>
+    <div style="display:flex;align-items:center"><p>Use patterns as backgrounds for covers, slides, banners and the website hero. Keep them behind content and never compete with the logo.</p></div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>09</span></div>
+</section>
+
+<!-- 10. Don'ts -->
+<section class="slide">
+  <div class="kicker">08 · Misuse</div>
+  <h2>What not to do</h2>
+  <div class="grid3" style="grid-template-columns:repeat(4,1fr);gap:18px">
+    <div><div class="card l dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px;transform:scaleX(1.4) scaleY(.8)"></div><div class="cap">Don't stretch or squash</div></div>
+    <div><div class="card l dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px;filter:hue-rotate(140deg)"></div><div class="cap">Don't change the colors</div></div>
+    <div><div class="card l dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px;transform:rotate(-12deg)"></div><div class="cap">Don't rotate</div></div>
+    <div><div class="card d dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px"></div><div class="cap">Don't use the light version on dark</div></div>
+    <div><div class="card l dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px;filter:drop-shadow(6px 6px 4px #000a)"></div><div class="cap">Don't add effects or shadows</div></div>
+    <div><div class="card dont" style="min-height:140px;background:url(../patterns/pattern-dots-light.svg) center/cover,linear-gradient(90deg,#ff7a00,#e5484d)"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px"></div><div class="cap">Don't place on busy backgrounds</div></div>
+    <div><div class="card l dont" style="min-height:140px"><img src="../svg/openvnc-horizontal-notag-on-light.svg" style="width:220px;opacity:.35"></div><div class="cap">Don't reduce the opacity</div></div>
+    <div><div class="card l dont" style="min-height:140px;font-size:34px;font-weight:300;font-family:Georgia,serif">OpenVNC</div><div class="cap">Don't retype in another font</div></div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>10</span></div>
+</section>
+
+<!-- 11. Applications -->
+<section class="slide mist">
+  <div class="kicker">09 · Applications</div>
+  <h2>In use</h2>
+  <div class="grid2" style="grid-template-columns:1.4fr 1fr;gap:28px;align-items:start">
+    <div>
+      <img src="../patterns/og-image-1200x630.png" style="width:100%;border-radius:14px;box-shadow:0 12px 30px #0B1B3A33">
+      <div class="cap">Social / Open Graph image · 1200×630</div>
+    </div>
+    <div>
+      <div style="background:#fff;border-radius:14px;box-shadow:0 12px 30px #0B1B3A22;overflow:hidden">
+        <div style="background:var(--ink);height:44px;display:flex;align-items:center;padding:0 16px;gap:10px"><img src="../svg/openvnc-icon.svg" style="width:22px"><span style="color:#fff;font-weight:700;font-size:14px">OpenVNC Central</span></div>
+        <div style="padding:20px"><div style="font-weight:700;font-size:18px">Connected devices</div><div style="margin-top:12px;height:10px;width:70%;background:#DCE3EF;border-radius:5px"></div><div style="margin-top:8px;height:10px;width:50%;background:#DCE3EF;border-radius:5px"></div>
+          <div style="margin-top:18px;display:inline-block;background:var(--blue);color:#fff;font-weight:600;font-size:14px;padding:10px 18px;border-radius:10px">Connect</div></div>
+      </div>
+      <div class="cap">Product UI · app header</div>
+      <div style="display:flex;gap:16px;margin-top:18px;align-items:end">
+        <img src="../svg/openvnc-icon.svg" style="width:72px"><img src="../svg/openvnc-icon.svg" style="width:40px"><img src="../svg/openvnc-icon.svg" style="width:20px">
+      </div>
+      <div class="cap">App icon and favicon</div>
+    </div>
+  </div>
+  <div class="foot"><span>OpenVNC Brand Guidelines</span><span>11</span></div>
+</section>
+
+<!-- 12. Back cover -->
+<section class="slide dark" style="display:flex;align-items:center;justify-content:center">
+  <div class="cover-bg" style="background-image:url(../patterns/pattern-signal-blue.svg)"></div>
+  <div style="position:relative;text-align:center">
+    <img src="../svg/openvnc-stacked-on-dark.svg" style="width:360px">
+    <p style="margin-top:28px;color:#C9D6EE">Files: svg/ · png/ · patterns/ · colors.json</p>
+  </div>
+</section>
+
+</body>
+</html>
