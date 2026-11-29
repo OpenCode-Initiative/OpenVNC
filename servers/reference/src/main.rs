@@ -1507,6 +1507,8 @@ mod tests {
             .unwrap()
             .port();
         let mut cfg = tls_cfg(dir.path());
+        // like an installed host: with control, so monitors are announced
+        cfg.view_only = false;
         cfg.native_listen = Some(([127, 0, 0, 1], port).into());
         let fp = identity(&cfg).unwrap().fingerprint();
         start(cfg, Some("test")).await;
@@ -1534,11 +1536,19 @@ mod tests {
             (c.framebuffer().width(), c.framebuffer().height()),
             (64, 48)
         );
-        let ev = tokio::time::timeout(std::time::Duration::from_secs(5), c.next_event())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(ev, NativeEvent::Frame(ref r) if !r.is_empty()));
+        // the monitors are announced and the first frame arrives
+        let (mut screens, mut frame) = (false, false);
+        while !(screens && frame) {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), c.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+            match ev {
+                NativeEvent::ScreenInfo { .. } => screens = true,
+                NativeEvent::Frame(r) => frame |= !r.is_empty(),
+                _ => {}
+            }
+        }
         assert!(c.framebuffer().data().iter().any(|&b| b != 0));
         c.send_input(openvnc_protocol::Input::Pointer {
             x: 1,

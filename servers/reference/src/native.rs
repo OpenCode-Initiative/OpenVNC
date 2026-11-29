@@ -738,10 +738,9 @@ async fn session(
     let mut screens = caps
         .contains(&capability::SCREEN_SELECT)
         .then(|| sh.screens.info.clone());
-    if let Some(rx) = &mut screens {
-        let (index, count) = *rx.borrow_and_update();
-        ctrl.send(Message::ScreenInfo { index, count }).await?;
-    }
+    // announced after the first DISPLAY_INFO: clients expect it right after
+    // AUTH_RESULT
+    let mut announced = false;
     let zlib = caps.contains(&capability::TILE_ZLIB);
     let mut video = Video::new(caps.contains(&capability::VIDEO_H264));
     let mut frames = sh.frames.clone();
@@ -762,6 +761,11 @@ async fn session(
                         name: sh.cfg.name.clone(),
                     })
                     .await?;
+                    if let Some(rx) = screens.as_mut().filter(|_| !announced) {
+                        let (index, count) = *rx.borrow_and_update();
+                        ctrl.send(Message::ScreenInfo { index, count }).await?;
+                        announced = true;
+                    }
                 }
                 let rects = match (&sent, resized) {
                     (Some(old), false) => diff::dirty_tiles(&old.fb, &cur.fb),
