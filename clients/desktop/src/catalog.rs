@@ -1,17 +1,22 @@
 //! Saved connections (client catalog).
 //!
 //! Stored as JSON in the config folder (`catalog.json`, next to
-//! `known_hosts`). The password only exists in this local file: on Windows it is
-//! encrypted with the user's DPAPI; on other systems the file is 0600
-//! (on Android, the app's private folder). Exporting and syncing with the
-//! central server never carry the password.
+//! `known_hosts`). The password only exists in this local file, protected as
+//! described in `secret` (encrypted on Windows and Android, a 0600 file
+//! elsewhere). Exporting and syncing with the central server never carry the
+//! password.
 
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use super::secret;
+
 /// Maximum number of saved connections.
 pub const MAX: usize = 500;
+
+/// Error of a save that had to leave a password out.
+pub const NOT_ENCRYPTED: &str = "the password could not be encrypted and was not stored";
 
 /// A saved connection.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -127,24 +132,39 @@ pub fn load() -> Vec<Entry> {
         return Vec::new();
     };
     let list = v.get("entries").and_then(Value::as_array);
-    list.into_iter()
+    let mut legacy = false;
+    let entries: Vec<Entry> = list
+        .into_iter()
         .flatten()
         .take(MAX)
         .filter_map(|j| {
             let mut e = Entry::from_json(j)?;
-            if let Some(h) = j.get("password_dpapi").and_then(Value::as_str) {
-                e.password = secret::open(h).unwrap_or_default();
-            } else if let Some(pw) = j.get("password").and_then(Value::as_str) {
-                e.password = pw.to_owned();
-            }
+            legacy |= secret::is_legacy_plain(j);
+            e.password = secret::read(j);
             Some(e)
         })
-        .collect()
+        .collect();
+    // encrypt passwords that an older version stored in plain text, but only if
+    // all of them can be encrypted, so that none is lost
+    let sealable = || {
+        entries
+            .iter()
+            .filter(|e| !e.password.is_empty())
+            .all(|e| secret::seal_into(&mut serde_json::Map::new(), &e.password))
+    };
+    if legacy && sealable() {
+        if let Err(e) = save(&entries) {
+            tracing::warn!("could not encrypt the stored passwords: {e:#}");
+        }
+    }
+    entries
 }
 
-/// Writes the local catalog, with the passwords.
+/// Writes the local catalog, with the passwords. Fails after writing if a
+/// password could not be encrypted (it is left out of the file).
 pub fn save(entries: &[Entry]) -> anyhow::Result<()> {
     let p = default_path().ok_or_else(|| anyhow::anyhow!("no config folder"))?;
+    let mut lost = false;
     let list: Vec<Value> = entries
         .iter()
         .take(MAX)
@@ -152,19 +172,26 @@ pub fn save(entries: &[Entry]) -> anyhow::Result<()> {
             let mut v = e.to_public();
             if !e.password.is_empty() {
                 if let Some(o) = v.as_object_mut() {
-                    secret::seal_into(o, &e.password);
+                    lost |= !secret::seal_into(o, &e.password);
                 }
             }
             v
         })
         .collect();
-    let body = serde_json::to_vec_pretty(&json!({"version": 1, "entries": list}))?;
+    write_file(&p, &json!({"version": 1, "entries": list}))?;
+    anyhow::ensure!(!lost, NOT_ENCRYPTED);
+    Ok(())
+}
+
+/// Replaces a private JSON file atomically, creating its folder.
+pub fn write_file(p: &std::path::Path, v: &Value) -> anyhow::Result<()> {
+    let body = serde_json::to_vec_pretty(v)?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
     let tmp = p.with_extension("tmp");
     write_private(&tmp, &body)?;
-    std::fs::rename(&tmp, &p)?;
+    std::fs::rename(&tmp, p)?;
     Ok(())
 }
 
@@ -239,100 +266,6 @@ pub fn replace_from_remote(list: &mut Vec<Entry>, remote: Vec<Entry>) {
             e.password = std::mem::take(&mut old[i].password);
         }
         list.push(e);
-    }
-}
-
-/// Stored password: the user's DPAPI on Windows, plain text in the private file
-/// elsewhere.
-mod secret {
-    use serde_json::{Map, Value};
-
-    #[cfg(windows)]
-    pub fn seal_into(o: &mut Map<String, Value>, pw: &str) {
-        match imp::crypt(pw.as_bytes(), true) {
-            Ok(b) => {
-                let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-                o.insert("password_dpapi".into(), Value::String(hex));
-            }
-            // without DPAPI the password is not written (never as plain text on Windows)
-            Err(e) => tracing::warn!("could not encrypt the password: {e}"),
-        }
-    }
-
-    #[cfg(not(windows))]
-    pub fn seal_into(o: &mut Map<String, Value>, pw: &str) {
-        o.insert("password".into(), Value::String(pw.to_owned()));
-    }
-
-    pub fn open(hex: &str) -> Option<String> {
-        let hex = hex.trim();
-        if hex.len() % 2 != 0 {
-            return None;
-        }
-        let raw = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-            .collect::<Option<Vec<u8>>>()?;
-        String::from_utf8(imp::crypt(&raw, false).ok()?).ok()
-    }
-
-    #[cfg(windows)]
-    #[allow(unsafe_code)]
-    mod imp {
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Cryptography::{
-            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-        };
-
-        /// Current user's DPAPI (only that user, on this machine, can open it).
-        pub fn crypt(data: &[u8], enc: bool) -> std::io::Result<Vec<u8>> {
-            let input = CRYPT_INTEGER_BLOB {
-                cbData: u32::try_from(data.len()).map_err(std::io::Error::other)?,
-                pbData: data.as_ptr().cast_mut(),
-            };
-            let mut out = CRYPT_INTEGER_BLOB {
-                cbData: 0,
-                pbData: std::ptr::null_mut(),
-            };
-            // SAFETY: blobs are valid during the call; the output is freed
-            // with LocalFree after being copied
-            unsafe {
-                let ok = if enc {
-                    CryptProtectData(
-                        &input,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        CRYPTPROTECT_UI_FORBIDDEN,
-                        &mut out,
-                    )
-                } else {
-                    CryptUnprotectData(
-                        &input,
-                        std::ptr::null_mut(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        CRYPTPROTECT_UI_FORBIDDEN,
-                        &mut out,
-                    )
-                };
-                if ok == 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-                LocalFree(out.pbData.cast());
-                Ok(v)
-            }
-        }
-    }
-
-    #[cfg(not(windows))]
-    mod imp {
-        pub fn crypt(_: &[u8], _: bool) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("DPAPI only exists on Windows"))
-        }
     }
 }
 

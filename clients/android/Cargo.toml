@@ -34,6 +34,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts", "android-native-activity"] }
+# Android Keystore (stored passwords)
+jni = "0.21"
+ndk-context = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts"] }
@@ -67,3 +70,15 @@ allow_backup = false
 # RDP does, including landscape in both directions
 config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
 orientation = "fullSensor"
+# one instance only: a second NativeActivity cannot run in the same process
+launch_mode = "singleTask"
+exported = true
+
+# the QR code of the connection sheet (openvnc://enroll?...)
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+
+[[package.metadata.android.application.activity.intent_filter.data]]
+scheme = "openvnc"
+host = "enroll"

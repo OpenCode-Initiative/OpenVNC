@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 use anyhow::Context as _;
 use eframe::egui;
@@ -49,7 +50,36 @@ fn cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
-/// Runs and returns stdout; on failure, an error with stderr.
+/// Meaning of the Windows error codes that sc.exe returns as its exit code.
+fn service_error(code: i32) -> &'static str {
+    match code {
+        2 | 3 => "the service executable was not found",
+        5 => "access denied (run as administrator)",
+        1053 => "the service did not respond to the start request in time",
+        1056 => "the service is already running",
+        1058 => "the service is disabled",
+        1060 => "the service is not installed",
+        1062 => "the service is not running",
+        1069 => "the service could not log on",
+        1072 => "the service is marked for deletion (restart Windows)",
+        _ => "the service manager rejected the request",
+    }
+}
+
+/// Error text of a failed command. Windows tools print localized text in the
+/// OEM code page, so only the output of our own server is shown.
+fn command_error(program: &str, code: Option<i32>, output: &[u8]) -> String {
+    let code_text = code.map_or_else(|| "unknown".into(), |c| c.to_string());
+    match (program, code) {
+        ("openvnc-server", _) if !output.trim_ascii().is_empty() => {
+            String::from_utf8_lossy(output).trim().to_string()
+        }
+        ("sc", Some(c)) => format!("Windows error {c}: {}", service_error(c)),
+        _ => format!("{program} failed with exit code {code_text}"),
+    }
+}
+
+/// Runs and returns stdout; on failure, an error in English.
 fn run(c: &mut Command, stdin: Option<&str>) -> anyhow::Result<String> {
     use std::io::Write as _;
     let mut child = c
@@ -66,13 +96,14 @@ fn run(c: &mut Command, stdin: Option<&str>) -> anyhow::Result<String> {
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
-        // sc.exe reports its errors on stdout
-        let err = if out.stderr.trim_ascii().is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        };
-        anyhow::bail!("{}", String::from_utf8_lossy(err).trim());
+        let program = Path::new(c.get_program())
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        anyhow::bail!(
+            "{}",
+            command_error(&program, out.status.code(), &out.stderr)
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -226,10 +257,44 @@ fn restart_server() -> anyhow::Result<()> {
     stop_server()?;
     // turned off in the wizard: the service stays stopped until the next change
     if autostart_enabled() != Some(false) {
-        run(cmd("sc.exe").args(["start", SERVICE]), None)
-            .with_context(|| format!("could not start the {SERVICE} service"))?;
+        run(cmd("sc.exe").args(["start", SERVICE]), None).with_context(|| {
+            format!(
+                "could not start the {SERVICE} service (details in {} and in the \
+                 Windows Event Viewer, System log)",
+                data_dir().join("logs").join("service.log").display()
+            )
+        })?;
     }
     Ok(())
+}
+
+/// Firewall rules and service, after the config is written.
+fn start_service(port: u16, lan_only: bool, autostart: bool) -> anyhow::Result<()> {
+    firewall(port, lan_only)
+        .with_context(|| format!("could not update the Windows Firewall rules for port {port}"))?;
+    ensure_service()?;
+    let start = if autostart { "auto" } else { "demand" };
+    run(
+        cmd("sc.exe").args(["config", SERVICE, "start=", start]),
+        None,
+    )
+    .with_context(|| format!("could not change the start mode of the {SERVICE} service"))?;
+    restart_server()
+}
+
+/// What to report when the background task ends.
+#[derive(Clone, Copy)]
+enum After {
+    PasswordSaved(Page),
+    Applied,
+    Restarted,
+}
+
+/// Slow service work running off the UI thread.
+struct Task {
+    after: After,
+    label: &'static str,
+    result: mpsc::Receiver<Result<(), String>>,
 }
 
 /// Wizard steps (and tabs of the settings screen).
@@ -385,6 +450,8 @@ struct App {
     /// Confirmation shown next to the Save button of a password step.
     saved: Option<(Page, &'static str)>,
     done: bool,
+    /// Service work in progress; the screen is disabled meanwhile.
+    task: Option<Task>,
 }
 
 fn get_bool(t: &toml::Table, k: &str, d: bool) -> bool {
@@ -453,6 +520,7 @@ impl App {
             msg: None,
             saved: None,
             done: false,
+            task: None,
             table,
         })
     }
@@ -560,24 +628,20 @@ impl App {
     }
 
     /// Save button of the password steps: stores only that password, without
-    /// waiting for the last step. Returns the confirmation to show.
-    fn save_password(&mut self, page: Page) -> anyhow::Result<&'static str> {
+    /// waiting for the last step. Returns `true` if the server must restart.
+    fn save_password(&mut self, page: Page) -> anyhow::Result<bool> {
         self.check(page).map_err(anyhow::Error::msg)?;
         if page == Page::Admin {
             self.set_admin_password()?;
             self.write_config()?;
-            return Ok("Admin password saved.");
+            return Ok(false);
         }
         self.set_password()?;
         self.write_config()?;
-        if self.wizard {
-            return Ok("Password saved.");
-        }
-        restart_server().context("password saved, but the server did not restart")?;
-        Ok("Password saved and server restarted.")
+        Ok(!self.wizard)
     }
 
-    /// Writes the config, adjusts the firewall and service and restarts the server.
+    /// Writes the config. The firewall and service part is `start_service`.
     fn apply(&mut self) -> anyhow::Result<()> {
         for p in PAGES {
             self.check(p).map_err(anyhow::Error::msg)?;
@@ -638,27 +702,97 @@ impl App {
                     .into(),
             );
         }
-        self.write_config()?;
-        self.start_service(port)
-            .context("settings saved, but the server could not be started")?;
-        self.pw.clear();
-        self.pw2.clear();
-        self.admin.clear();
-        self.admin2.clear();
-        self.wizard = false;
-        Ok(())
+        self.write_config()
     }
 
-    /// Firewall rules and service, after the config is written.
-    fn start_service(&self, port: u16) -> anyhow::Result<()> {
-        firewall(port, self.lan_only)?;
-        ensure_service()?;
-        let start = if self.autostart { "auto" } else { "demand" };
-        run(
-            cmd("sc.exe").args(["config", SERVICE, "start=", start]),
-            None,
-        )?;
-        restart_server()
+    /// Runs `work` in a thread; `finish` reports the result.
+    fn spawn_task(
+        &mut self,
+        ctx: &egui::Context,
+        after: After,
+        label: &'static str,
+        work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let (tx, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(work().map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+        self.task = Some(Task {
+            after,
+            label,
+            result,
+        });
+    }
+
+    fn poll_task(&mut self) {
+        let Some(task) = &self.task else { return };
+        let result = match task.result.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("the operation stopped unexpectedly".into())
+            }
+        };
+        let after = task.after;
+        self.task = None;
+        self.finish(after, result);
+    }
+
+    fn finish(&mut self, after: After, result: Result<(), String>) {
+        match (after, result) {
+            (After::PasswordSaved(page), Ok(())) => {
+                self.saved = Some((page, "Password saved and server restarted."));
+            }
+            (After::PasswordSaved(_), Err(e)) => {
+                self.msg = Some((
+                    false,
+                    format!("Password saved, but the server did not restart: {e}"),
+                ));
+            }
+            (After::Applied, Ok(())) => {
+                self.pw.clear();
+                self.pw2.clear();
+                self.admin.clear();
+                self.admin2.clear();
+                if self.wizard {
+                    self.wizard = false;
+                    self.done = true;
+                } else {
+                    self.msg = Some((true, "Settings saved and server restarted.".into()));
+                }
+            }
+            (After::Applied, Err(e)) => {
+                self.msg = Some((
+                    false,
+                    format!("Settings saved, but the server could not be started: {e}"),
+                ));
+            }
+            (After::Restarted, Ok(())) => {
+                self.msg = Some((true, "Server restarted.".into()));
+            }
+            (After::Restarted, Err(e)) => {
+                self.msg = Some((false, format!("The server did not restart: {e}")));
+            }
+        }
+    }
+
+    /// "Finish" and "Save and restart the server".
+    fn apply_and_restart(&mut self, ctx: &egui::Context) {
+        self.msg = None;
+        self.saved = None;
+        if let Err(e) = self.apply() {
+            self.msg = Some((false, format!("{e:#}")));
+            return;
+        }
+        let (port, lan_only, autostart) = (self.port(), self.lan_only, self.autostart);
+        self.spawn_task(
+            ctx,
+            After::Applied,
+            "Configuring the firewall and restarting the server...",
+            move || start_service(port, lan_only, autostart),
+        );
     }
 
     /// Save button and visible confirmation of a password step.
@@ -668,8 +802,18 @@ impl App {
             if ui.add_enabled(filled, egui::Button::new(label)).clicked() {
                 self.msg = None;
                 self.saved = None;
-                match self.save_password(self.page) {
-                    Ok(text) => self.saved = Some((self.page, text)),
+                let page = self.page;
+                match self.save_password(page) {
+                    Ok(true) => self.spawn_task(
+                        ui.ctx(),
+                        After::PasswordSaved(page),
+                        "Password saved. Restarting the server...",
+                        restart_server,
+                    ),
+                    Ok(false) if page == Page::Admin => {
+                        self.saved = Some((page, "Admin password saved."));
+                    }
+                    Ok(false) => self.saved = Some((page, "Password saved.")),
                     Err(e) => self.msg = Some((false, format!("{e:#}"))),
                 }
             }
@@ -1151,10 +1295,19 @@ impl eframe::App for App {
             });
             return;
         }
+        self.poll_task();
+        let busy = self.task.is_some();
+        // closing now would leave the service half configured
+        if busy && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         egui::SidePanel::left("pages")
             .resizable(false)
             .exact_width(190.0)
             .show(ctx, |ui| {
+                if busy {
+                    ui.disable();
+                }
                 ui.add_space(8.0);
                 ui.heading(if self.wizard { "Wizard" } else { "Settings" });
                 ui.add_space(8.0);
@@ -1174,7 +1327,16 @@ impl eframe::App for App {
             });
         egui::TopBottomPanel::bottom("nav").show(ctx, |ui| {
             ui.add_space(6.0);
+            if let Some(task) = &self.task {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(task.label);
+                });
+            }
             ui.horizontal(|ui| {
+                if busy {
+                    ui.disable();
+                }
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 if cur > 0 && ui.button("Back").clicked() {
                     self.page = PAGES[cur - 1];
@@ -1192,23 +1354,21 @@ impl eframe::App for App {
                     }
                 } else if self.wizard {
                     if ui.button("Finish").clicked() {
-                        match self.apply() {
-                            Ok(()) => self.done = true,
-                            Err(e) => self.msg = Some((false, format!("{e:#}"))),
-                        }
+                        self.apply_and_restart(ui.ctx());
                     }
                 } else {
                     if ui.button("Save and restart the server").clicked() {
-                        self.msg = Some(match self.apply() {
-                            Ok(()) => (true, "saved; server restarted".into()),
-                            Err(e) => (false, format!("{e:#}")),
-                        });
+                        self.apply_and_restart(ui.ctx());
                     }
                     if ui.button("Restart the server").clicked() {
-                        self.msg = Some(match restart_server() {
-                            Ok(()) => (true, "server restarted".into()),
-                            Err(e) => (false, format!("{e:#}")),
-                        });
+                        self.msg = None;
+                        self.saved = None;
+                        self.spawn_task(
+                            ui.ctx(),
+                            After::Restarted,
+                            "Restarting the server...",
+                            restart_server,
+                        );
                     }
                 }
             });
@@ -1217,6 +1377,9 @@ impl eframe::App for App {
             ui.add_space(6.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.task.is_some() {
+                ui.disable();
+            }
             egui::ScrollArea::vertical().show(ui, |ui| self.page_ui(ui, ctx));
         });
     }
@@ -1457,8 +1620,27 @@ mod tests {
             msg: None,
             saved: None,
             done: false,
+            task: None,
             table,
         }
+    }
+
+    #[test]
+    fn command_errors_are_in_english() {
+        // localized sc.exe output is dropped in favor of the exit code
+        let m = command_error("sc", Some(1053), b"localized text");
+        assert_eq!(
+            m,
+            "Windows error 1053: the service did not respond to the start request in time"
+        );
+        assert_eq!(
+            command_error("powershell", Some(1), b"localized text"),
+            "powershell failed with exit code 1"
+        );
+        assert_eq!(
+            command_error("openvnc-server", Some(2), b"error: bad config\n"),
+            "error: bad config"
+        );
     }
 
     #[test]
