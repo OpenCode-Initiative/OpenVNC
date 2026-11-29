@@ -6,6 +6,7 @@
 //! with CopyRect (vertical scrolling) + the preferred encoding.
 
 mod config;
+mod control;
 mod diff;
 mod dpapi;
 mod extauth;
@@ -492,6 +493,43 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Asks the central server for its orders every few seconds.
+fn start_control(cfg: &Config) -> anyhow::Result<()> {
+    let (Some(url), Some(id)) = (&cfg.central_url, &cfg.central_machine_id) else {
+        return Ok(());
+    };
+    let secret = cfg
+        .central_secret()
+        .ok_or_else(|| anyhow::anyhow!("central_secret missing"))?;
+    let ca = match &cfg.oidc_ca {
+        Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
+        None => None,
+    };
+    let central = openvnc_security::central::Central::new(url, ca.as_deref())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let id = id.clone();
+    std::thread::Builder::new()
+        .name("central-control".into())
+        .spawn(move || {
+            let mut warned = false;
+            loop {
+                match central.control(&id, &secret) {
+                    Ok(state) => {
+                        control::apply(state);
+                        warned = false;
+                    }
+                    Err(e) if !warned => {
+                        tracing::warn!("no orders from the central server: {e}");
+                        warned = true;
+                    }
+                    Err(_) => {}
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        })?;
+    Ok(())
+}
+
 /// Answers searches for this computer's ID on the local network.
 fn start_discovery(cfg: &Config, port: u16) -> anyhow::Result<()> {
     use openvnc_security::discovery;
@@ -591,6 +629,9 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         if let Err(e) = start_discovery(&cfg, listener.local_addr()?.port()) {
             tracing::warn!("network discovery disabled: {e:#}");
         }
+    }
+    if let Err(e) = start_control(&cfg) {
+        tracing::warn!("orders of the central server disabled: {e:#}");
     }
     if let Err(e) = start_audit_forward(&cfg, &audit) {
         tracing::warn!("audit forwarding to the central server disabled: {e}");
@@ -716,7 +757,12 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             tracing::info!(%peer, "connected");
             let p = peer.to_string();
             sh.audit.record("connect", &[("peer", &p)]);
-            if let Err(e) = serve(sock, &sh, &p).await {
+            let mut gate = control::Gate::new(None);
+            let ended = tokio::select! {
+                r = serve(sock, &sh, &p) => r,
+                why = gate.closed() => Err(anyhow::anyhow!(why)),
+            };
+            if let Err(e) = ended {
                 tracing::info!(%peer, "disconnected: {e:#}");
                 sh.audit
                     .record("disconnect", &[("peer", &p), ("error", &format!("{e:#}"))]);

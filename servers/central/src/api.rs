@@ -202,6 +202,8 @@ struct Sess {
     /// `local`, `ldap` or `kerberos`.
     via: &'static str,
     exp: Instant,
+    /// Renewal counter when the session was created.
+    renew: u64,
 }
 
 struct Device {
@@ -628,8 +630,15 @@ impl App {
         let Some(sess) = s.get(&key_of(tok.trim())) else {
             return Auth::Fail(Response::error(401, "invalid or expired session"));
         };
-        let (user, via) = (sess.user.clone(), sess.via);
+        let (user, via, renew) = (sess.user.clone(), sess.via, sess.renew);
         drop(s);
+        let st = self.store();
+        if st.blocked(&user) {
+            return Auth::Fail(Response::error(403, "access blocked by the administrator"));
+        }
+        if renew < st.control.renew && unix_now() >= st.control.renew_at {
+            return Auth::Fail(Response::error(401, "access renewed: sign in again"));
+        }
         // a removed or disabled user, or one no longer in the groups, loses the session
         match self.resolve(&user, via) {
             Ok(w) => Auth::Ok(w),
@@ -639,6 +648,10 @@ impl App {
 
     /// Creates the session and returns the login JSON.
     fn new_session(&self, who: &Who) -> Response {
+        let st = self.store();
+        if st.blocked(&who.user) {
+            return Response::error(403, "access blocked by the administrator");
+        }
         let tok = random_token(32);
         let mut s = self.sessions.lock().unwrap();
         let now = Instant::now();
@@ -652,6 +665,7 @@ impl App {
                 user: who.user.clone(),
                 via: who.via,
                 exp: now + Duration::from_secs(self.cfg.session_ttl),
+                renew: st.control.renew,
             },
         );
         Response::json(
@@ -683,6 +697,9 @@ impl App {
         flow: &str,
         ip: IpAddr,
     ) -> Result<String, Response> {
+        if self.store().blocked(user) {
+            return Err(Response::error(403, "access blocked by the administrator"));
+        }
         let deny = |reason: &str| {
             self.rec(
                 "central_ticket",
@@ -760,6 +777,7 @@ impl App {
             ("POST", "/api/ticket") => self.api_ticket(r),
             ("POST", "/api/audit") => self.api_audit_in(r),
             ("GET", "/api/audit") => self.api_audit_out(r),
+            ("GET", "/api/control") => self.api_control(r),
             ("POST", "/oauth/device") => self.device_start(r),
             ("POST", "/oauth/token") => self.device_token(r),
             ("GET", "/device") => self.device_page(r.query_get("user_code").unwrap_or_default(), None),
@@ -1020,6 +1038,37 @@ impl App {
             ),
             Err(e) => e,
         }
+    }
+
+    /// Orders for a machine: `Authorization: Machine <id> <secret>`.
+    fn api_control(&self, r: &Request) -> Response {
+        let credential = r
+            .header("authorization")
+            .and_then(|h| h.strip_prefix("Machine "))
+            .and_then(|h| h.trim().split_once(' '));
+        let st = self.store();
+        if !credential
+            .is_some_and(|(id, secret)| valid_name(id) && st.machine_secret_ok(id, secret.trim()))
+        {
+            return Response::error(401, "invalid machine credential");
+        }
+        let blocked: Vec<&String> = st
+            .clients
+            .iter()
+            .filter(|(_, c)| c.blocked)
+            .map(|(login, _)| login)
+            .collect();
+        let c = &st.control;
+        Response::json(
+            200,
+            &json!({
+                "kick": c.kick,
+                "renew": c.renew,
+                "grace": c.renew_at.saturating_sub(unix_now()),
+                "message": c.message,
+                "blocked": blocked,
+            }),
+        )
     }
 
     /// `Authorization: Machine <id> <secret>`.
@@ -1411,6 +1460,7 @@ fn known(p: &str) -> bool {
             | "/api/catalog"
             | "/api/ticket"
             | "/api/audit"
+            | "/api/control"
             | "/oauth/device"
             | "/oauth/token"
             | "/device"

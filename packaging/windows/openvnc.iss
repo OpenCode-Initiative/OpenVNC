@@ -1,10 +1,10 @@
 ; OpenVNC installer for Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.8.1 openvnc.iss
+;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=1.0.0 openvnc.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.8.1"
+  #define AppVersion "1.0.0"
 #endif
 
 [Setup]

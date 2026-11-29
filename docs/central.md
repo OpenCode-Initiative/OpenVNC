@@ -62,6 +62,13 @@ openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view 
 openvnc-central -c central.toml revoke --user carol --machine pc-01
 openvnc-central -c central.toml grants
 openvnc-central -c central.toml scan     # servers on the local network
+openvnc-central -c central.toml client set alice --name "Alice" --document 123 \
+  --id C-001 --mail alice@example.com --telephone "+1 555 0100"
+openvnc-central -c central.toml client block|unblock|del alice
+openvnc-central -c central.toml client list
+openvnc-central -c central.toml disconnect-all
+openvnc-central -c central.toml renew                          # right away
+openvnc-central -c central.toml renew --message "Sign in again" --grace 60
 openvnc-central -c central.toml audit --limit 100
 openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
 ```

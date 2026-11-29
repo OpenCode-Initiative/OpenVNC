@@ -734,6 +734,7 @@ async fn session(
     let mut lock: Option<Locked> = None;
     let mut last_seen = std::time::Instant::now();
     let mut idle = crate::idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
+    let mut gate = crate::control::Gate::new(Some(user.clone()));
     let mut screens = caps
         .contains(&capability::SCREEN_SELECT)
         .then(|| sh.screens.info.clone());
@@ -943,6 +944,11 @@ async fn session(
                     close(ctrl, close_code::SERVER_SHUTDOWN, "capture ended").await;
                     return Ok(());
                 }
+            }
+            why = gate.closed() => {
+                sh.audit.record("admin_disconnect", &[("peer", peer), ("user", &user), ("reason", why)]);
+                close(ctrl, close_code::SERVER_SHUTDOWN, why).await;
+                return Ok(());
             }
             _ = tokio::time::sleep_until(idle.deadline().into()) => {
                 if !idle.expired() {

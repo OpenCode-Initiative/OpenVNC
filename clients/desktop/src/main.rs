@@ -18,6 +18,7 @@ mod profiles;
 mod secret;
 mod theme;
 pub(crate) mod transfer;
+mod view;
 
 use std::sync::Arc;
 
@@ -245,6 +246,10 @@ struct Remote {
     fitted: bool,
     /// Gesture in progress on the virtual mouse.
     touch: Touch,
+    /// Computer ID used to connect, if any.
+    computer_id: Option<String>,
+    /// Zoom and position of the image.
+    view: view::View,
     /// Modifiers latched by the key bar (keysyms already sent).
     latch: Vec<u32>,
     /// Ultra fast mode (8-bit color) on this connection.
@@ -285,6 +290,14 @@ struct Touch {
 
 const REMOTE_FOCUS_ID: &str = "openvnc_remote_focus";
 const OSK_ID: &str = "openvnc_osk";
+const FULL_SCREEN_ID: &str = "openvnc_full_screen";
+
+/// Whether the phone should hide its system bars: while a session is on screen.
+#[allow(dead_code)]
+pub fn wants_full_screen(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new(FULL_SCREEN_ID)))
+        .unwrap_or(false)
+}
 
 /// Whether the phone's on-screen keyboard should appear: always for text fields;
 /// on the remote screen, only when the "Keyboard" button is on (otherwise every
@@ -686,6 +699,15 @@ impl App {
                 return;
             }
         };
+        // by ID the certificate belongs to the computer, whatever its address
+        let id = openvnc_security::discovery::parse_id(&self.host);
+        if self.security == Security::Tofu {
+            if let Some(fp) = id.as_deref().and_then(find::pinned) {
+                o.tls = Some(ClientTls {
+                    trust: Trust::Pinned(fp),
+                });
+            }
+        }
         if o.tls.is_none() && !self.user.is_empty() {
             self.error = Some("user/device requires TLS".into());
             return;
@@ -893,7 +915,9 @@ impl App {
         files_plan: Option<(String, NativeAuth)>,
         had_password: bool,
     ) {
+        let computer_id = openvnc_security::discovery::parse_id(&label);
         self.tabs.push(Remote {
+            computer_id,
             session,
             texture: None,
             generation: 0,
@@ -903,6 +927,7 @@ impl App {
             had_password,
             fitted: false,
             touch: Touch::default(),
+            view: view::View::default(),
             latch: Vec::new(),
             fast: self.fast,
             title: addr,
@@ -957,6 +982,11 @@ impl App {
                         self.logs
                             .record("connected", &[("computer", &remote.label)]);
                         if let Some((addr, auth)) = remote.files_plan.take() {
+                            if remote.security == Security::Tofu {
+                                if let Some(id) = &remote.computer_id {
+                                    find::pin(id, &remote.title);
+                                }
+                            }
                             match files_tls(remote.security, &remote.tls_arg, &remote.title) {
                                 Ok(tls) => {
                                     remote.files = Some(transfer::FileLink::spawn(
@@ -2056,6 +2086,7 @@ impl eframe::App for App {
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new(REMOTE_FOCUS_ID), false);
             d.insert_temp(egui::Id::new(OSK_ID), false);
+            d.insert_temp(egui::Id::new(FULL_SCREEN_ID), false);
         });
         self.pump(ctx);
         self.log_tick(ctx);
@@ -2116,6 +2147,9 @@ impl eframe::App for App {
 
         let mut disconnect = false;
         let mobile = self.mobile;
+        if mobile && remote.connected {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(FULL_SCREEN_ID), true));
+        }
         let (mut switch_to, mut new_conn) = (None, false);
         let tabs_list: Vec<(String, bool)> = if mobile {
             self.tabs
@@ -2298,8 +2332,19 @@ impl eframe::App for App {
                         Scale::Fit => fit_scale(avail, size),
                         Scale::Native => 1.0,
                     };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(size * k, egui::Sense::click_and_drag());
+                    let (rect, resp) = match scale {
+                        // fitted image, which can be zoomed and moved
+                        Scale::Fit => {
+                            let (area, resp) =
+                                ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+                            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                            let cursor = touchpad.then_some((remote.last_pos, size));
+                            (remote.view.place(ui, area, size * k, cursor), resp)
+                        }
+                        Scale::Native => {
+                            ui.allocate_exact_size(size * k, egui::Sense::click_and_drag())
+                        }
+                    };
                     ui.painter().image(
                         tex.id(),
                         rect,
@@ -2318,6 +2363,7 @@ impl eframe::App for App {
                     // remote cursor (Cursor pseudo-encoding) drawn locally
                     let hover = resp.hover_pos().filter(|_| !touchpad);
                     if let (Some((cur, hot)), Some(pos)) = (&remote.cursor, hover) {
+                        let k = rect.width() / size.x;
                         let min = pos - *hot * k;
                         ui.painter().image(
                             cur.id(),
@@ -2331,9 +2377,7 @@ impl eframe::App for App {
                     }
                 };
                 match scale {
-                    Scale::Fit => {
-                        ui.centered_and_justified(|ui| draw(ui, remote));
-                    }
+                    Scale::Fit => draw(ui, remote),
                     Scale::Native => {
                         egui::ScrollArea::both().show(ui, |ui| draw(ui, remote));
                     }
@@ -2544,7 +2588,8 @@ fn touchpad_input(
     let multi = ui.input(|i| i.multi_touch());
     if let Some(m) = multi.filter(|m| m.num_touches >= 2) {
         remote.touch.multi = true;
-        if let Some(bit) = scroll_bit(m.translation_delta.y) {
+        let pinch = (m.zoom_delta - 1.0).abs() > 0.02 || remote.view.zoomed();
+        if let Some(bit) = scroll_bit(m.translation_delta.y).filter(|_| !pinch) {
             send(remote, bit);
             send(remote, 0);
         }
@@ -2564,8 +2609,9 @@ fn touchpad_input(
         )
     });
     // the touch starts on the image and outside menus/windows on top of it
+    let visible = rect.intersect(ui.clip_rect());
     let on_image = |o: egui::Pos2| {
-        rect.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
+        visible.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
     };
     if down {
         let t = &mut remote.touch;
@@ -2718,10 +2764,18 @@ fn handle_input(
             .send(Command::Pointer(PointerEvent { buttons, x, y }));
     };
     let hovered = resp.hovered();
+    // a zoomed image goes beyond the area it is shown in
+    let visible = rect.intersect(ui.clip_rect());
+    // two fingers are a gesture on the image, not a remote click or drag
+    if remote.view.gesture && !touchpad && remote.buttons != 0 {
+        remote.buttons = 0;
+        send_ptr(remote, 0);
+    }
+    let pointer = !touchpad && !remote.view.gesture;
     tracing::trace!(focus = resp.has_focus(), n = events.len(), "input");
     for ev in &events {
         match ev {
-            egui::Event::PointerMoved(p) if rect.contains(*p) && !touchpad => {
+            egui::Event::PointerMoved(p) if visible.contains(*p) && pointer => {
                 remote.last_pos = to_remote(*p);
                 send_ptr(remote, remote.buttons);
             }
@@ -2730,7 +2784,7 @@ fn handle_input(
                 button,
                 pressed,
                 ..
-            } if !touchpad && (rect.contains(*pos) || remote.buttons != 0) => {
+            } if pointer && (visible.contains(*pos) || remote.buttons != 0) => {
                 remote.last_pos = to_remote(*pos);
                 let bit = match button {
                     egui::PointerButton::Primary => 1,

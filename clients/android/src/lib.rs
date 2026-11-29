@@ -51,6 +51,46 @@ fn launch_link(app: &winit::platform::android::activity::AndroidApp) -> Option<S
     link.ok().flatten()
 }
 
+/// Hides (or shows) the status and navigation bars. A swipe from the edge
+/// shows them for a moment.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+fn set_full_screen(app: &winit::platform::android::activity::AndroidApp, on: bool) {
+    use jni::objects::{JObject, JValue};
+
+    /// `View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | FULLSCREEN | IMMERSIVE_STICKY`
+    const IMMERSIVE: i32 = 0x0002 | 0x0004 | 0x1000;
+
+    let app2 = app.clone();
+    // views may only be touched by the Java main thread
+    app.run_on_java_main_thread(Box::new(move || {
+        // SAFETY: `vm_as_ptr` is the JavaVM of this process, valid while it runs
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app2.vm_as_ptr().cast()) }) else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        // SAFETY: reference to the running Activity, owned by android-activity;
+        // `JObject` does not delete it when dropped
+        let activity = unsafe { JObject::from_raw(app2.activity_as_ptr().cast()) };
+        let done = env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+            let window = env
+                .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
+                .l()?;
+            let view = env
+                .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
+                .l()?;
+            let flags = JValue::Int(if on { IMMERSIVE } else { 0 });
+            env.call_method(&view, "setSystemUiVisibility", "(I)V", &[flags])?;
+            Ok(())
+        });
+        if done.is_err() {
+            let _ = env.exception_clear();
+        }
+    }));
+}
+
 /// Entry point called by `android-activity` (NativeActivity).
 #[cfg(target_os = "android")]
 // `no_mangle` counts as unsafe_code: the symbol must have exactly this
@@ -74,6 +114,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         ..Default::default()
     };
     let mut shown = false;
+    let mut full = false;
+    let mut applied = std::time::Instant::now();
     let hook = Box::new(move |ctx: &eframe::egui::Context| {
         let want = desktop::wants_soft_keyboard(ctx);
         if want != shown {
@@ -85,6 +127,17 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             } else {
                 kb.hide_soft_input(true);
             }
+        }
+        // Android brings the bars back after the keyboard or another app, so
+        // the request is repeated while the session is on screen
+        let want_full = desktop::wants_full_screen(ctx);
+        if want_full != full || (want_full && applied.elapsed().as_secs() >= 2) {
+            full = want_full;
+            applied = std::time::Instant::now();
+            set_full_screen(&kb, full);
+        }
+        if full {
+            return [0.0; 4];
         }
         // area free of the system bars (pixels) -> insets in points;
         // reads the current window size every frame (it changes on rotation)

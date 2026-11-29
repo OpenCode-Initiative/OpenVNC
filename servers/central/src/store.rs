@@ -68,6 +68,47 @@ pub struct Effective {
     pub ask: Option<bool>,
 }
 
+/// Registration data of a person who connects, by login (`alice` or
+/// `maria@corp.local`). Personal data: never written to the logs.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Client {
+    /// Full name.
+    #[serde(default)]
+    pub name: String,
+    /// Identity document.
+    #[serde(default)]
+    pub document: String,
+    /// Registration code.
+    #[serde(default)]
+    pub id: String,
+    /// E-mail.
+    #[serde(default)]
+    pub mail: String,
+    /// Telephone.
+    #[serde(default)]
+    pub telephone: String,
+    /// Refused, and open sessions are closed.
+    #[serde(default)]
+    pub blocked: bool,
+}
+
+/// Orders to the machines.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Control {
+    /// Bumped to disconnect everyone.
+    #[serde(default)]
+    pub kick: u64,
+    /// Bumped to make everyone sign in again.
+    #[serde(default)]
+    pub renew: u64,
+    /// UNIX time when the last renewal takes effect.
+    #[serde(default)]
+    pub renew_at: u64,
+    /// Text shown until then.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// Full database.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Store {
@@ -83,6 +124,12 @@ pub struct Store {
     /// Grants.
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// Registered clients by login.
+    #[serde(default)]
+    pub clients: BTreeMap<String, Client>,
+    /// Orders to the machines.
+    #[serde(default)]
+    pub control: Control,
 }
 
 /// Writes `data` to `p` atomically. `private`: 0600 on Unix.
@@ -167,6 +214,11 @@ impl Store {
         let mut b = serde_json::to_vec_pretty(self)?;
         b.push(b'\n');
         write_atomic(p, &b, true)
+    }
+
+    /// Whether the login is blocked.
+    pub fn blocked(&self, login: &str) -> bool {
+        self.clients.get(login).is_some_and(|c| c.blocked)
     }
 
     /// Effective permissions: union of the grants of the user and of their

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use openvnc_security::discovery::{self, Found};
+use openvnc_transport::tls::KnownHosts;
 
 use super::App;
 
@@ -27,6 +28,31 @@ impl Find {
         let id = discovery::parse_id(host)?;
         let (found, address) = self.resolved.as_ref()?;
         (*found == id).then(|| address.clone())
+    }
+}
+
+fn known_hosts() -> Option<KnownHosts> {
+    KnownHosts::default_path().map(KnownHosts::new)
+}
+
+/// Certificate memorized for a computer ID.
+pub(crate) fn pinned(id: &str) -> Option<String> {
+    known_hosts()?.get(&format!("id:{id}")).ok().flatten()
+}
+
+/// Memorizes for `id` the certificate just accepted at `address`, the first
+/// time only.
+pub(crate) fn pin(id: &str, address: &str) {
+    let Some(store) = known_hosts() else {
+        return;
+    };
+    if pinned(id).is_some() {
+        return;
+    }
+    if let Ok(Some(fp)) = store.get(address) {
+        if let Err(e) = store.add(&format!("id:{id}"), &fp) {
+            tracing::warn!("certificate of the computer ID: {e}");
+        }
     }
 }
 

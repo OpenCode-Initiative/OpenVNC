@@ -51,6 +51,20 @@ enum Cmd {
     Init,
     /// Lists the OpenVNC servers answering on the local network.
     Scan,
+    /// Client registration and blocking.
+    #[command(subcommand)]
+    Client(ClientCmd),
+    /// Ends every open session on the machines (they may connect again).
+    DisconnectAll,
+    /// Makes everyone sign in again. Without a message, right away.
+    Renew {
+        /// Warning shown to whoever is connected.
+        #[arg(long, requires = "grace")]
+        message: Option<String>,
+        /// Seconds between the warning and the disconnection.
+        #[arg(long, requires = "message")]
+        grace: Option<u64>,
+    },
     /// Starts the HTTPS server.
     Serve,
     /// Exports the CA (PEM) to install on clients and servers.
@@ -91,6 +105,47 @@ enum Cmd {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum ClientCmd {
+    /// Creates or updates a registration (only the fields given change).
+    Set {
+        /// Login: `alice` or `maria@corp.local`.
+        login: String,
+        /// Full name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Identity document.
+        #[arg(long)]
+        document: Option<String>,
+        /// Registration code.
+        #[arg(long)]
+        id: Option<String>,
+        /// E-mail.
+        #[arg(long)]
+        mail: Option<String>,
+        /// Telephone.
+        #[arg(long)]
+        telephone: Option<String>,
+    },
+    /// Refuses the client and closes their sessions.
+    Block {
+        /// Login.
+        login: String,
+    },
+    /// Lets the client in again.
+    Unblock {
+        /// Login.
+        login: String,
+    },
+    /// Deletes the registration and its personal data.
+    Del {
+        /// Login.
+        login: String,
+    },
+    /// Lists the registrations.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -354,6 +409,27 @@ fn main() -> Result<()> {
             println!("revoked: {subj} -> {}", s.machine);
         }
         Cmd::Scan => scan(&Store::load(&sp)?)?,
+        Cmd::Client(c) => client_cmd(&cfg, &sp, c)?,
+        Cmd::DisconnectAll => {
+            let mut st = Store::load(&sp)?;
+            st.control.kick += 1;
+            st.save(&sp)?;
+            audit(&cfg).record("admin_disconnect_all", &[]);
+            println!("every session will be closed within a few seconds");
+        }
+        Cmd::Renew { message, grace } => {
+            let mut st = Store::load(&sp)?;
+            let grace = grace.unwrap_or(0).min(3600);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            st.control.renew += 1;
+            st.control.renew_at = now + grace;
+            st.control.message = message;
+            st.save(&sp)?;
+            audit(&cfg).record("admin_renew", &[("grace", &grace.to_string())]);
+            println!("everyone will have to sign in again in {grace} s");
+        }
         Cmd::Grants => {
             for g in Store::load(&sp)?.grants {
                 let ask = g.ask.map(|a| format!(" ask={a}")).unwrap_or_default();
@@ -373,6 +449,80 @@ fn main() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn client_cmd(cfg: &Config, sp: &Path, c: ClientCmd) -> Result<()> {
+    let mut st = Store::load(sp)?;
+    let event;
+    let login = match c {
+        ClientCmd::List => {
+            for (login, c) in &st.clients {
+                println!(
+                    "{login}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    if c.blocked { "blocked" } else { "active" },
+                    c.name,
+                    c.document,
+                    c.id,
+                    c.mail,
+                    c.telephone
+                );
+            }
+            return Ok(());
+        }
+        ClientCmd::Set {
+            login,
+            name,
+            document,
+            id,
+            mail,
+            telephone,
+        } => {
+            name_ok("client", &login)?;
+            let entry = st.clients.entry(login.clone()).or_default();
+            for (field, value) in [
+                (&mut entry.name, name),
+                (&mut entry.document, document),
+                (&mut entry.id, id),
+                (&mut entry.mail, mail),
+                (&mut entry.telephone, telephone),
+            ] {
+                if let Some(v) = value {
+                    if v.len() > 200 || v.chars().any(char::is_control) {
+                        bail!("invalid value: up to 200 bytes, no control characters");
+                    }
+                    *field = v;
+                }
+            }
+            event = "admin_client_set";
+            login
+        }
+        ClientCmd::Block { login } => {
+            // also for someone never registered (e.g. an AD account)
+            name_ok("client", &login)?;
+            st.clients.entry(login.clone()).or_default().blocked = true;
+            event = "admin_client_block";
+            login
+        }
+        ClientCmd::Unblock { login } => {
+            st.clients
+                .get_mut(&login)
+                .ok_or_else(|| anyhow::anyhow!("client not found"))?
+                .blocked = false;
+            event = "admin_client_unblock";
+            login
+        }
+        ClientCmd::Del { login } => {
+            if st.clients.remove(&login).is_none() {
+                bail!("client not found");
+            }
+            event = "admin_client_del";
+            login
+        }
+    };
+    st.save(sp)?;
+    audit(cfg).record(event, &[("login", &login)]);
+    println!("done: {login}");
     Ok(())
 }
 
