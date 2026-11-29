@@ -45,7 +45,6 @@ Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tas
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup.ps1"" -Install -Dir ""{app}"""; StatusMsg: "Configuring the server..."; Flags: runhidden waituntilterminated
 Filename: "{app}\openvnc-config.exe"; Description: "Configure the server now (wizard)"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -62,4 +61,20 @@ begin
   Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN "OpenVNC Server"', '', SW_HIDE, ewWaitUntilTerminated, R);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM openvnc-server.exe', '', SW_HIDE, ewWaitUntilTerminated, R);
   Result := '';
+end;
+
+// Runs setup.ps1 here, not in [Run], which ignores the exit code
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  R: Integer;
+  Params: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Configuring the server...';
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup.ps1') +
+    '" -Install -Dir "' + ExpandConstant('{app}') + '"';
+  if (not Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, R)) or (R <> 0) then
+    SuppressibleMsgBox('The OpenVNC Server service could not be configured.' + #13#10 +
+      'Details: ' + ExpandConstant('{commonappdata}\OpenVNC\setup.log'), mbError, MB_OK, IDOK);
 end;
