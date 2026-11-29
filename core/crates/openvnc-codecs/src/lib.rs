@@ -9,6 +9,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 use openvnc_core::{check_limit, Error, PixelFormat, Rect, Result};
 use openvnc_framebuffer::Framebuffer;
 
+pub mod audio;
 pub mod encode;
 mod tight;
 #[cfg(feature = "h264")]
@@ -41,6 +42,10 @@ pub mod encoding {
     /// may receive a header-only rectangle. In `x`, bit 0: a game seems to be
     /// running; bit 1: game mode is turned on and message 250 is accepted.
     pub const OPENVNC_GAME: i32 = -0x4F56_4E01;
+    /// OpenVNC sound (private pseudo-encoding). A client that lists it may
+    /// receive a header-only rectangle: the server shares its sound, asked for
+    /// with message 251 and delivered in server message 250.
+    pub const OPENVNC_AUDIO: i32 = -0x4F56_4E02;
     /// ExtendedDesktopSize pseudo-encoding.
     pub const EXTENDED_DESKTOP_SIZE: i32 = -308;
 }

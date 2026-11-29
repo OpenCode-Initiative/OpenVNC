@@ -5,6 +5,7 @@
 //! with the last one it sent, in 64x64 tiles, and answers update requests
 //! with CopyRect (vertical scrolling) + the preferred encoding.
 
+mod audio;
 mod config;
 mod control;
 mod diff;
@@ -1117,6 +1118,10 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     let offers_game = knows_game && sh.cfg.game_mode;
     let mut game = false;
     let mut hint: Option<bool> = None;
+    // sound: offered when shared by this computer, captured while asked for
+    let offers_sound = sh.cfg.audio && audio::SUPPORTED;
+    let mut sound_offered = false;
+    let mut sound: Option<audio::Listener> = None;
     // updates sent and not yet followed by a request from the viewer
     let mut unacked = 0u32;
     let mut next_look = tokio::time::Instant::now();
@@ -1204,6 +1209,26 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                         held.send(Input::Motion { dx, dy, buttons });
                     }
                 }
+                ServerEvent::Audio(on) => {
+                    let on = on && offers_sound && authed;
+                    if on != sound.is_some() {
+                        sound = match on.then(audio::Listener::start) {
+                            Some(Ok(l)) => Some(l),
+                            Some(Err(e)) => {
+                                tracing::warn!(%peer, "{e}");
+                                None
+                            }
+                            None => None,
+                        };
+                        sh.audit.record(
+                            "sound",
+                            &[
+                                ("peer", peer),
+                                ("on", if sound.is_some() { "true" } else { "false" }),
+                            ],
+                        );
+                    }
+                }
                 ServerEvent::GameMode(on) => {
                     idle.touch();
                     if game != (on && offers_game) {
@@ -1250,6 +1275,14 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
             }
         }
         // tell the viewer about game mode, as the answer to a pending request
+        if authed && offers_sound && !sound_offered && view.pending.is_some() {
+            sound_offered = true;
+            if srv.send_audio_offer() {
+                view.pending = None;
+                unacked += 1;
+                continue;
+            }
+        }
         if authed
             && knows_game
             && view.pending.is_some()
@@ -1325,6 +1358,12 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     sh.audit
                         .record("protocol_error", &[("peer", peer), ("error", &e.to_string())]);
                     return Err(e.into());
+                }
+            }
+            p = async { sound.as_mut().expect("guarded").next().await }, if sound.is_some() => {
+                match p {
+                    Some(p) => srv.send_audio(&p),
+                    None => sound = None,
                 }
             }
             _ = tokio::time::sleep_until(next_update.into()), if wait && view.pending.is_some() => {}

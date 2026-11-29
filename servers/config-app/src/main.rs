@@ -442,6 +442,8 @@ struct App {
     autostart: bool,
     /// "client", "prefer-optimized" or "force-optimized".
     quality: String,
+    /// Share the computer's sound.
+    audio: bool,
     /// Game mode (beta), as saved.
     game_mode: bool,
     /// The warning before turning game mode on is open.
@@ -505,6 +507,7 @@ impl App {
             ask: get_bool(&table, "allow_attended", true),
             autostart,
             quality: get_str(&table, "quality").unwrap_or_else(|| "client".into()),
+            audio: get_bool(&table, "audio", false),
             game_mode: get_bool(&table, "game_mode", false),
             confirm_game: false,
             f_recv: get_bool(&table, "files_receive", true),
@@ -685,6 +688,7 @@ impl App {
         t.insert("pairing".into(), self.tls.into());
         t.insert("lan_only".into(), self.lan_only.into());
         t.insert("quality".into(), self.quality.clone().into());
+        t.insert("audio".into(), self.audio.into());
         t.remove("ask_before_accept");
         t.insert("allow_attended".into(), self.ask.into());
         t.insert("files_receive".into(), self.f_recv.into());
@@ -1191,6 +1195,13 @@ impl App {
                         ui.radio_value(&mut self.quality, value.to_string(), label)
                     });
                 }
+                ui.add_space(4.0);
+                with_tip(
+                    ui,
+                    "Whoever is connected can hear what this computer is playing, after \
+                     turning on \"Sound\" in the app. The microphone is never captured.",
+                    |ui| ui.checkbox(&mut self.audio, "Share this computer's sound"),
+                );
                 self.game_ui(ui);
                 ui.add_space(4.0);
                 with_tip(
@@ -1898,6 +1909,7 @@ mod tests {
             tls: true,
             lan_only: true,
             quality: "client".into(),
+            audio: false,
             game_mode: false,
             confirm_game: false,
             ask: false,

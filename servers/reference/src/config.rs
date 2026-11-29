@@ -56,6 +56,9 @@ pub struct Config {
     pub max_fps: u32,
     /// Image quality policy of this computer (see [`Quality`]).
     pub quality: Quality,
+    /// Share what this computer is playing with viewers that ask (Windows).
+    /// Off by default. The microphone is never captured.
+    pub audio: bool,
     /// Game mode (beta): full quality, high frame rate and low delay for every
     /// session, with more network use. Overrides `quality`.
     pub game_mode: bool,
@@ -207,6 +210,7 @@ impl Default for Config {
             ask_before_accept: false,
             idle_timeout_secs: 60,
             quality: Quality::Client,
+            audio: false,
             game_mode: false,
             discovery: true,
             log_keep_days: 1,

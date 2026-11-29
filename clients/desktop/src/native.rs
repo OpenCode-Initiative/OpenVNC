@@ -317,6 +317,7 @@ impl App {
                 SessionEvent::Updated
                 | SessionEvent::Bell
                 | SessionEvent::Game { .. }
+                | SessionEvent::AudioAvailable
                 | SessionEvent::CutText(_) => {}
             }
         }

@@ -168,6 +168,10 @@ pub enum Event {
         /// Game mode is turned on there.
         enabled: bool,
     },
+    /// The server shares its sound (see [`Client::send_audio`]).
+    AudioAvailable,
+    /// One sound packet (`openvnc_codecs::audio`).
+    Audio(Vec<u8>),
     /// Server clipboard (converted from Latin-1).
     CutText(String),
     /// The server changed the screen size (DesktopSize/ExtendedDesktopSize).
@@ -195,7 +199,7 @@ pub enum Event {
 }
 
 /// Advertised encodings: only the fully implemented ones.
-pub const ANNOUNCED_ENCODINGS: [i32; 10] = [
+pub const ANNOUNCED_ENCODINGS: [i32; 11] = [
     encoding::ZRLE,
     encoding::TIGHT,
     encoding::HEXTILE,
@@ -206,6 +210,7 @@ pub const ANNOUNCED_ENCODINGS: [i32; 10] = [
     encoding::DESKTOP_SIZE,
     encoding::JPEG_QUALITY_8,
     encoding::OPENVNC_GAME,
+    encoding::OPENVNC_AUDIO,
 ];
 
 /// Largest accepted cursor (side).
@@ -241,6 +246,7 @@ enum State {
     },
     ColourMap,
     CutText,
+    Audio,
     Failed,
 }
 
@@ -262,6 +268,8 @@ pub struct Client {
     pending_pf: Option<PixelFormat>,
     /// The server accepts the game mode messages.
     game: bool,
+    /// The server accepts the sound message.
+    audio: bool,
 }
 
 fn pixel_format(fast: bool) -> PixelFormat {
@@ -300,6 +308,7 @@ impl Client {
             codecs: CodecState::default(),
             pending_pf: None,
             game: false,
+            audio: false,
         }
     }
 
@@ -635,6 +644,8 @@ impl Client {
                         Ok((State::MessageType, Some(1)))
                     }
                     3 => Ok((State::CutText, Some(1))),
+                    // sound, only for whoever was offered it
+                    250 if self.audio => Ok((State::Audio, Some(1))),
                     t => Err(Error::Protocol(format!("unknown server message {t}"))),
                 }
             }
@@ -696,6 +707,11 @@ impl Client {
                     }
                     encoding::DESKTOP_SIZE => {
                         self.resize(rect.width, rect.height)?;
+                        0
+                    }
+                    encoding::OPENVNC_AUDIO => {
+                        self.audio = true;
+                        self.events.push_back(Event::AudioAvailable);
                         0
                     }
                     encoding::OPENVNC_GAME => {
@@ -765,6 +781,24 @@ impl Client {
                     wait!(State::CutText);
                 }
                 self.events.push_back(Event::CutText(latin1(&b[7..total])));
+                Ok((State::MessageType, Some(total)))
+            }
+            State::Audio => {
+                // 3 bytes of padding, u32 length, packet
+                if !self.need(b, 7) {
+                    wait!(State::Audio);
+                }
+                let len = be32(&b[3..]);
+                check_limit(
+                    "sound packet",
+                    u64::from(len),
+                    openvnc_codecs::audio::MAX_PACKET as u64,
+                )?;
+                let total = 7 + len as usize;
+                if !self.need(b, total) {
+                    wait!(State::Audio);
+                }
+                self.events.push_back(Event::Audio(b[7..total].to_vec()));
                 Ok((State::MessageType, Some(total)))
             }
             State::Failed => Err(Error::Protocol("failed state".into())),
@@ -907,6 +941,13 @@ impl Client {
         self.cfg.fast = fast;
         let pf = pixel_format(fast);
         self.pending_pf = (pf != self.pf).then_some(pf);
+    }
+
+    /// Asks for the server's sound, or stops it. Ignored by servers without.
+    pub fn send_audio(&mut self, on: bool) {
+        if self.audio {
+            self.out.extend_from_slice(&[251, u8::from(on)]);
+        }
     }
 
     /// Turns game mode on or off. Ignored by servers without it.

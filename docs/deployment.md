@@ -91,6 +91,7 @@ restart the service. Opening firewall ports is up to you on these systems.
 | `--files-receive` (`/FILESRECEIVE`) | `false` | Allows copying files to this computer. |
 | `--files-root` (`/FILESROOT`) | whole disk | Limits the file explorer to one folder. |
 | `--game-mode` (`/GAMEMODE`) | `false` | Game mode (beta): full quality, up to 60 frames per second and low delay for every session, with much more network use. Overrides `--quality`. See [game-mode.md](game-mode.md). |
+| `--audio` (`/AUDIO`) | `false` | Viewers can hear what the computer is playing (never the microphone), after turning on "Sound". About 400 kbit/s per viewer. Windows hosts only. |
 | `--idle-minutes` (`/IDLEMINUTES`) | `1` | Ends a session without input after this time (1 to 60). |
 | `--log-days` (`/LOGDAYS`) | `1` | Days of audit log kept (1 to 90). Older events are deleted. |
 | `--server-url` (`/SERVERURL`) | none | Management server (`https://`): sign-in, audit forwarding, orders. Needs the next two. |

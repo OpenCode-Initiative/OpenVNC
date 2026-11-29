@@ -36,7 +36,7 @@ use**; use a fast local network.
 - Some online games forbid simulated input, ignore it or ban the account.
   OpenVNC does not try to hide it.
 - A game running as administrator may refuse input from a host that is not.
-- Video is still the regular screen protocol, without hardware encoding or
-  audio. 60 frames per second is the target, not a guarantee: large screens
+- Video is still the regular screen protocol, without hardware encoding. 60 frames per second is the target, not a guarantee: large screens
   with a lot of movement are limited by the processor and the network.
+- Sound is a separate option ("Share this computer's sound").
 - The pointer speed setting of Windows also applies to the relative movement.
