@@ -13,6 +13,7 @@ mod net;
 mod pki;
 #[cfg(windows)]
 mod service;
+mod setup;
 mod sheet;
 mod store;
 mod token;
@@ -51,6 +52,8 @@ struct Cli {
 enum Cmd {
     /// Creates the CA, keys and an empty database.
     Init,
+    /// Writes the configuration and first administrator (unattended installs).
+    Setup(Box<setup::SetupArgs>),
     /// Lists the OpenVNC servers answering on the local network.
     Scan,
     /// Client registration and blocking.
@@ -333,9 +336,14 @@ fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    // before loading: the file may not exist yet
+    if let Cmd::Setup(args) = &cli.cmd {
+        return setup::run(&cli.config, args);
+    }
     let cfg = Config::load(&cli.config)?;
     let sp = cfg.store_path();
     match cli.cmd {
+        Cmd::Setup(_) => unreachable!("handled before loading"),
         Cmd::Init => {
             let p = pki::ensure(&cfg.state_dir, &cfg.tls_names)?;
             if !sp.exists() {

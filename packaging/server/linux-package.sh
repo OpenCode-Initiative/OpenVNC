@@ -39,6 +39,7 @@ cat > "$P/DEBIAN/postinst" <<'C'
 set -e
 getent passwd openvnc-server >/dev/null || adduser --system --group --no-create-home openvnc-server
 install -d -o openvnc-server -g openvnc-server -m 0700 /var/lib/openvnc-server
+chown -R openvnc-server:openvnc-server /etc/openvnc-server
 su -s /bin/sh openvnc-server -c "openvnc-server --config /etc/openvnc-server/server.toml init" >/dev/null
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload

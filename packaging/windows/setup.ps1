@@ -13,6 +13,8 @@
 param(
     [switch]$Install,
     [switch]$Uninstall,
+    # recreates the firewall rules from the configuration (unattended setup)
+    [switch]$ApplyRules,
     [string]$Dir = "$env:ProgramFiles\OpenVNC",
     [int]$Port = 5900
 )
@@ -81,18 +83,27 @@ $env:OPENVNC_SERVER_DIR = $State
 # initial rules (local network only) until the wizard has run; after
 # it, the chosen rules are kept
 $SetupDone = Select-String -Path $Config -Pattern '^\s*setup_done\s*=\s*true' -Quiet
-if (-not $SetupDone) {
+$Remote = @('LocalSubnet')
+if ($ApplyRules) {
+    $text = Get-Content $Config -Raw
+    if ($text -match '(?m)^\s*listen\s*=\s*"[^"]*:(\d+)"') { $Port = [int]$Matches[1]; $Native = $Port + 1 }
+    if ($text -match '(?s)allowed_networks\s*=\s*\[(.*?)\]') {
+        $nets = @([regex]::Matches($Matches[1], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        if ($nets.Count) { $Remote = $nets }
+    }
+}
+if (-not $SetupDone -or $ApplyRules) {
     Get-NetFirewallRule -DisplayName "$Rule*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Protocol TCP `
         -LocalPort $Port, $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress LocalSubnet | Out-Null
+        -RemoteAddress $Remote | Out-Null
     New-NetFirewallRule -DisplayName "$Rule (QUIC)" -Direction Inbound -Action Allow -Protocol UDP `
         -LocalPort $Native -Program $server -Profile Private, Domain `
-        -RemoteAddress LocalSubnet | Out-Null
+        -RemoteAddress $Remote | Out-Null
     # answers searches for this computer's ID
     New-NetFirewallRule -DisplayName "$Rule (discovery)" -Direction Inbound -Action Allow -Protocol UDP `
         -LocalPort 5902 -Program $server -Profile Private, Domain `
-        -RemoteAddress LocalSubnet | Out-Null
+        -RemoteAddress $Remote | Out-Null
 }
 
 # previous versions started the server through a scheduled task at logon

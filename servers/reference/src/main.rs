@@ -17,6 +17,7 @@ mod inputlock;
 mod lockout;
 mod native;
 mod notice;
+mod setup;
 mod tray;
 mod trayipc;
 mod userctx;
@@ -107,6 +108,8 @@ enum Cmd {
     ProtectPassword,
     /// Runs as a Windows service (only through the Service Control Manager).
     Service,
+    /// Writes the configuration without the wizard (unattended installs).
+    Setup(Box<setup::SetupArgs>),
 }
 
 #[derive(Subcommand, Debug)]
@@ -249,7 +252,7 @@ fn main() {
     );
     init_tracing(quiet, path.as_deref());
     if let Err(e) = real_main(cli, path) {
-        let msg = format!("OpenVNC Server failed to start: {e:#}");
+        let msg = format!("OpenVNC Host failed to start: {e:#}");
         tracing::error!("{msg}");
         eprintln!("{msg}");
         #[cfg(windows)]
@@ -316,6 +319,10 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         #[cfg(not(windows))]
         anyhow::bail!("the `service` subcommand only exists on Windows (use systemd/launchd)");
     }
+    if let Some(Cmd::Setup(args)) = &cli.cmd {
+        let file = path.context("setup needs --config <file>")?;
+        return setup::run(&file, args);
+    }
     let mut cfg = match &path {
         Some(p) => {
             tracing::info!(config = %p.display(), "using configuration");
@@ -366,7 +373,7 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             println!("{}", dpapi::protect(read_stdin_secret()?.as_bytes())?);
             return Ok(());
         }
-        Some(Cmd::Service) | None => {}
+        Some(Cmd::Service | Cmd::Setup(_)) | None => {}
     }
     let mut password = cfg.resolve_password();
     if password.is_none() {
