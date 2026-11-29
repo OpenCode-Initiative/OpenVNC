@@ -81,6 +81,9 @@ fn route(
     }
 }
 
+#[path = "console.rs"]
+mod console;
+
 /// Device code lifetime.
 const DEVICE_TTL: Duration = Duration::from_secs(600);
 /// Advertised polling interval.
@@ -761,12 +764,17 @@ impl App {
         match (m, r.path.as_str()) {
             ("GET", "/.well-known/openid-configuration") => Response::json(200, &self.discovery()),
             ("GET", "/jwks") => Response::json(200, &self.signer.jwks()),
-            ("GET", "/ca.pem") => Response::text(200, "application/x-pem-file", self.ca_pem.clone()),
+            ("GET", "/ca.pem") => {
+                Response::text(200, "application/x-pem-file", self.ca_pem.clone())
+            }
             ("GET", "/health") => Response::json(200, &json!({"ok": true})),
             ("POST", "/api/login") => self.api_login(r),
             ("POST", "/api/login/negotiate") => self.api_negotiate(r),
             ("POST", "/api/logout") => {
-                if let Some(tok) = r.header("authorization").and_then(|h| h.strip_prefix("Bearer ")) {
+                if let Some(tok) = r
+                    .header("authorization")
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                {
                     self.sessions.lock().unwrap().remove(&key_of(tok.trim()));
                 }
                 Response::json(200, &json!({"ok": true}))
@@ -780,9 +788,13 @@ impl App {
             ("GET", "/api/control") => self.api_control(r),
             ("POST", "/oauth/device") => self.device_start(r),
             ("POST", "/oauth/token") => self.device_token(r),
-            ("GET", "/device") => self.device_page(r.query_get("user_code").unwrap_or_default(), None),
+            ("GET", "/device") => {
+                self.device_page(r.query_get("user_code").unwrap_or_default(), None)
+            }
             ("POST", "/device") => self.device_submit(r),
-            ("GET", "/") => Response::html(200, page("OpenVNC Central", "<p>OpenVNC central server. To approve a login, open <a href=\"/device\">/device</a>.</p>")),
+            ("GET", p @ ("/" | "/console.css" | "/console.js")) => console::asset(p),
+            ("GET", "/api/admin/state") => self.api_admin_state(r),
+            ("POST", "/api/admin/action") => self.api_admin_action(r),
             (_, p) if known(p) => Response::error(405, "method not allowed"),
             _ => Response::error(404, "not found"),
         }
@@ -1465,6 +1477,10 @@ fn known(p: &str) -> bool {
             | "/oauth/token"
             | "/device"
             | "/"
+            | "/console.css"
+            | "/console.js"
+            | "/api/admin/state"
+            | "/api/admin/action"
     )
 }
 

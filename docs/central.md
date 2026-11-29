@@ -17,6 +17,18 @@ Flow:
 5. The machine's server verifies the signature using the central server's `/jwks`,
    checks that `openvnc_machine` is itself and applies the permissions.
 
+## Web console
+
+Open the server URL in a browser (by default `https://127.0.0.1:5899`) and sign
+in with an administrator account. The browser warns about the certificate until
+the CA from `openvnc-server export-ca` is trusted on that computer.
+
+The console manages machines, users, groups, access grants and clients,
+disconnects or renews everyone, and shows the server settings and the last 200
+log events. It is read-only for server settings: change those with
+`openvnc-server setup` (see [deployment.md](deployment.md)) and restart the
+service. Every change is written to the audit log with the administrator who made it.
+
 ## Installation
 
 ```toml

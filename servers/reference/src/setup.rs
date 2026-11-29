@@ -138,6 +138,7 @@ fn apply(args: &SetupArgs, table: &mut Table) -> Result<()> {
         table.entry(key).or_insert_with(|| value.into());
     }
     table.entry("view_only").or_insert_with(|| false.into());
+    table.entry("lan_only").or_insert_with(|| true.into());
     table.entry("capture").or_insert_with(|| "native".into());
     if let Some(nets) = &args.rc_networks {
         let nets: Vec<Value> = nets

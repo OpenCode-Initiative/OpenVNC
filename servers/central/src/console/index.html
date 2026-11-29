@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenVNC Server</title>
+  <link rel="stylesheet" href="/console.css">
+</head>
+<body>
+  <form id="login" hidden>
+    <h1>Open<b>VNC</b> Server</h1>
+    <label>User <input name="user" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Sign in</button>
+    <p class="error" role="alert"></p>
+  </form>
+  <div id="app" hidden>
+    <header>
+      <h1>Open<b>VNC</b> Server</h1>
+      <span id="me"></span>
+      <button id="logout" class="quiet">Sign out</button>
+    </header>
+    <nav></nav>
+    <p id="status" role="status"></p>
+    <main></main>
+  </div>
+  <script src="/console.js"></script>
+</body>
+</html>

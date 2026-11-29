@@ -86,8 +86,8 @@ restart the service. Opening firewall ports is up to you on these systems.
 | `--admin-password-file` (`/ADMINPASSWORDFILE`) | none | Protects local settings and stopping the host. |
 | `--ask-before-accept` (`/ASKBEFOREACCEPT`) | `false` | Allows connecting without a password if the local user approves each time. |
 | `--view-only` (`/VIEWONLY`) | `false` | Viewers cannot use mouse and keyboard. |
-| `--files-send` (`/FILESSEND`) | see Config app | Allows copying files from this computer. |
-| `--files-receive` (`/FILESRECEIVE`) | see Config app | Allows copying files to this computer. |
+| `--files-send` (`/FILESSEND`) | `false` | Allows copying files from this computer. |
+| `--files-receive` (`/FILESRECEIVE`) | `false` | Allows copying files to this computer. |
 | `--files-root` (`/FILESROOT`) | whole disk | Limits the file explorer to one folder. |
 | `--idle-minutes` (`/IDLEMINUTES`) | `1` | Ends a session without input after this time (1 to 60). |
 | `--log-days` (`/LOGDAYS`) | `1` | Days of audit log kept (1 to 90). Older events are deleted. |
