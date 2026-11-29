@@ -1500,7 +1500,7 @@ mod tests {
     fn client_origin_checked() {
         let ours = Path::new(r"C:\Program Files\OpenVNC\openvnc-host.exe");
         // same executable (different case and prefix) and same parent
-        let same = Path::new(r"\\?\c:\program files\openvnc\OPENVNC-SERVER.EXE");
+        let same = Path::new(r"\\?\c:\program files\openvnc\OPENVNC-HOST.EXE");
         assert!(check_origin(same, Some(100), ours, 100).is_ok());
         // another user executable
         let other = Path::new(r"C:\Users\ana\AppData\Local\Temp\fake.exe");
