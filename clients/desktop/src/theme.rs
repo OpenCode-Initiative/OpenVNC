@@ -56,7 +56,7 @@ pub fn apply(ctx: &egui::Context) {
 fn widgets(v: &mut egui::Visuals, colors: [Color32; 3], text: Color32) {
     let [rest, hover, border] = colors;
     v.selection.bg_fill = BLUE;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     let w = &mut v.widgets;
     w.noninteractive.fg_stroke.color = text;
     w.noninteractive.bg_stroke.color = border;
@@ -68,7 +68,7 @@ fn widgets(v: &mut egui::Visuals, colors: [Color32; 3], text: Color32) {
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, edge);
+        state.bg_stroke = Stroke::new(1.0_f32, edge);
         state.fg_stroke.color = text;
         state.corner_radius = CornerRadius::same(10);
     }
