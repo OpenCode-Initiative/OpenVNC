@@ -5,7 +5,8 @@
 
 use eframe::egui;
 
-use crate::transfer;
+use super::theme;
+use super::transfer;
 
 /// Tab and app fields that the menu changes.
 pub struct Hud<'a> {
@@ -38,7 +39,8 @@ pub struct Hud<'a> {
 pub fn show(ctx: &egui::Context, h: Hud<'_>) {
     let id = egui::Id::new("openvnc_fab");
     let mut open: bool = ctx.data(|d| d.get_temp(id.with("open"))).unwrap_or(false);
-    let screen = ctx.screen_rect();
+    // inside the system bars, so the menu never goes under the status bar
+    let screen = ctx.available_rect();
     // Movable area: drag moves, tap opens. The position lives in egui memory
     let fab = egui::Area::new(id)
         .movable(true)
@@ -83,10 +85,11 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
             .order(egui::Order::Foreground)
             .pivot(pivot)
             .fixed_pos(at)
-            .constrain(true)
+            .constrain_to(screen)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_max_width(240.0);
+                    theme::compact(ui);
+                    ui.set_width(250.0);
                     // a phone in landscape is short: the menu scrolls
                     egui::ScrollArea::vertical()
                         .max_height((screen.height() - 24.0).max(120.0))
@@ -108,7 +111,7 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                             ui.checkbox(h.fit, "Fit to screen");
                             ui.checkbox(h.fast, "Ultra fast mode (256 colors)");
                             if let Some(ns) = h.next_screen {
-                                if ui.button("Switch screen").clicked() {
+                                if ui.button("Switch monitor").clicked() {
                                     *ns = true;
                                     close = true;
                                 }
@@ -118,6 +121,11 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                                     close = true;
                                 }
                                 ui.checkbox(h.show_files, "Quick file transfer");
+                            }
+                            // files, monitors and input lock share a second
+                            // connection: say why when it is not working
+                            if let Some(status) = h.files.and_then(|f| f.problem()) {
+                                ui.label(egui::RichText::new(status).small().weak());
                             }
                             if let Some(link) = h.files {
                                 crate::explorer::lock_toggle(ui, link, false);

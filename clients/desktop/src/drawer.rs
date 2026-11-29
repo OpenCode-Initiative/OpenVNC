@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use super::profiles::{self, Profile};
+use super::theme;
 use super::{App, Security};
 
 /// Side menu state.
@@ -15,6 +16,8 @@ pub(crate) struct Drawer {
     rename: Option<(Item, String)>,
     /// Item awaiting delete confirmation.
     delete: Option<Item>,
+    /// Item whose actions are showing.
+    expanded: Option<Item>,
 }
 
 impl Drawer {
@@ -22,6 +25,7 @@ impl Drawer {
     pub fn reset(&mut self) {
         self.rename = None;
         self.delete = None;
+        self.expanded = None;
     }
 }
 
@@ -135,7 +139,7 @@ impl App {
                     .fill(ui.visuals().panel_fill)
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
-                        ui.set_width((rect.width() * 0.85).min(360.0) - 28.0);
+                        ui.set_width(rect.width() - 28.0);
                         ui.set_height(rect.height() - 28.0);
                         self.drawer_content(ui, action);
                     });
@@ -147,6 +151,7 @@ impl App {
             .id_salt("drawer_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
+                theme::compact(ui);
                 ui.horizontal(|ui| {
                     ui.heading("Saved");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -162,9 +167,13 @@ impl App {
                     ui.label(egui::RichText::new("No saved connections yet").weak());
                 }
                 for (i, e) in self.cat.list.iter().enumerate() {
-                    let lock = if e.password.is_empty() { "" } else { "  *" };
-                    let title = format!("{}{lock}", e.label());
-                    let detail = format!("{}:{}", e.host, e.port);
+                    let saved = if e.password.is_empty() {
+                        ""
+                    } else {
+                        "  (password saved)"
+                    };
+                    let title = e.label();
+                    let detail = format!("{}:{}{saved}", e.host, e.port);
                     let item = Item::Session(i);
                     if row(ui, &mut self.drawer, item, &title, &detail, &e.name, action) {
                         *action = Some(Action::Connect(i));
@@ -184,10 +193,15 @@ impl App {
                     ui.label(egui::RichText::new("No profiles yet").weak());
                 }
                 for (i, p) in self.prof.list.iter().enumerate() {
-                    let lock = if p.password.is_empty() { "" } else { "  *" };
-                    let title = format!("{}{lock}", p.label());
+                    let saved = if p.password.is_empty() {
+                        ""
+                    } else {
+                        "  (password saved)"
+                    };
+                    let title = p.label();
+                    let detail = format!("{}{saved}", p.url);
                     let item = Item::Profile(i);
-                    if row(ui, &mut self.drawer, item, &title, &p.url, &p.name, action) {
+                    if row(ui, &mut self.drawer, item, &title, &detail, &p.name, action) {
                         *action = Some(Action::Use(i));
                     }
                 }
@@ -202,6 +216,15 @@ impl App {
                 ui.add_space(10.0);
                 ui.separator();
                 self.transfer_section(ui);
+
+                ui.add_space(10.0);
+                ui.separator();
+                if ui.button("Activity log").clicked() {
+                    self.logs.show();
+                    if self.mobile {
+                        self.drawer.open = false;
+                    }
+                }
             });
     }
 
@@ -448,7 +471,8 @@ impl App {
     }
 }
 
-/// One saved item: a large button plus its actions. Returns true when tapped.
+/// One saved item: a card to tap, with its actions behind "...". Returns true
+/// when the card is tapped.
 fn row(
     ui: &mut egui::Ui,
     drawer: &mut Drawer,
@@ -458,55 +482,76 @@ fn row(
     name: &str,
     action: &mut Option<Action>,
 ) -> bool {
-    let b = egui::Button::new(format!("{title}\n{detail}"))
-        .truncate()
-        .min_size(egui::vec2(0.0, 48.0));
-    let tapped = ui
-        .vertical_centered_justified(|ui| ui.add(b))
-        .inner
-        .clicked();
-    match &mut drawer.rename {
-        Some((it, new)) if *it == item => {
-            ui.add(
-                egui::TextEdit::singleline(new)
-                    .hint_text("new name")
-                    .desired_width(f32::INFINITY),
-            );
-            let new = new.clone();
+    let mut tapped = false;
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    *action = Some(Action::Rename(item, new));
-                }
-                if ui.button("Cancel").clicked() {
-                    drawer.rename = None;
-                }
-            });
-        }
-        _ => {
-            ui.horizontal_wrapped(|ui| {
-                if drawer.delete == Some(item) {
-                    if ui.button("Confirm delete").clicked() {
-                        *action = Some(Action::Delete(item));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        drawer.delete = None;
-                    }
-                    return;
-                }
-                if ui.small_button("Edit").clicked() {
-                    *action = Some(Action::Edit(item));
-                }
-                if ui.small_button("Rename").clicked() {
-                    drawer.delete = None;
-                    drawer.rename = Some((item, name.to_owned()));
-                }
-                if ui.small_button("Delete").clicked() {
-                    drawer.rename = None;
-                    drawer.delete = Some(item);
+                let width = (ui.available_width() - 48.0).max(0.0);
+                let card = egui::Button::new(format!("{title}\n{detail}"))
+                    .frame(false)
+                    .truncate()
+                    .min_size(egui::vec2(width, 40.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 40.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| tapped = ui.add(card).clicked(),
+                );
+                let more = egui::Button::new("...").min_size(egui::vec2(40.0, 36.0));
+                if ui.add(more).clicked() {
+                    let open = drawer.expanded != Some(item);
+                    drawer.reset();
+                    drawer.expanded = open.then_some(item);
                 }
             });
-        }
-    }
-    ui.add_space(4.0);
+            if drawer.expanded != Some(item) {
+                return;
+            }
+            match &mut drawer.rename {
+                Some((it, new)) if *it == item => {
+                    ui.add(
+                        egui::TextEdit::singleline(new)
+                            .hint_text("new name")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let new = new.clone();
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            *action = Some(Action::Rename(item, new));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            drawer.rename = None;
+                        }
+                    });
+                }
+                _ => {
+                    ui.horizontal_wrapped(|ui| {
+                        if drawer.delete == Some(item) {
+                            if ui.button("Confirm delete").clicked() {
+                                *action = Some(Action::Delete(item));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                drawer.delete = None;
+                            }
+                            return;
+                        }
+                        if ui.button("Edit").clicked() {
+                            *action = Some(Action::Edit(item));
+                        }
+                        if ui.button("Rename").clicked() {
+                            drawer.delete = None;
+                            drawer.rename = Some((item, name.to_owned()));
+                        }
+                        if ui.button("Delete").clicked() {
+                            drawer.rename = None;
+                            drawer.delete = Some(item);
+                        }
+                    });
+                }
+            }
+        });
     tapped
 }

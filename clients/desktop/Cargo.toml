@@ -15,6 +15,7 @@ path = "src/main.rs"
 openvnc-client.workspace = true
 openvnc-protocol.workspace = true
 openvnc-security.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 openvnc-core.workspace = true
 openvnc-rfb.workspace = true
 openvnc-transport.workspace = true

@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 openvnc-security.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow.workspace = true
 toml = "0.8"
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts", "x11", "wayland"] }

@@ -44,6 +44,30 @@ pub fn release(latch: &mut Vec<u32>) -> Vec<KeyEvent> {
     latch.drain(..).rev().map(|k| ev(false, k)).collect()
 }
 
+/// Button with a painted triangle pointing to the key's direction.
+fn arrow(ui: &mut egui::Ui, ks: u32, size: egui::Vec2) -> bool {
+    let r = ui.add(egui::Button::new("").min_size(size));
+    let dir = match ks {
+        LEFT => egui::vec2(-1.0, 0.0),
+        RIGHT => egui::vec2(1.0, 0.0),
+        UP => egui::vec2(0.0, -1.0),
+        _ => egui::vec2(0.0, 1.0),
+    };
+    let side = egui::vec2(-dir.y, dir.x);
+    let c = r.rect.center();
+    let points = vec![
+        c + dir * 7.0,
+        c - dir * 4.0 + side * 7.0,
+        c - dir * 4.0 - side * 7.0,
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        ui.visuals().text_color(),
+        egui::Stroke::NONE,
+    ));
+    r.clicked()
+}
+
 /// Draws the bar at the top; returns the keys to send to the server.
 pub fn show(ctx: &egui::Context, latch: &mut Vec<u32>) -> Vec<KeyEvent> {
     let mut out = Vec::new();
@@ -81,7 +105,12 @@ pub fn show(ctx: &egui::Context, latch: &mut Vec<u32>) -> Vec<KeyEvent> {
                         .map(|(n, k)| ((*n).to_string(), *k))
                         .chain(fkeys);
                     for (name, ks) in keys {
-                        if ui.add(egui::Button::new(name).min_size(size)).clicked() {
+                        let clicked = if matches!(ks, LEFT | UP | DOWN | RIGHT) {
+                            arrow(ui, ks, size)
+                        } else {
+                            ui.add(egui::Button::new(name).min_size(size)).clicked()
+                        };
+                        if clicked {
                             out.push(ev(true, ks));
                             out.push(ev(false, ks));
                             out.extend(release(latch));

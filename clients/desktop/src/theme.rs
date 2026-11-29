@@ -74,6 +74,25 @@ fn widgets(v: &mut egui::Visuals, colors: [Color32; 3], text: Color32) {
     }
 }
 
+/// Smaller text and controls, for menus with many items.
+pub fn compact(ui: &mut egui::Ui) {
+    let style = ui.style_mut();
+    for (text, size) in [
+        (egui::TextStyle::Heading, 19.0),
+        (egui::TextStyle::Body, 14.0),
+        (egui::TextStyle::Button, 14.0),
+        (egui::TextStyle::Small, 12.0),
+    ] {
+        style
+            .text_styles
+            .insert(text, egui::FontId::proportional(size));
+    }
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+    style.spacing.interact_size.y = 32.0;
+    style.spacing.icon_width = 18.0;
+}
+
 /// Main action of a screen: full brand blue, large enough for a finger.
 pub fn primary(text: impl Into<String>, width: f32) -> egui::Button<'static> {
     let text = egui::RichText::new(text.into())

@@ -184,6 +184,12 @@ impl FileLink {
         }
     }
 
+    /// Status of this connection while it is not working.
+    pub fn problem(&self) -> Option<String> {
+        let s = self.shared.lock().ok()?;
+        (!s.connected).then(|| s.status.clone())
+    }
+
     /// How many monitors the remote computer has (0 if not reported).
     pub fn screen_count(&self) -> u8 {
         self.shared.lock().map(|s| s.screen.1).unwrap_or(0)

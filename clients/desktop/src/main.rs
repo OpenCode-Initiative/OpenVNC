@@ -10,6 +10,8 @@ pub(crate) mod explorer;
 mod hud;
 mod input;
 mod keybar;
+mod logs;
+mod logview;
 mod native;
 mod profiles;
 mod secret;
@@ -440,6 +442,8 @@ struct App {
     prof: drawer::ProfileUi,
     /// Connection link import.
     enroll: enroll::EnrollUi,
+    /// Activity log of today and yesterday.
+    logs: logs::Logs,
 }
 
 /// Saved connections state.
@@ -604,6 +608,7 @@ impl App {
             drawer: drawer::Drawer::default(),
             prof: drawer::ProfileUi::load(),
             enroll: enroll::EnrollUi::default(),
+            logs: logs::Logs::open(),
         };
         // a wide window starts with the side menu open when it has something
         app.drawer.open = !app.cat.list.is_empty() || !app.prof.list.is_empty();
@@ -720,6 +725,7 @@ impl App {
             }
             return;
         }
+        self.logs.record("connect", &[("address", &addr)]);
         let had_password = !self.password.is_empty();
         if had_password {
             o.config.password = Some(Password::new(std::mem::take(&mut self.password)));
@@ -937,6 +943,8 @@ impl App {
                         ..
                     } => {
                         remote.connected = true;
+                        self.logs
+                            .record("connected", &[("computer", &remote.label)]);
                         if let Some((addr, auth)) = remote.files_plan.take() {
                             match files_tls(remote.security, &remote.tls_arg, &remote.title) {
                                 Ok(tls) => {
@@ -966,6 +974,10 @@ impl App {
                     }
                     SessionEvent::Disconnected { reason, retrying } => {
                         remote.connected = false;
+                        self.logs.record(
+                            "disconnected",
+                            &[("computer", &remote.label), ("reason", &reason)],
+                        );
                         remote.status = if retrying {
                             format!("connection lost ({reason}); reconnecting...")
                         } else {
@@ -1206,7 +1218,11 @@ impl App {
     }
 
     fn connect_screen(&mut self, ctx: &egui::Context) {
-        if self.trust_dialog(ctx) || self.sso_screen(ctx) || self.enroll_screen(ctx) {
+        if self.trust_dialog(ctx)
+            || self.sso_screen(ctx)
+            || self.enroll_screen(ctx)
+            || self.log_screen(ctx)
+        {
             return;
         }
         self.drawer_ui(ctx);
@@ -1385,6 +1401,8 @@ impl App {
         };
         match msg {
             CentralMsg::Login(Ok((conn, m, remote))) => {
+                self.logs
+                    .record("company_sign_in", &[("server", &self.central.url)]);
                 self.central.conn = Some(conn);
                 self.central.machines = m;
                 if let Some(r) = remote {
@@ -1425,6 +1443,7 @@ impl App {
                 );
             }
             CentralMsg::Login(Err(e)) | CentralMsg::Ticket(Err(e)) => {
+                self.logs.record("company_error", &[("reason", &e)]);
                 self.error = Some(format!("central server: {e}"));
             }
             CentralMsg::Negotiate(_) => {}
@@ -2026,6 +2045,7 @@ impl eframe::App for App {
             d.insert_temp(egui::Id::new(OSK_ID), false);
         });
         self.pump(ctx);
+        self.log_tick(ctx);
         // Ctrl+T: new connection; Ctrl+Tab: next tab
         let (new_tab, next_tab) = ctx.input(|i| {
             (
@@ -2201,6 +2221,11 @@ impl eframe::App for App {
                 if remote.files.is_some() {
                     ui.toggle_value(&mut remote.show_files, "Files");
                     ui.toggle_value(&mut remote.show_explorer, "Explorer");
+                    if let Some(link) = remote.files.as_ref().filter(|f| f.screen_count() > 1) {
+                        if ui.button("Switch monitor").clicked() {
+                            link.next_screen();
+                        }
+                    }
                     if let Some(link) = &remote.files {
                         explorer::lock_toggle(ui, link, false);
                     }

@@ -328,6 +328,7 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
             Config::default()
         }
     };
+    cfg.source = path;
     if let Some(l) = cli.listen {
         cfg.listen = l;
     }
@@ -491,6 +492,32 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Deletes audit entries older than `log_keep_days`, now and every 10
+/// minutes. The file is read again each time, so a change made in OpenVNC
+/// Config applies without a restart; if it cannot be read, nothing is deleted.
+fn start_audit_retention(cfg: &Config, audit: Arc<AuditLog>) -> std::io::Result<()> {
+    let source = cfg.source.clone();
+    let started_with = cfg.log_keep_days;
+    std::thread::Builder::new()
+        .name("audit-retention".into())
+        .spawn(move || loop {
+            let days = match &source {
+                Some(p) => std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|s| Config::from_toml(&s).ok())
+                    .map(|c| c.log_keep_days),
+                None => Some(started_with),
+            };
+            if let Some(days) = days {
+                if let Err(e) = audit.keep_last(days.clamp(1, 90) * 86_400) {
+                    tracing::warn!("audit retention: {e}");
+                }
+            }
+            std::thread::sleep(Duration::from_secs(600));
+        })?;
+    Ok(())
+}
+
 /// Starts capture and input, and accepts connections forever.
 async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> anyhow::Result<()> {
     let password = password.filter(|_| !cfg.require_central);
@@ -525,6 +552,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         Some(p) => AuditLog::open(&p)?,
         None => AuditLog::disabled(),
     });
+    start_audit_retention(&cfg, audit.clone())?;
     if let Err(e) = start_audit_forward(&cfg, &audit) {
         tracing::warn!("audit forwarding to the central server disabled: {e}");
     }

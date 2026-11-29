@@ -81,6 +81,11 @@ pub struct Config {
     /// Ends the session after this long without any client action (keyboard
     /// or mouse), in seconds. Default 60; accepted from 60 to 3600.
     pub idle_timeout_secs: u64,
+    /// Days of audit events kept (1 to 90); older ones are deleted.
+    pub log_keep_days: u64,
+    /// File this configuration was read from.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
     /// Allow connecting without a password, as long as the local user
     /// authorizes it on the spot (like AnyDesk). Whoever signs in with a
     /// password or a paired device skips the prompt.
@@ -174,6 +179,8 @@ impl Default for Config {
             lan_only: false,
             ask_before_accept: false,
             idle_timeout_secs: 60,
+            log_keep_days: 1,
+            source: None,
             allow_attended: false,
             files_send: false,
             files_receive: false,
@@ -313,6 +320,7 @@ impl Config {
     /// Validates dangerous combinations. Normalizes `require_tls -> tls`.
     pub fn validate(&mut self, password: &Option<String>) -> anyhow::Result<()> {
         self.idle_timeout_secs = self.idle_timeout_secs.clamp(60, 3600);
+        self.log_keep_days = self.log_keep_days.clamp(1, 90);
         self.tls |= self.require_tls;
         if self.password.is_some() {
             tracing::warn!(

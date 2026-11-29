@@ -79,7 +79,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         if want != shown {
             shown = want;
             if want {
-                kb.show_soft_input(true);
+                // not "implicit": Android ignores implicit requests in
+                // landscape, where the remote screen is usually used
+                kb.show_soft_input(false);
             } else {
                 kb.hide_soft_input(true);
             }

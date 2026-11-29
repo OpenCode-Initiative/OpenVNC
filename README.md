@@ -180,6 +180,11 @@ The native protocol listens by default on the VNC port + 1 (5901).
 - Stored passwords are encrypted with DPAPI on Windows and with an Android
   Keystore key on Android. On other systems they go in a file readable only by
   your user.
+- **Logs**: the client keeps its own activity of today and yesterday (side menu,
+  **Activity log**); older days are deleted at 00:00 or when the app opens.
+  The server keeps its audit for 24 hours by default, up to 90 days
+  (`log_keep_days`, or the **Logs** screen of OpenVNC Config), and permanently
+  deletes older events.
 - **Advanced options**: TLS mode (pinning, TOFU, internal CA), exclusive
   access, **Sign in with your company account (SSO)** and the SSO provider CA.
 - **Company sign-in** (central server): sign in once and pick a machine from the list.
