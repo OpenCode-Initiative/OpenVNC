@@ -858,8 +858,11 @@ fn firewall(port: u16, lan_only: bool) -> anyhow::Result<()> {
          New-NetFirewallRule -DisplayName '{RULE}' -Direction Inbound -Action Allow -Protocol TCP \
            -LocalPort {port},{np} -Program '{exe}' -Profile {profile} {remote} | Out-Null; \
          New-NetFirewallRule -DisplayName '{RULE} (QUIC)' -Direction Inbound -Action Allow -Protocol UDP \
-           -LocalPort {np} -Program '{exe}' -Profile {profile} {remote} | Out-Null",
-        exe = exe.display()
+           -LocalPort {np} -Program '{exe}' -Profile {profile} {remote} | Out-Null; \
+         New-NetFirewallRule -DisplayName '{RULE} (discovery)' -Direction Inbound -Action Allow -Protocol UDP \
+           -LocalPort {discovery} -Program '{exe}' -Profile {profile} -RemoteAddress LocalSubnet | Out-Null",
+        exe = exe.display(),
+        discovery = openvnc_security::discovery::PORT
     );
     powershell(&script).map(|_| ())
 }
@@ -1319,6 +1322,12 @@ impl eframe::App for App {
                 }
                 ui.add_space(8.0);
                 theme::header(ui, 48.0, 22.0);
+                if let Some(id) = self.computer_id() {
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("This computer's ID").small().weak());
+                        ui.label(egui::RichText::new(id).strong().monospace());
+                    });
+                }
                 ui.heading(if self.wizard { "Wizard" } else { "Settings" });
                 ui.add_space(8.0);
                 let cur = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
@@ -1425,6 +1434,18 @@ struct Logs {
 }
 
 impl App {
+    /// ID written by the server the first time it started.
+    fn computer_id(&self) -> Option<String> {
+        use openvnc_security::discovery;
+        let state = self
+            .table
+            .get("state_dir")
+            .and_then(|v| v.as_str())
+            .map_or_else(|| data_dir().join("state"), PathBuf::from);
+        let text = std::fs::read_to_string(state.join("machine-id")).ok()?;
+        discovery::parse_id(text.trim()).map(|id| discovery::format_id(&id))
+    }
+
     fn log_path(&self) -> PathBuf {
         let text = |k: &str| {
             self.table

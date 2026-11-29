@@ -81,6 +81,8 @@ pub struct Config {
     /// Ends the session after this long without any client action (keyboard
     /// or mouse), in seconds. Default 60; accepted from 60 to 3600.
     pub idle_timeout_secs: u64,
+    /// Answer searches for this computer's ID on the local network (UDP 5902).
+    pub discovery: bool,
     /// Days of audit events kept (1 to 90); older ones are deleted.
     pub log_keep_days: u64,
     /// File this configuration was read from.
@@ -179,6 +181,7 @@ impl Default for Config {
             lan_only: false,
             ask_before_accept: false,
             idle_timeout_secs: 60,
+            discovery: true,
             log_keep_days: 1,
             source: None,
             allow_attended: false,

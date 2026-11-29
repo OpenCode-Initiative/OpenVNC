@@ -8,6 +8,7 @@
 
 pub mod audit;
 pub mod central;
+pub mod discovery;
 pub mod enroll;
 pub mod negotiate;
 pub mod oidc;

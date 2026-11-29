@@ -180,6 +180,10 @@ The native protocol listens by default on the VNC port + 1 (5901).
 - Stored passwords are encrypted with DPAPI on Windows and with an Android
   Keystore key on Android. On other systems they go in a file readable only by
   your user.
+- **Computer ID**: each installed server has a 9-digit ID (shown in OpenVNC
+  Config). In the client, type it instead of the address, or use **Computers on
+  this network**. It is found by UDP broadcast (port 5902), so it does not cross
+  VPNs or subnets; the ID is not a password. `discovery = false` turns it off.
 - **Logs**: the client keeps its own activity of today and yesterday (side menu,
   **Activity log**); older days are deleted at 00:00 or when the app opens.
   The server keeps its audit for 24 hours by default, up to 90 days

@@ -61,6 +61,7 @@ openvnc-central -c central.toml grant --group support --machine pc-01 --perms vi
 openvnc-central -c central.toml grant --user carol --machine pc-01 --perms view --ask true
 openvnc-central -c central.toml revoke --user carol --machine pc-01
 openvnc-central -c central.toml grants
+openvnc-central -c central.toml scan     # servers on the local network
 openvnc-central -c central.toml audit --limit 100
 openvnc-central -c central.toml sheet alice --machine pc-01 --out alice.html
 ```

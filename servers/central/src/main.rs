@@ -49,6 +49,8 @@ struct Cli {
 enum Cmd {
     /// Creates the CA, keys and an empty database.
     Init,
+    /// Lists the OpenVNC servers answering on the local network.
+    Scan,
     /// Starts the HTTPS server.
     Serve,
     /// Exports the CA (PEM) to install on clients and servers.
@@ -351,6 +353,7 @@ fn main() -> Result<()> {
             );
             println!("revoked: {subj} -> {}", s.machine);
         }
+        Cmd::Scan => scan(&Store::load(&sp)?)?,
         Cmd::Grants => {
             for g in Store::load(&sp)?.grants {
                 let ask = g.ask.map(|a| format!(" ask={a}")).unwrap_or_default();
@@ -704,4 +707,39 @@ fn serve(cfg: Config) -> Result<()> {
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     })
+}
+/// Servers on the local network and whether each is registered here (matched
+/// by certificate fingerprint). Nothing is registered automatically: anyone on
+/// the network can answer.
+fn scan(store: &Store) -> anyhow::Result<()> {
+    use openvnc_security::discovery;
+    let found = discovery::search(None, Duration::from_secs(2))?;
+    if found.is_empty() {
+        println!("no server answered");
+    }
+    for f in found {
+        let a = f.announcement;
+        let same = |fp: &str| {
+            a.fingerprint
+                .as_deref()
+                .is_some_and(|x| x.eq_ignore_ascii_case(fp))
+        };
+        let known = store
+            .machines
+            .iter()
+            .find(|(_, m)| m.fingerprint.as_deref().is_some_and(same));
+        let state = known.map_or_else(
+            || "not registered".into(),
+            |(id, _)| format!("registered as {id}"),
+        );
+        println!(
+            "{}\t{}\t{}:{}\t{}\t{state}",
+            discovery::format_id(&a.id),
+            a.name,
+            f.ip,
+            a.native_port.unwrap_or(a.port),
+            a.fingerprint.as_deref().unwrap_or("no TLS")
+        );
+    }
+    Ok(())
 }

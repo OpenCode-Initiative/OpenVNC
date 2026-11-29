@@ -7,6 +7,7 @@ mod catalog;
 mod drawer;
 mod enroll;
 pub(crate) mod explorer;
+mod find;
 mod hud;
 mod input;
 mod keybar;
@@ -442,6 +443,8 @@ struct App {
     prof: drawer::ProfileUi,
     /// Connection link import.
     enroll: enroll::EnrollUi,
+    /// Search for computers on the local network.
+    find: find::Find,
     /// Activity log of today and yesterday.
     logs: logs::Logs,
 }
@@ -608,6 +611,7 @@ impl App {
             drawer: drawer::Drawer::default(),
             prof: drawer::ProfileUi::load(),
             enroll: enroll::EnrollUi::default(),
+            find: find::Find::default(),
             logs: logs::Logs::open(),
         };
         // a wide window starts with the side menu open when it has something
@@ -627,6 +631,9 @@ impl App {
     /// Final address: if the field already has a port or display, use it as is;
     /// otherwise join the host with the chosen port.
     fn target(&self) -> String {
+        if let Some(address) = self.find.address(&self.host) {
+            return address;
+        }
         let h = self.host.trim();
         let port = match self.port.trim() {
             "" => "5900",
@@ -655,6 +662,10 @@ impl App {
     }
 
     fn connect_with(&mut self, ctx: &egui::Context, accept_new: bool) {
+        // an ID is first looked up on the network, then this runs again
+        if !self.find_id(ctx, accept_new) {
+            return;
+        }
         let addr = match openvnc_transport::parse_address(&self.target()) {
             Ok(a) => a,
             Err(e) => {
@@ -1225,6 +1236,7 @@ impl App {
         {
             return;
         }
+        self.poll_find(ctx);
         self.drawer_ui(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             let height = ui.available_height();
@@ -1865,7 +1877,7 @@ impl App {
             .horizontal(|ui| {
                 let pw = 90.0;
                 let r = ui.add(big(egui::TextEdit::singleline(&mut self.host)
-                    .hint_text("e.g. 192.168.0.10 or pc-name")
+                    .hint_text("ID (123 456 789), IP or name")
                     .desired_width(ui.available_width() - pw - 10.0)));
                 ui.add(big(egui::TextEdit::singleline(&mut self.port)
                     .hint_text("5900")
@@ -1876,6 +1888,7 @@ impl App {
                 r
             })
             .inner;
+        self.find_ui(ui);
         field(
             ui,
             if self.user.is_empty() {

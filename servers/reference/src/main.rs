@@ -492,6 +492,39 @@ fn pair_cmd(cfg: &Config, op: &PairOp) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Answers searches for this computer's ID on the local network.
+fn start_discovery(cfg: &Config, port: u16) -> anyhow::Result<()> {
+    use openvnc_security::discovery;
+    let path = cfg.state_dir().join("machine-id");
+    let fingerprint = if cfg.tls {
+        Some(identity(cfg)?.fingerprint().to_string())
+    } else {
+        None
+    };
+    let name = cfg.name.clone();
+    let native_port = cfg.native_listen.map(|a| a.port());
+    std::thread::Builder::new()
+        .name("discovery".into())
+        .spawn(move || {
+            let run = || -> std::io::Result<()> {
+                let me = discovery::Announcement {
+                    id: discovery::load_or_create_id(&path)?,
+                    name,
+                    port,
+                    native_port,
+                    fingerprint,
+                };
+                tracing::info!(id = %discovery::format_id(&me.id), "computer ID");
+                let socket = std::net::UdpSocket::bind(("0.0.0.0", discovery::PORT))?;
+                discovery::respond(&socket, &me)
+            };
+            if let Err(e) = run() {
+                tracing::warn!("network discovery stopped: {e}");
+            }
+        })?;
+    Ok(())
+}
+
 /// Deletes audit entries older than `log_keep_days`, now and every 10
 /// minutes. The file is read again each time, so a change made in OpenVNC
 /// Config applies without a restart; if it cannot be read, nothing is deleted.
@@ -553,6 +586,12 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         None => AuditLog::disabled(),
     });
     start_audit_retention(&cfg, audit.clone())?;
+    // only for an installation with a configuration file
+    if cfg.discovery && cfg.source.is_some() {
+        if let Err(e) = start_discovery(&cfg, listener.local_addr()?.port()) {
+            tracing::warn!("network discovery disabled: {e:#}");
+        }
+    }
     if let Err(e) = start_audit_forward(&cfg, &audit) {
         tracing::warn!("audit forwarding to the central server disabled: {e}");
     }

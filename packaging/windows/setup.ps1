@@ -89,6 +89,10 @@ if (-not $SetupDone) {
     New-NetFirewallRule -DisplayName "$Rule (QUIC)" -Direction Inbound -Action Allow -Protocol UDP `
         -LocalPort $Native -Program $server -Profile Private, Domain `
         -RemoteAddress LocalSubnet | Out-Null
+    # answers searches for this computer's ID
+    New-NetFirewallRule -DisplayName "$Rule (discovery)" -Direction Inbound -Action Allow -Protocol UDP `
+        -LocalPort 5902 -Program $server -Profile Private, Domain `
+        -RemoteAddress LocalSubnet | Out-Null
 }
 
 # previous versions started the server through a scheduled task at logon
