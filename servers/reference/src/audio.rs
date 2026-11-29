@@ -11,6 +11,7 @@ const QUEUE: usize = 16;
 /// Frames per packet (20 ms at 48 kHz).
 const FRAMES: usize = 960;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Running {
     tx: broadcast::Sender<Vec<u8>>,
     #[cfg(windows)]

@@ -42,6 +42,11 @@ impl Queue {
     }
 
     /// Fills an output buffer with `channels` channels; silence when empty.
+    // no output on Linux yet
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "android")),
+        allow(dead_code)
+    )]
     fn fill(&mut self, out: &mut [f32], channels: usize) {
         for frame in out.chunks_mut(channels.max(1)) {
             let left = self.samples.pop_front().unwrap_or(0.0);
