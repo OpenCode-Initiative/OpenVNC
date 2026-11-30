@@ -192,6 +192,59 @@ enum TrustIssue {
     Changed(String),
 }
 
+/// Opens the native channel (files, monitors) planned for `remote`, once;
+/// `auth` replaces the planned credentials (the session ticket).
+fn start_files(
+    rt: &tokio::runtime::Runtime,
+    remote: &mut Remote,
+    auth: Option<NativeAuth>,
+    ctx: &egui::Context,
+) {
+    let Some((addr, planned)) = remote.files_plan.take() else {
+        return;
+    };
+    match files_tls(remote.security, &remote.tls_arg, &remote.title) {
+        Ok(tls) => {
+            remote.files = Some(transfer::FileLink::spawn(
+                rt.handle(),
+                addr,
+                tls,
+                auth.unwrap_or(planned),
+                ctx.clone(),
+            ));
+        }
+        Err(e) => tracing::warn!("files: {e:#}"),
+    }
+}
+
+/// Why a connection ended, in words for the user (screen and activity log).
+fn disconnect_reason(r: &str, had_password: bool, got_frame: bool) -> String {
+    // the host's own reason (RFB SecurityResult), e.g. nobody to approve
+    if let Some(i) = r.find("server refused: ") {
+        let why = r[i + "server refused: ".len()..].trim();
+        if !why.is_empty() {
+            return why.chars().filter(|c| !c.is_control()).take(300).collect();
+        }
+    }
+    if r.contains("VeNCrypt subtype") && !had_password {
+        return "This computer requires a password. Enter the remote access password set on \
+                the server."
+            .into();
+    }
+    if r.contains("authentication failed") {
+        return "Wrong password.".into();
+    }
+    if !got_frame && (r.contains("close_notify") || r.contains("authentication rejected")) {
+        return "The remote computer did not approve the connection (nobody clicked Allow, or \
+                it was denied)."
+            .into();
+    }
+    if r.contains("close_notify") {
+        return "The remote computer closed the connection.".into();
+    }
+    format!("disconnected: {r}")
+}
+
 fn trust_issue(reason: &str) -> Option<TrustIssue> {
     if reason.contains("CERTIFICATE CHANGED") {
         return Some(TrustIssue::Changed(reason.to_string()));
@@ -989,27 +1042,18 @@ impl App {
                         encrypted,
                         ..
                     } => {
+                        // logged as "connected" on the first screen update:
+                        // the host may still refuse (local approval)
                         remote.connected = true;
-                        self.logs
-                            .record("connected", &[("computer", &remote.label)]);
-                        if let Some((addr, auth)) = remote.files_plan.take() {
-                            if remote.security == Security::Tofu {
-                                if let Some(id) = &remote.computer_id {
-                                    find::pin(id, &remote.title);
-                                }
+                        if remote.files_plan.is_some() && remote.security == Security::Tofu {
+                            if let Some(id) = &remote.computer_id {
+                                find::pin(id, &remote.title);
                             }
-                            match files_tls(remote.security, &remote.tls_arg, &remote.title) {
-                                Ok(tls) => {
-                                    remote.files = Some(transfer::FileLink::spawn(
-                                        self.rt.handle(),
-                                        addr,
-                                        tls,
-                                        auth,
-                                        ctx.clone(),
-                                    ));
-                                }
-                                Err(e) => tracing::warn!("files: {e:#}"),
-                            }
+                        }
+                        // without credentials the second channel waits for the
+                        // session ticket, so the host does not ask twice
+                        if !matches!(remote.files_plan, Some((_, NativeAuth::None))) {
+                            start_files(&self.rt, remote, None, ctx);
                         }
                         remote.advisories =
                             openvnc_client::advisory::for_connection(encrypted, legacy_auth);
@@ -1036,29 +1080,24 @@ impl App {
                         remote.connected = false;
                         remote.game.disconnected();
                         remote.sound.disconnected();
-                        self.logs.record(
-                            "disconnected",
-                            &[("computer", &remote.label), ("reason", &reason)],
+                        let why = disconnect_reason(
+                            &reason.to_string(),
+                            remote.had_password,
+                            remote.got_frame,
                         );
+                        // a session that never opened is a failed attempt
+                        let event = if remote.got_frame {
+                            "disconnected"
+                        } else {
+                            "connection_failed"
+                        };
+                        self.logs
+                            .record(event, &[("computer", &remote.label), ("reason", &why)]);
                         remote.status = if retrying {
-                            format!("connection lost ({reason}); reconnecting...")
+                            format!("connection lost ({why}); reconnecting...")
                         } else {
                             remote.ended = true;
-                            let r = reason.to_string();
-                            if r.contains("VeNCrypt subtype") && !remote.had_password {
-                                "This computer requires a password. Enter the remote access \
-                                 password set on the server."
-                                    .to_string()
-                            } else if !remote.got_frame
-                                && (r.contains("close_notify")
-                                    || r.contains("authentication rejected"))
-                            {
-                                "The remote computer rejected or did not approve the connection \
-                                 (the person at the machine needs to click Allow)."
-                                    .to_string()
-                            } else {
-                                format!("disconnected: {r}")
-                            }
+                            why
                         };
                     }
                     SessionEvent::CutText(t) => {
@@ -1089,7 +1128,18 @@ impl App {
                     SessionEvent::Resized { width, height } => {
                         remote.status = format!("{width}x{height}");
                     }
-                    SessionEvent::Updated => remote.got_frame = true,
+                    SessionEvent::Ticket(t) => {
+                        start_files(&self.rt, remote, Some(NativeAuth::Ticket(t)), ctx);
+                    }
+                    SessionEvent::Updated => {
+                        if !remote.got_frame {
+                            self.logs
+                                .record("connected", &[("computer", &remote.label)]);
+                            // a host without tickets: the channel opens as before
+                            start_files(&self.rt, remote, None, ctx);
+                        }
+                        remote.got_frame = true;
+                    }
                     SessionEvent::Bell => {}
                     SessionEvent::AudioAvailable => remote.sound.available = true,
                     SessionEvent::Game { detected, enabled } => remote.game.hint(detected, enabled),
@@ -1161,12 +1211,12 @@ impl App {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (i, t) in self.tabs.iter().enumerate() {
+                            // drawn, not text: the Android font has no
+                            // circle or cross glyphs (they showed as boxes)
                             let dot = if t.connected {
-                                egui::RichText::new("\u{25CF}")
-                                    .color(egui::Color32::from_rgb(80, 180, 80))
+                                egui::Color32::from_rgb(80, 180, 80)
                             } else {
-                                egui::RichText::new("\u{25CF}")
-                                    .color(egui::Color32::from_rgb(220, 160, 0))
+                                egui::Color32::from_rgb(220, 160, 0)
                             };
                             let on = self.active == Some(i);
                             egui::Frame::NONE
@@ -1179,7 +1229,11 @@ impl App {
                                 .inner_margin(egui::Margin::symmetric(10, 4))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(dot);
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(10.0, 10.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(rect.center(), 5.0, dot);
                                         let r = ui
                                             .add(
                                                 egui::Label::new(
@@ -1192,10 +1246,19 @@ impl App {
                                         if r.clicked() {
                                             self.active = Some(i);
                                         }
-                                        if ui
-                                            .add(egui::Button::new("\u{2715}").frame(false))
-                                            .on_hover_text("Disconnect and close the tab")
-                                            .clicked()
+                                        let side = ui.text_style_height(&egui::TextStyle::Body);
+                                        let (rect, x) = ui.allocate_exact_size(
+                                            egui::vec2(side, side),
+                                            egui::Sense::click(),
+                                        );
+                                        let color = ui.style().interact(&x).fg_stroke.color;
+                                        let r = rect.shrink(side * 0.25);
+                                        let stroke = egui::Stroke::new(2.0_f32, color);
+                                        ui.painter()
+                                            .line_segment([r.left_top(), r.right_bottom()], stroke);
+                                        ui.painter()
+                                            .line_segment([r.right_top(), r.left_bottom()], stroke);
+                                        if x.on_hover_text("Disconnect and close the tab").clicked()
                                         {
                                             close = Some(i);
                                         }
@@ -1229,19 +1292,48 @@ impl App {
         let mut accept = false;
         match issue {
             TrustIssue::Unknown(fp) => {
-                egui::Window::new("Unknown server")
+                // the name is only what the computer announced on the local
+                // network; the certificate is what gets remembered
+                let seen = self.find.announced(&self.host);
+                let norm = |s: &str| s.replace(':', "").to_ascii_lowercase();
+                let matches = seen
+                    .as_ref()
+                    .and_then(|(_, f)| f.as_deref())
+                    .is_some_and(|f| norm(f) == norm(fp));
+                let address = self
+                    .find
+                    .address(&self.host)
+                    .unwrap_or_else(|| self.host.trim().to_string());
+                egui::Window::new("First connection")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
-                        ui.label(format!("First connection to {}.", self.host));
-                        ui.label("Verify the SHA-256 fingerprint with the server administrator:");
+                        match &seen {
+                            Some((name, _)) if !name.trim().is_empty() => {
+                                ui.heading(name.trim());
+                            }
+                            _ => {
+                                ui.heading("New computer");
+                            }
+                        }
+                        ui.label(format!("Address: {address}"));
+                        if matches {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(80, 180, 80),
+                                "Same computer that answered on this network.",
+                            );
+                        }
                         ui.add_space(6.0);
-                        ui.monospace(fp);
+                        ui.label("This is the first connection from this device. Connect only if this is the address you were given. From now on, the app checks that it is always the same computer.");
+                        ui.add_space(4.0);
+                        ui.collapsing("Technical details", |ui| {
+                            ui.label("Certificate fingerprint (SHA-256):");
+                            ui.monospace(fp);
+                        });
                         ui.add_space(6.0);
-                        ui.label("Once accepted, it is saved in known_hosts and every future connection requires the same certificate.");
                         ui.horizontal(|ui| {
-                            if ui.button("Accept and connect").clicked() {
+                            if ui.button("Connect").clicked() {
                                 accept = true;
                             }
                             if ui.button("Cancel").clicked() {
@@ -2928,6 +3020,25 @@ fn handle_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnect_reasons_are_readable() {
+        assert_eq!(
+            disconnect_reason(
+                "protocol error: server refused: Nobody is signed in. Use the password.",
+                false,
+                false
+            ),
+            "Nobody is signed in. Use the password."
+        );
+        let eof = "peer closed connection without sending TLS close_notify: https://x";
+        assert!(disconnect_reason(eof, false, false).contains("did not approve"));
+        assert_eq!(
+            disconnect_reason(eof, true, true),
+            "The remote computer closed the connection."
+        );
+        assert!(!disconnect_reason(eof, true, true).contains("http"));
+    }
 
     #[test]
     fn detects_trust_failures() {

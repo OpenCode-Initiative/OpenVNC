@@ -127,6 +127,11 @@ pub mod auth_method {
     pub const DEVICE: u8 = 2;
     /// SSO: `secret` is the ID token (JWT) issued by the OIDC provider.
     pub const OIDC: u8 = 3;
+    /// Session ticket: `secret` is the 32-byte single-use ticket the server
+    /// handed over the RFB session of the same client (pseudo-encoding
+    /// `OPENVNC_TICKET`) once it was approved. Opens this channel with the
+    /// approval already given; used only when the server offers it.
+    pub const TICKET: u8 = 4;
 }
 
 /// Rectangle encodings in FRAME_UPDATE.

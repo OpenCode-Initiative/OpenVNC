@@ -823,7 +823,9 @@ mod win {
         if !valid_sid_text(user) {
             return Err(io::Error::other("invalid SID"));
         }
-        let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;0x12008b;;;{user})"));
+        // explicit owner: a SYSTEM token's default owner is Administrators,
+        // and the tray refuses any pipe not owned by SYSTEM
+        let sddl = wide(&format!("O:SYD:P(A;;GA;;;SY)(A;;0x12008b;;;{user})"));
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: zero-terminated SDDL; valid output; freed below.
         if unsafe {
@@ -1244,6 +1246,8 @@ mod win {
         // last notice already seen; the first state only sets the baseline
         // (old notices, from before this tray, do not show up)
         let mut last_notice: Option<u64> = None;
+        // last connection error, logged once
+        let mut last_err: Option<String> = None;
         loop {
             let connected = CONN.lock().map(|g| g.is_some()).unwrap_or(false);
             if !connected {
@@ -1252,9 +1256,15 @@ mod win {
                 }
                 match connect(&name) {
                     Ok(h) => {
+                        last_err = None;
                         *CONN.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        let e = e.to_string();
+                        if last_err.as_deref() != Some(e.as_str()) {
+                            tracing::warn!("tray pipe: {e}");
+                            last_err = Some(e);
+                        }
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     }

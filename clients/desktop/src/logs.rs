@@ -208,18 +208,20 @@ impl Logs {
         self.record("activity_log", &[("cleared", "true")]);
     }
 
-    /// Copies what is kept to the Downloads folder.
+    /// Saves what is kept to the Downloads folder, as readable text (the
+    /// same lines as the screen, newest first).
     fn export(&mut self) {
         let to = PathBuf::from(catalog::download_path("openvnc-activity-log.txt"));
-        let copied = match &self.path {
-            Some(p) if p.exists() => {
-                if let Some(dir) = to.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                std::fs::copy(p, &to).map(|_| ())
-            }
-            _ => std::fs::write(&to, b""),
-        };
+        let secs = kept_secs(Zoned::now().date(), DAYS);
+        let entries = self
+            .path
+            .as_deref()
+            .and_then(|p| audit::read_recent(p, secs).ok())
+            .unwrap_or_default();
+        if let Some(dir) = to.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let copied = std::fs::write(&to, logview::text(&entries));
         self.msg = Some(match copied {
             Ok(()) => format!("Saved to {}", to.display()),
             Err(e) => format!("could not export to {}: {e}", to.display()),

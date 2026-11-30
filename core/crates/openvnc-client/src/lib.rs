@@ -136,6 +136,9 @@ pub enum SessionEvent {
     Bell,
     /// The host shares its sound.
     AudioAvailable,
+    /// The host approved this session and handed a single-use ticket for
+    /// its native channel ([`native::NativeAuth::Ticket`]).
+    Ticket([u8; openvnc_codecs::encoding::TICKET_LEN]),
     /// The host knows game mode.
     Game {
         /// A full screen game was detected.
@@ -616,6 +619,7 @@ fn handle_event(e: Event, client: &mut Client, ctx: &Ctx, connected: &mut bool) 
         Event::StartTls => {} // handled in drive
         Event::Bell => ctx.emit(SessionEvent::Bell),
         Event::AudioAvailable => ctx.emit(SessionEvent::AudioAvailable),
+        Event::Ticket(t) => ctx.emit(SessionEvent::Ticket(t)),
         Event::Audio(_) => {} // handled in drive
         Event::Game { detected, enabled } => ctx.emit(SessionEvent::Game { detected, enabled }),
         Event::CutText(t) => ctx.emit(SessionEvent::CutText(t)),

@@ -452,6 +452,8 @@ struct App {
     f_recv: bool,
     f_send: bool,
     f_dir: String,
+    /// Name shown to clients; empty = the Windows computer name.
+    computer_name: String,
     f_max: String,
     idle_min: u32,
     /// Networks allowed to connect (CIDR, comma separated). Empty = all.
@@ -468,6 +470,11 @@ struct App {
     task: Option<Task>,
     /// Log screen, when open.
     logs: Option<Logs>,
+}
+
+/// The Windows computer name, used by the server when no name is set.
+fn default_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "this computer".into())
 }
 
 fn get_bool(t: &toml::Table, k: &str, d: bool) -> bool {
@@ -513,6 +520,7 @@ impl App {
             f_recv: get_bool(&table, "files_receive", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
+            computer_name: get_str(&table, "name").unwrap_or_default(),
             f_max: table
                 .get("files_max_mb")
                 .and_then(|v| v.as_integer())
@@ -693,6 +701,20 @@ impl App {
         t.insert("allow_attended".into(), self.ask.into());
         t.insert("files_receive".into(), self.f_recv.into());
         t.insert("files_send".into(), self.f_send.into());
+        let name: String = self
+            .computer_name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        // empty: the Windows name, as the installer sets it
+        let name = if name.is_empty() {
+            default_name()
+        } else {
+            name
+        };
+        t.insert("name".into(), name.into());
         if self.f_dir.trim().is_empty() {
             t.remove("files_dir");
         } else {
@@ -1111,6 +1133,21 @@ impl App {
                 self.save_row(ui, "Save admin password", !self.admin.is_empty());
             }
             Page::Access => {
+                ui.horizontal(|ui| {
+                    ui.label("Computer name:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.computer_name)
+                            .hint_text(default_name())
+                            .char_limit(64)
+                            .desired_width(220.0),
+                    );
+                    tip(
+                        ui,
+                        "Shown to whoever connects: in the list of computers on the network, \
+                         on the first connection and on the tab. Empty = this computer's \
+                         Windows name.",
+                    );
+                });
                 ui.horizontal(|ui| {
                     ui.label("Port:");
                     ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(70.0));
@@ -1917,6 +1954,7 @@ mod tests {
             f_recv: true,
             f_send: true,
             f_dir: String::new(),
+            computer_name: String::new(),
             f_max: "4096".into(),
             idle_min: 1,
             nets: String::new(),

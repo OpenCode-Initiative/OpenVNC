@@ -120,6 +120,22 @@ pub fn who_label(user: &str, peer: &str) -> String {
     }
 }
 
+/// Reason sent to a client without a password when nobody can approve it.
+pub const NOBODY_TO_APPROVE: &str =
+    "Nobody is signed in on this computer to approve the connection. Use the password.";
+
+/// Can a local approval be asked now? In service mode only while the
+/// user's tray is connected; otherwise a window is opened when needed.
+pub fn can_ask() -> bool {
+    if HELPER.load(Ordering::Relaxed) {
+        return crate::trayipc::ASKS
+            .lock()
+            .map(|a| a.alive())
+            .unwrap_or(false);
+    }
+    true
+}
+
 /// Asks the local user whether to accept the connection from `peer`. Denies
 /// if nobody answers within 30 s or if there is no way to ask.
 pub async fn ask_accept(peer: &str) -> bool {
@@ -136,7 +152,8 @@ pub async fn ask_accept(peer: &str) -> bool {
 /// client opens two connections (RFB screen and native file channel); with
 /// this the local user approves only once: the second connection from the
 /// same IP and identity reuses the approval while the first one is open.
-/// Unauthenticated sessions never go in here nor reuse anything.
+/// Unauthenticated sessions never go in here: their second connection
+/// reuses only an answer given in the last `ANON_WINDOW`.
 static APPROVED: std::sync::Mutex<Vec<(std::net::IpAddr, String, usize)>> =
     std::sync::Mutex::new(Vec::new());
 /// IPs with a prompt open on screen (at most one per IP).
@@ -144,8 +161,105 @@ static PENDING: std::sync::Mutex<Vec<std::net::IpAddr>> = std::sync::Mutex::new(
 /// Prompts open at the same time; above that, refuses right away.
 const MAX_PENDING: usize = 3;
 
+/// How long an answer about an unauthenticated client also covers its
+/// second connection (the client opens both right away).
+const ANON_WINDOW: Duration = Duration::from_secs(10);
+
+/// Last answer per IP for unauthenticated clients: (ip, when, allowed).
+static ANON: std::sync::Mutex<Vec<(std::net::IpAddr, std::time::Instant, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Refusals per IP; a refusal ends every approved session from that IP
+/// (answering No means no access at all, not only for that connection).
+static DENIED: std::sync::Mutex<Vec<(std::net::IpAddr, u64)>> = std::sync::Mutex::new(Vec::new());
+
+fn denials(ip: std::net::IpAddr) -> u64 {
+    DENIED
+        .lock()
+        .ok()
+        .and_then(|v| v.iter().find(|(a, _)| *a == ip).map(|(_, n)| *n))
+        .unwrap_or(0)
+}
+
+fn deny(ip: std::net::IpAddr) {
+    if let Ok(mut v) = DENIED.lock() {
+        match v.iter_mut().find(|(a, _)| *a == ip) {
+            Some(e) => e.1 += 1,
+            None => v.push((ip, 1)),
+        }
+    }
+}
+
+/// Recent answer for an unauthenticated client at `ip`.
+fn anon_answer(ip: std::net::IpAddr) -> Option<bool> {
+    let v = ANON.lock().ok()?;
+    v.iter()
+        .find(|(a, t, _)| *a == ip && t.elapsed() < ANON_WINDOW)
+        .map(|(_, _, ok)| *ok)
+}
+
+fn anon_record(ip: std::net::IpAddr, ok: bool) {
+    if let Ok(mut v) = ANON.lock() {
+        v.retain(|(a, t, _)| *a != ip && t.elapsed() < ANON_WINDOW);
+        v.push((ip, std::time::Instant::now(), ok));
+    }
+}
+
+/// How long a session ticket can be redeemed.
+const TICKET_TTL: Duration = Duration::from_secs(10);
+/// Tickets waiting to be redeemed: (ticket, ip, issued).
+type Ticket = [u8; openvnc_codecs::encoding::TICKET_LEN];
+static TICKETS: std::sync::Mutex<Vec<(Ticket, std::net::IpAddr, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Issues a single-use ticket for the native channel of an approved
+/// session from `ip` (handed over the TLS RFB session).
+pub fn issue_ticket(ip: std::net::IpAddr) -> Option<Ticket> {
+    let mut t: Ticket = [0; openvnc_codecs::encoding::TICKET_LEN];
+    getrandom::getrandom(&mut t).ok()?;
+    let mut v = TICKETS.lock().ok()?;
+    v.retain(|(_, _, at)| at.elapsed() < TICKET_TTL);
+    // bounded: a client only needs one at a time
+    if v.len() >= 64 {
+        v.remove(0);
+    }
+    v.push((t, ip, std::time::Instant::now()));
+    Some(t)
+}
+
+/// Redeems a ticket: valid once, within `TICKET_TTL`, from the same IP it
+/// was issued to. The approval it carries ends with the same refusals.
+pub fn redeem_ticket(ip: std::net::IpAddr, secret: &[u8]) -> Option<Approval> {
+    let mut v = TICKETS.lock().ok()?;
+    v.retain(|(_, _, at)| at.elapsed() < TICKET_TTL);
+    // constant time per entry: the comparison does not leak the ticket
+    let i = v.iter().position(|(t, a, _)| {
+        secret.len() == t.len()
+            && t.iter().zip(secret).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+            && *a == ip
+    })?;
+    v.remove(i);
+    drop(v);
+    Some(Approval::new(None, Some(ip)))
+}
+
 /// Approval valid while the session exists.
-pub struct Approval(Option<(std::net::IpAddr, String)>);
+pub struct Approval(
+    Option<(std::net::IpAddr, String)>,
+    Option<(std::net::IpAddr, u64)>,
+);
+
+impl Approval {
+    fn new(key: Option<(std::net::IpAddr, String)>, ip: Option<std::net::IpAddr>) -> Self {
+        Approval(key, ip.map(|ip| (ip, denials(ip))))
+    }
+
+    /// The local user refused a later connection from the same IP: this
+    /// session must end too.
+    pub fn revoked(&self) -> bool {
+        self.1.is_some_and(|(ip, n)| denials(ip) > n)
+    }
+}
 
 impl Drop for Approval {
     fn drop(&mut self) {
@@ -167,7 +281,7 @@ fn hold(ip: std::net::IpAddr, id: String) -> Approval {
             None => v.push((ip, id.clone(), 1)),
         }
     }
-    Approval(Some((ip, id)))
+    Approval::new(Some((ip, id)), Some(ip))
 }
 
 /// Identity used to match sessions: user without surrounding spaces; single
@@ -242,13 +356,21 @@ fn prompt_label(user: &str, peer: &str, authenticated: bool) -> String {
 pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<Approval> {
     let label = prompt_label(user, peer, authenticated);
     let Some(ip) = crate::lockout::peer_ip(peer) else {
-        return ask_accept(&label).await.then_some(Approval(None));
+        return ask_accept(&label).await.then(|| Approval::new(None, None));
     };
     let id = identity(user);
     let deadline = tokio::time::Instant::now() + ASK_TIMEOUT + Duration::from_secs(5);
     let slot = loop {
         if authenticated && approved(ip, &id) {
             return Some(hold(ip, id));
+        }
+        // the other connection of the same client was just answered
+        if !authenticated {
+            match anon_answer(ip) {
+                Some(true) => return Some(Approval::new(None, Some(ip))),
+                Some(false) => return None,
+                None => {}
+            }
         }
         match reserve(ip) {
             Reserve::Ok(s) => break s,
@@ -267,10 +389,17 @@ pub async fn ask_once(user: &str, peer: &str, authenticated: bool) -> Option<App
         }
     };
     let ok = ask_accept(&label).await;
+    if !authenticated {
+        anon_record(ip, ok);
+    }
+    if !ok {
+        // No ends everything already open from this IP as well
+        deny(ip);
+    }
     drop(slot);
     match (ok, authenticated) {
         (true, true) => Some(hold(ip, id)),
-        (true, false) => Some(Approval(None)),
+        (true, false) => Some(Approval::new(None, Some(ip))),
         (false, _) => None,
     }
 }
@@ -725,6 +854,58 @@ mod imp {
     pub fn run() -> Result<(), String> {
         let _ = (super::tooltip, &super::AGENT);
         Err("Windows only".into())
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[test]
+    fn no_revokes_every_session_from_the_ip_and_answers_cover_both_connections() {
+        let ip: std::net::IpAddr = "192.0.2.77".parse().unwrap();
+        let other: std::net::IpAddr = "192.0.2.78".parse().unwrap();
+        // allowed: the second connection reuses the answer
+        anon_record(ip, true);
+        assert_eq!(anon_answer(ip), Some(true));
+        let screen = Approval::new(None, Some(ip));
+        let elsewhere = Approval::new(None, Some(other));
+        assert!(!screen.revoked());
+        // a later No ends what was already allowed from that IP only
+        anon_record(ip, false);
+        deny(ip);
+        assert_eq!(anon_answer(ip), Some(false));
+        assert!(screen.revoked());
+        assert!(!elsewhere.revoked());
+        // a new approval after the No is valid again
+        assert!(!Approval::new(None, Some(ip)).revoked());
+    }
+}
+
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+
+    #[test]
+    fn ticket_is_single_use_and_bound_to_the_ip() {
+        let ip: std::net::IpAddr = "192.0.2.90".parse().unwrap();
+        let other: std::net::IpAddr = "192.0.2.91".parse().unwrap();
+        let t = issue_ticket(ip).unwrap();
+        // another IP, a wrong or truncated ticket: refused
+        assert!(redeem_ticket(other, &t).is_none());
+        let mut wrong = t;
+        wrong[0] ^= 1;
+        assert!(redeem_ticket(ip, &wrong).is_none());
+        assert!(redeem_ticket(ip, &t[..31]).is_none());
+        // the right one works once
+        let a = redeem_ticket(ip, &t).expect("valid ticket");
+        assert!(!a.revoked());
+        assert!(redeem_ticket(ip, &t).is_none());
+        // a No from that IP ends the session opened with it
+        deny(ip);
+        assert!(a.revoked());
+        // tickets are random
+        assert_ne!(issue_ticket(ip).unwrap(), issue_ticket(ip).unwrap());
     }
 }
 

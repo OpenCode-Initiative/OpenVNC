@@ -46,6 +46,14 @@ pub mod encoding {
     /// receive a header-only rectangle: the server shares its sound, asked for
     /// with message 251 and delivered in server message 250.
     pub const OPENVNC_AUDIO: i32 = -0x4F56_4E02;
+    /// OpenVNC session ticket (private pseudo-encoding). A client that lists
+    /// it may receive, once the session is approved and only over TLS, a
+    /// header-only rectangle followed by 32 random bytes: a single-use ticket
+    /// that opens the native channel of the same session (auth method
+    /// `TICKET`) without a second approval.
+    pub const OPENVNC_TICKET: i32 = -0x4F56_4E03;
+    /// Size of the session ticket.
+    pub const TICKET_LEN: usize = 32;
     /// ExtendedDesktopSize pseudo-encoding.
     pub const EXTENDED_DESKTOP_SIZE: i32 = -308;
 }

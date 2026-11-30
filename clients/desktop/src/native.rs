@@ -318,6 +318,7 @@ impl App {
                 | SessionEvent::Bell
                 | SessionEvent::Game { .. }
                 | SessionEvent::AudioAvailable
+                | SessionEvent::Ticket(_)
                 | SessionEvent::CutText(_) => {}
             }
         }

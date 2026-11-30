@@ -58,6 +58,9 @@ pub enum NativeAuth {
         /// Token.
         token: String,
     },
+    /// Single-use ticket received on the RFB channel of the same session,
+    /// once it was approved there (see `SessionEvent::Ticket`).
+    Ticket([u8; openvnc_codecs::encoding::TICKET_LEN]),
 }
 
 impl std::fmt::Debug for NativeAuth {
@@ -69,6 +72,7 @@ impl std::fmt::Debug for NativeAuth {
             NativeAuth::User { user, .. } => write!(f, "User({user}, ***)"),
             NativeAuth::Device { id, .. } => write!(f, "Device({id})"),
             NativeAuth::OidcToken(_) => f.write_str("OidcToken(***)"),
+            NativeAuth::Ticket(_) => f.write_str("Ticket(***)"),
         }
     }
 }
@@ -538,6 +542,7 @@ impl NativeClient {
                 (auth_method::DEVICE, id.clone(), token.as_bytes().to_vec())
             }
             NativeAuth::OidcToken(t) => (auth_method::OIDC, String::new(), t.as_bytes().to_vec()),
+            NativeAuth::Ticket(t) => (auth_method::TICKET, String::new(), t.to_vec()),
         };
         if !auth_methods.contains(&method) {
             return Err(perr(format!(
