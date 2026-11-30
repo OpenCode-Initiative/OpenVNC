@@ -22,6 +22,8 @@ pub struct Hud<'a> {
     pub sound: Option<&'a mut bool>,
     /// Game mode, only when the host offers it.
     pub game: Option<&'a mut bool>,
+    /// The host has game mode but it is off there: shown disabled.
+    pub game_off_at_host: bool,
     pub show_files: &'a mut bool,
     pub show_explorer: &'a mut bool,
     pub files: Option<&'a transfer::FileLink>,
@@ -116,11 +118,34 @@ pub fn show(ctx: &egui::Context, h: Hud<'_>) {
                             ui.checkbox(h.fast, "Ultra fast mode (256 colors)");
                             if let Some(sound) = h.sound {
                                 ui.checkbox(sound, "Sound");
+                            } else {
+                                let mut off = false;
+                                ui.add_enabled(false, egui::Checkbox::new(&mut off, "Sound"));
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Not shared by the computer. Turn it on there: OpenVNC Config, \"Share this computer's sound\".",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
                             }
                             if let Some(game) = h.game {
                                 if ui.checkbox(game, "Game mode (beta)").clicked() {
                                     close = true;
                                 }
+                            } else if h.game_off_at_host {
+                                let mut off = false;
+                                ui.add_enabled(
+                                    false,
+                                    egui::Checkbox::new(&mut off, "Game mode (beta)"),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Off on the computer. Turn it on there: OpenVNC Config, \"Game mode (beta)\".",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
                             }
                             if let Some(ns) = h.next_screen {
                                 if ui.button("Switch monitor").clicked() {

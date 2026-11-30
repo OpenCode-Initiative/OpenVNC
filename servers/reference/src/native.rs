@@ -641,7 +641,9 @@ async fn handshake(
                 "auth_failed",
                 &[("peer", peer), ("reason", "invalid ticket")],
             );
-            crate::lock_fail(sh, peer);
+            // not counted for the lockout: a ticket has 256 random bits, so
+            // it cannot be guessed, and a slow but honest client whose ticket
+            // expired must not block its own address
             ctrl.send(Message::AuthResult {
                 ok: false,
                 reason: "invalid or expired session ticket".into(),

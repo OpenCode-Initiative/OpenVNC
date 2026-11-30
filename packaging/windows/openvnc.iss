@@ -48,7 +48,9 @@ Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tas
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "firewall"; Description: "Allow OpenVNC Host through the Windows Firewall (needed to connect to this computer and to find it on the network)"; GroupDescription: "Network access:"
-Name: "firewall\public"; Description: "Also on public networks (SECURITY RISK: on hotel, airport or cafe Wi-Fi, strangers on the same network could reach this computer. Not recommended)"; Flags: unchecked
+; Kept apart and off by default: a new name, so an older install that had
+; it on does not bring it back on its own (Inno Setup reuses past choices).
+Name: "publicnet"; Description: "Allow on PUBLIC networks too (hotel, airport or cafe Wi-Fi). SECURITY RISK: anyone on the same network can try to connect to this computer, and only the password protects it. Only works with the firewall option above. NOT RECOMMENDED"; GroupDescription: "DANGER ZONE (insecure, leave off unless you know you need it):"; Flags: unchecked
 
 [Run]
 Filename: "{app}\openvnc-config.exe"; Description: "Configure the server now (wizard)"; Flags: postinstall nowait skipifsilent; Check: Unconfigured
@@ -105,7 +107,8 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = wpSelectTasks) and WizardIsTaskSelected('firewall\public') then
+  if (CurPageID = wpSelectTasks) and WizardIsTaskSelected('publicnet') and
+    WizardIsTaskSelected('firewall') then
     Result := MsgBox('Allowing OpenVNC Host on public networks lets anyone on the same ' +
       'network (hotel, airport, cafe Wi-Fi) try to connect to this computer. ' +
       'Only the password protects it.' + #13#10#13#10 +
@@ -163,7 +166,7 @@ begin
     '" -Install -Dir "' + ExpandConstant('{app}') + '"';
   if not WizardIsTaskSelected('firewall') then
     Script := Script + ' -NoFirewall'
-  else if WizardIsTaskSelected('firewall\public') then
+  else if WizardIsTaskSelected('publicnet') then
     Script := Script + ' -PublicNetworks';
   Config := ExpandConstant('{commonappdata}\OpenVNC\openvnc.toml');
   Ok := RunOk('powershell.exe', Script);

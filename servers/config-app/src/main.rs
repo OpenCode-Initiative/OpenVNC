@@ -448,6 +448,8 @@ struct App {
     game_mode: bool,
     /// The warning before turning game mode on is open.
     confirm_game: bool,
+    /// The "Game mode" screen of the side menu is open.
+    game_page: bool,
     // files
     f_recv: bool,
     f_send: bool,
@@ -517,6 +519,7 @@ impl App {
             audio: get_bool(&table, "audio", false),
             game_mode: get_bool(&table, "game_mode", false),
             confirm_game: false,
+            game_page: false,
             f_recv: get_bool(&table, "files_receive", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
@@ -1239,7 +1242,6 @@ impl App {
                      turning on \"Sound\" in the app. The microphone is never captured.",
                     |ui| ui.checkbox(&mut self.audio, "Share this computer's sound"),
                 );
-                self.game_ui(ui);
                 ui.add_space(4.0);
                 with_tip(
                     ui,
@@ -1509,19 +1511,41 @@ impl eframe::App for App {
                         self.page = *p;
                         self.msg = None;
                         self.logs = None;
+                        self.game_page = false;
                     }
                 }
                 if !self.wizard {
                     ui.add_space(12.0);
                     ui.separator();
                     let open = self.logs.is_some();
+                    if ui
+                        .selectable_label(self.game_page, "Game mode (beta)")
+                        .clicked()
+                    {
+                        self.game_page = true;
+                        self.logs = None;
+                    }
                     if ui.selectable_label(open, "Logs").clicked() {
                         self.logs = Some(self.read_logs());
+                        self.game_page = false;
                     }
                 }
             });
         if self.logs.is_some() {
             egui::CentralPanel::default().show(ctx, |ui| self.logs_ui(ui));
+            return;
+        }
+        if self.game_page && !self.wizard {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Game mode (beta)");
+                ui.label(
+                    "For playing on this computer from another one: the mouse moves as in a local game, keys stay held, full quality and up to 60 frames per second. Uses much more network; prefer a fast local network.",
+                );
+                ui.label(
+                    "Once it is on here, \"Game mode (beta)\" shows up in the app: in the top bar on a computer, in the menu on a phone.",
+                );
+                self.game_ui(ui);
+            });
             return;
         }
         egui::TopBottomPanel::bottom("nav").show(ctx, |ui| {
@@ -1949,6 +1973,7 @@ mod tests {
             audio: false,
             game_mode: false,
             confirm_game: false,
+            game_page: false,
             ask: false,
             autostart: true,
             f_recv: true,

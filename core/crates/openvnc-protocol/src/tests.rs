@@ -18,6 +18,78 @@ fn frozen_ticket_auth_request() {
     assert_eq!(decode_payload(msg_type::AUTH_REQUEST, payload).unwrap(), m);
 }
 
+/// ADR 0001: the messages and capabilities added after the first release
+/// (SSO, file explorer, input lock, monitor choice, notices). These bytes are
+/// released; if this test needs a change, the protocol change is not allowed.
+#[test]
+fn frozen_released_extensions() {
+    assert_eq!(capability::FS_EXPLORER, 0x0031);
+    assert_eq!(capability::INPUT_LOCK, 0x0040);
+    assert_eq!(capability::SCREEN_SELECT, 0x0050);
+    assert_eq!(capability::NOTICE, 0x0060);
+    assert_eq!(capability::AUTH_OIDC, 0x0200);
+    let cases: Vec<(Message, Vec<u8>)> = vec![
+        (
+            Message::OidcConfig {
+                issuer: "i".into(),
+                client_id: "c".into(),
+                scope: "s".into(),
+            },
+            vec![
+                0, 0, 0, 0x05, 0, 0, 0, 0, 0, 9, 0, 1, b'i', 0, 1, b'c', 0, 1, b's',
+            ],
+        ),
+        (
+            Message::FsRequest {
+                id: 7,
+                op: FsOp::List { path: "/".into() },
+            },
+            vec![0, 0, 0, 0x50, 0, 0, 0, 0, 0, 8, 0, 0, 0, 7, 1, 0, 1, b'/'],
+        ),
+        (
+            Message::FsResponse {
+                id: 7,
+                reply: FsReply::Data {
+                    data: vec![9],
+                    eof: true,
+                },
+            },
+            vec![
+                0, 0, 0, 0x51, 0, 0, 0, 0, 0, 11, 0, 0, 0, 7, 4, 1, 0, 0, 0, 1, 9,
+            ],
+        ),
+        (
+            Message::InputLock { on: true },
+            vec![0, 0, 0, 0x60, 0, 0, 0, 0, 0, 1, 1],
+        ),
+        (
+            Message::InputLockState {
+                on: false,
+                reason: "x".into(),
+            },
+            vec![0, 0, 0, 0x61, 0, 0, 0, 0, 0, 4, 0, 0, 1, b'x'],
+        ),
+        (
+            Message::ScreenSelect { index: 2 },
+            vec![0, 0, 0, 0x70, 0, 0, 0, 0, 0, 1, 2],
+        ),
+        (
+            Message::ScreenInfo { index: 1, count: 3 },
+            vec![0, 0, 0, 0x71, 0, 0, 0, 0, 0, 2, 1, 3],
+        ),
+        (
+            Message::Notice { text: "hi".into() },
+            vec![0, 0, 0, 0x80, 0, 0, 0, 0, 0, 4, 0, 2, b'h', b'i'],
+        ),
+    ];
+    for (m, want) in cases {
+        let bytes = encode(&m).unwrap();
+        assert_eq!(bytes, want, "{m:?}");
+        let code = u16::from_be_bytes([bytes[2], bytes[3]]);
+        assert_eq!(decode_payload(code, &bytes[HEADER_LEN..]).unwrap(), m);
+    }
+}
+
 fn samples() -> Vec<Message> {
     vec![
         Message::ClientHello {
