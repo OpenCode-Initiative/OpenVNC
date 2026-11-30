@@ -1329,10 +1329,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
         // with game mode off the viewer is told once (so it can say where to
         // turn it on) and the host never looks for games
         let look_game = knows_game && (offers_game || hint.is_none());
-        if authed
-            && look_game
-            && view.pending.is_some()
-            && tokio::time::Instant::now() >= next_look
+        if authed && look_game && view.pending.is_some() && tokio::time::Instant::now() >= next_look
         {
             next_look = tokio::time::Instant::now() + GAME_LOOK;
             let found = offers_game && openvnc_platform::game_running();

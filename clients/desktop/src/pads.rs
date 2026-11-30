@@ -412,7 +412,9 @@ fn control_from_json(v: &Value) -> Option<Control> {
     let kind = match v.get("type").and_then(Value::as_str)? {
         "button" => {
             let action = if let Some(k) = v.get("key").and_then(Value::as_u64) {
-                (1..=0xff_ffff).contains(&k).then_some(Action::Key(k as u32))?
+                (1..=0xff_ffff)
+                    .contains(&k)
+                    .then_some(Action::Key(k as u32))?
             } else {
                 let b = v.get("mouse").and_then(Value::as_u64)?;
                 [LEFT, MIDDLE, RIGHT]
@@ -454,113 +456,148 @@ pub fn editor(ctx: &egui::Context, pads: &mut Pads, selected: &mut Option<usize>
         .resizable(false)
         .default_pos(ctx.screen_rect().center_top() + egui::vec2(-150.0, 50.0))
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(ctx.screen_rect().height() * 0.6).show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new("Drag a control to move it. Tap it to change it.")
-                        .small()
-                        .weak(),
-                );
-                let pad = pads.pad_mut();
-                ui.horizontal(|ui| {
-                    ui.label("Profile name");
-                    ui.add(egui::TextEdit::singleline(&mut pad.name).char_limit(MAX_NAME));
-                });
-                ui.add(
-                    egui::Slider::new(&mut pad.look, MIN_LOOK..=MAX_LOOK).text("Look speed"),
-                );
-                ui.horizontal(|ui| {
-                    let room = pad.controls.len() < MAX_CONTROLS;
-                    if ui.add_enabled(room, egui::Button::new("Add button")).clicked() {
-                        pad.controls.push(Control::button("Q", Action::Key(0x71), 0.5, 0.5, 30.0));
-                        *selected = Some(pad.controls.len() - 1);
-                    }
-                    if ui.add_enabled(room, egui::Button::new("Add stick")).clicked() {
-                        pad.controls.push(Control {
-                            kind: Kind::Stick(StickKeys::Wasd),
-                            x: 0.3,
-                            y: 0.6,
-                            size: 60.0,
-                        });
-                        *selected = Some(pad.controls.len() - 1);
-                    }
-                });
-                ui.separator();
-                match selected.and_then(|i| pad.controls.get_mut(i)) {
-                    None => {
-                        ui.label(egui::RichText::new("No control selected.").weak());
-                    }
-                    Some(c) => {
-                        let mut remove = false;
-                        match &mut c.kind {
-                            Kind::Button { label, action } => {
-                                ui.horizontal(|ui| {
-                                    ui.label("Label");
-                                    ui.add(egui::TextEdit::singleline(label).char_limit(MAX_LABEL));
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label("Holds");
-                                    egui::ComboBox::from_id_salt("openvnc_pad_action")
-                                        .selected_text(action_name(*action))
-                                        .height(300.0)
-                                        .show_ui(ui, |ui| {
-                                            for (name, a) in choices() {
-                                                if ui.selectable_label(*action == a, &name).clicked() {
-                                                    // the label follows the key unless it was renamed
-                                                    if *label == action_name(*action) || label.is_empty() {
-                                                        *label = name.chars().take(MAX_LABEL).collect();
+            egui::ScrollArea::vertical()
+                .max_height(ctx.screen_rect().height() * 0.6)
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Drag a control to move it. Tap it to change it.")
+                            .small()
+                            .weak(),
+                    );
+                    let pad = pads.pad_mut();
+                    ui.horizontal(|ui| {
+                        ui.label("Profile name");
+                        ui.add(egui::TextEdit::singleline(&mut pad.name).char_limit(MAX_NAME));
+                    });
+                    ui.add(
+                        egui::Slider::new(&mut pad.look, MIN_LOOK..=MAX_LOOK).text("Look speed"),
+                    );
+                    ui.horizontal(|ui| {
+                        let room = pad.controls.len() < MAX_CONTROLS;
+                        if ui
+                            .add_enabled(room, egui::Button::new("Add button"))
+                            .clicked()
+                        {
+                            pad.controls.push(Control::button(
+                                "Q",
+                                Action::Key(0x71),
+                                0.5,
+                                0.5,
+                                30.0,
+                            ));
+                            *selected = Some(pad.controls.len() - 1);
+                        }
+                        if ui
+                            .add_enabled(room, egui::Button::new("Add stick"))
+                            .clicked()
+                        {
+                            pad.controls.push(Control {
+                                kind: Kind::Stick(StickKeys::Wasd),
+                                x: 0.3,
+                                y: 0.6,
+                                size: 60.0,
+                            });
+                            *selected = Some(pad.controls.len() - 1);
+                        }
+                    });
+                    ui.separator();
+                    match selected.and_then(|i| pad.controls.get_mut(i)) {
+                        None => {
+                            ui.label(egui::RichText::new("No control selected.").weak());
+                        }
+                        Some(c) => {
+                            let mut remove = false;
+                            match &mut c.kind {
+                                Kind::Button { label, action } => {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Label");
+                                        ui.add(
+                                            egui::TextEdit::singleline(label).char_limit(MAX_LABEL),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Holds");
+                                        egui::ComboBox::from_id_salt("openvnc_pad_action")
+                                            .selected_text(action_name(*action))
+                                            .height(300.0)
+                                            .show_ui(ui, |ui| {
+                                                for (name, a) in choices() {
+                                                    if ui
+                                                        .selectable_label(*action == a, &name)
+                                                        .clicked()
+                                                    {
+                                                        // the label follows the key unless it was renamed
+                                                        if *label == action_name(*action)
+                                                            || label.is_empty()
+                                                        {
+                                                            *label = name
+                                                                .chars()
+                                                                .take(MAX_LABEL)
+                                                                .collect();
+                                                        }
+                                                        *action = a;
                                                     }
-                                                    *action = a;
                                                 }
-                                            }
-                                        });
-                                });
+                                            });
+                                    });
+                                }
+                                Kind::Stick(keys) => {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Stick moves with");
+                                        for k in [StickKeys::Wasd, StickKeys::Arrows] {
+                                            ui.radio_value(keys, k, k.name());
+                                        }
+                                    });
+                                }
                             }
-                            Kind::Stick(keys) => {
-                                ui.horizontal(|ui| {
-                                    ui.label("Stick moves with");
-                                    for k in [StickKeys::Wasd, StickKeys::Arrows] {
-                                        ui.radio_value(keys, k, k.name());
-                                    }
-                                });
+                            ui.add(
+                                egui::Slider::new(&mut c.size, MIN_SIZE..=MAX_SIZE).text("Size"),
+                            );
+                            if ui.button("Remove this control").clicked() {
+                                remove = true;
                             }
-                        }
-                        ui.add(egui::Slider::new(&mut c.size, MIN_SIZE..=MAX_SIZE).text("Size"));
-                        if ui.button("Remove this control").clicked() {
-                            remove = true;
-                        }
-                        if remove {
-                            if let Some(i) = selected.take() {
-                                pad.controls.remove(i);
+                            if remove {
+                                if let Some(i) = selected.take() {
+                                    pad.controls.remove(i);
+                                }
                             }
                         }
                     }
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(pads.list.len() < MAX_PADS, egui::Button::new("New profile")).clicked() {
-                        pads.add();
-                        *selected = None;
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                pads.list.len() < MAX_PADS,
+                                egui::Button::new("New profile"),
+                            )
+                            .clicked()
+                        {
+                            pads.add();
+                            *selected = None;
+                        }
+                        if ui
+                            .add_enabled(pads.list.len() < MAX_PADS, egui::Button::new("Duplicate"))
+                            .clicked()
+                        {
+                            pads.duplicate();
+                            *selected = None;
+                        }
+                        if ui
+                            .add_enabled(pads.list.len() > 1, egui::Button::new("Delete profile"))
+                            .on_hover_text("Deletes this profile for good")
+                            .clicked()
+                        {
+                            pads.remove();
+                            *selected = None;
+                        }
+                    });
+                    if let Some(e) = &pads.error {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
                     }
-                    if ui.add_enabled(pads.list.len() < MAX_PADS, egui::Button::new("Duplicate")).clicked() {
-                        pads.duplicate();
-                        *selected = None;
-                    }
-                    if ui
-                        .add_enabled(pads.list.len() > 1, egui::Button::new("Delete profile"))
-                        .on_hover_text("Deletes this profile for good")
-                        .clicked()
-                    {
-                        pads.remove();
-                        *selected = None;
+                    if ui.button("Done").clicked() {
+                        out.done = true;
                     }
                 });
-                if let Some(e) = &pads.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                }
-                if ui.button("Done").clicked() {
-                    out.done = true;
-                }
-            });
         });
     out
 }
@@ -574,7 +611,9 @@ mod tests {
         let mut pads = Pads::default();
         pads.duplicate();
         pads.pad_mut().locked = true;
-        pads.pad_mut().controls.push(Control::button("M", Action::Mouse(MIDDLE), 0.1, 0.2, 20.0));
+        pads.pad_mut()
+            .controls
+            .push(Control::button("M", Action::Mouse(MIDDLE), 0.1, 0.2, 20.0));
         let back = Pads::from_json(&pads.to_json());
         assert_eq!(back.list, pads.list);
         assert_eq!(back.active(), 1);
@@ -598,7 +637,10 @@ mod tests {
         let pad = p.pad();
         assert_eq!(pad.look, MAX_LOOK);
         assert_eq!(pad.controls.len(), 2);
-        assert_eq!((pad.controls[0].x, pad.controls[0].y, pad.controls[0].size), (0.0, 1.0, MAX_SIZE));
+        assert_eq!(
+            (pad.controls[0].x, pad.controls[0].y, pad.controls[0].size),
+            (0.0, 1.0, MAX_SIZE)
+        );
         assert_eq!(pad.controls[1].kind, Kind::Stick(StickKeys::Arrows));
     }
 

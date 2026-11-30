@@ -35,7 +35,9 @@ fn frozen_released_extensions() {
                 client_id: "c".into(),
                 scope: "s".into(),
             },
-            vec![0, 0, 0, 0x05, 0, 0, 0, 0, 0, 9, 0, 1, b'i', 0, 1, b'c', 0, 1, b's'],
+            vec![
+                0, 0, 0, 0x05, 0, 0, 0, 0, 0, 9, 0, 1, b'i', 0, 1, b'c', 0, 1, b's',
+            ],
         ),
         (
             Message::FsRequest {
@@ -52,7 +54,9 @@ fn frozen_released_extensions() {
                     eof: true,
                 },
             },
-            vec![0, 0, 0, 0x51, 0, 0, 0, 0, 0, 11, 0, 0, 0, 7, 4, 1, 0, 0, 0, 1, 9],
+            vec![
+                0, 0, 0, 0x51, 0, 0, 0, 0, 0, 11, 0, 0, 0, 7, 4, 1, 0, 0, 0, 1, 9,
+            ],
         ),
         (
             Message::InputLock { on: true },

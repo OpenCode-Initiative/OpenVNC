@@ -86,7 +86,7 @@ fn stick_keys(push: egui::Vec2, keys: [u32; 4]) -> Vec<u32> {
     }
     let n = push.normalized();
     // sin(22.5 degrees): eight directions
-    let mut keys = Vec::new();
+    let mut held = Vec::new();
     for (on, ks) in [
         (n.y < -0.38, keys[0]),
         (n.x < -0.38, keys[1]),
@@ -94,10 +94,10 @@ fn stick_keys(push: egui::Vec2, keys: [u32; 4]) -> Vec<u32> {
         (n.x > 0.38, keys[3]),
     ] {
         if on {
-            keys.push(ks);
+            held.push(ks);
         }
     }
-    keys
+    held
 }
 
 /// The finger a touch at `pos` starts: a button, a stick or looking around.
@@ -522,25 +522,37 @@ impl Game {
                         .values()
                         .any(|f| matches!(f, Finger::Button { control, .. } if *control == i));
                     painter.circle(at, c.size, if down { held } else { fill }, stroke);
-                    painter.text(at, egui::Align2::CENTER_CENTER, label, font, egui::Color32::WHITE);
+                    painter.text(
+                        at,
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        font,
+                        egui::Color32::WHITE,
+                    );
                 }
                 Kind::Stick(_) => {
                     let active = self.fingers.values().find_map(|f| match f {
-                        Finger::Stick { control, from, at, .. } if *control == i => Some((*from, *at)),
+                        Finger::Stick {
+                            control, from, at, ..
+                        } if *control == i => Some((*from, *at)),
                         _ => None,
                     });
                     match active {
                         Some((from, to)) => {
                             painter.circle(from, c.size, fill, stroke);
-                            let push = (to - from).clamp(
-                                egui::Vec2::splat(-c.size),
-                                egui::Vec2::splat(c.size),
-                            );
+                            let push = (to - from)
+                                .clamp(egui::Vec2::splat(-c.size), egui::Vec2::splat(c.size));
                             painter.circle(from + push, c.size * 0.4, held, line);
                         }
                         None => {
                             painter.circle(at, c.size, fill, stroke);
-                            painter.text(at, egui::Align2::CENTER_CENTER, "Move", font, egui::Color32::WHITE);
+                            painter.text(
+                                at,
+                                egui::Align2::CENTER_CENTER,
+                                "Move",
+                                font,
+                                egui::Color32::WHITE,
+                            );
                         }
                     }
                 }
@@ -636,10 +648,16 @@ mod tests {
         let fire = pad.controls[1].center(screen);
         assert!(matches!(
             finger_at(&pad, screen, fire),
-            Finger::Button { action: Action::Mouse(LEFT), .. }
+            Finger::Button {
+                action: Action::Mouse(LEFT),
+                ..
+            }
         ));
         let stick = pad.controls[0].center(screen) + egui::vec2(70.0, 0.0);
-        assert!(matches!(finger_at(&pad, screen, stick), Finger::Stick { control: 0, .. }));
+        assert!(matches!(
+            finger_at(&pad, screen, stick),
+            Finger::Stick { control: 0, .. }
+        ));
         assert!(matches!(
             finger_at(&pad, screen, egui::pos2(400.0, 150.0)),
             Finger::Look { .. }

@@ -1518,7 +1518,10 @@ impl eframe::App for App {
                     ui.add_space(12.0);
                     ui.separator();
                     let open = self.logs.is_some();
-                    if ui.selectable_label(self.game_page, "Game mode (beta)").clicked() {
+                    if ui
+                        .selectable_label(self.game_page, "Game mode (beta)")
+                        .clicked()
+                    {
                         self.game_page = true;
                         self.logs = None;
                     }
