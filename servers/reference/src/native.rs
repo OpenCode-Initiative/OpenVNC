@@ -396,6 +396,10 @@ fn methods(sh: &Shared) -> Vec<u8> {
     if sh.cfg.allow_no_auth || sh.cfg.allow_attended {
         m.push(auth_method::NONE);
     }
+    // the second channel of a session approved over RFB
+    if sh.cfg.allow_attended {
+        m.push(auth_method::TICKET);
+    }
     m
 }
 
@@ -548,7 +552,13 @@ async fn handshake(
     inbox: &mut mpsc::Receiver<Message>,
     ctrl: &mpsc::Sender<Message>,
     authed: &AuthFlag,
-) -> anyhow::Result<(Vec<u32>, bool, String, SessionPerms)> {
+) -> anyhow::Result<(
+    Vec<u32>,
+    bool,
+    String,
+    SessionPerms,
+    Option<crate::tray::Approval>,
+)> {
     let Some(Message::ClientHello {
         min_version,
         max_version,
@@ -621,6 +631,30 @@ async fn handshake(
         close(ctrl, close_code::PROTOCOL_ERROR, "expected AUTH_REQUEST").await;
         bail!("expected AUTH_REQUEST");
     };
+    // session ticket: the approval given on the RFB channel of this client
+    let mut ticket = None;
+    let (method, user) = if method == auth_method::TICKET && methods(sh).contains(&method) {
+        ticket =
+            crate::lockout::peer_ip(peer).and_then(|ip| crate::tray::redeem_ticket(ip, &secret));
+        if ticket.is_none() {
+            sh.audit.record(
+                "auth_failed",
+                &[("peer", peer), ("reason", "invalid ticket")],
+            );
+            crate::lock_fail(sh, peer);
+            ctrl.send(Message::AuthResult {
+                ok: false,
+                reason: "invalid or expired session ticket".into(),
+            })
+            .await?;
+            close(ctrl, close_code::AUTH_FAILED, "invalid session ticket").await;
+            bail!("authentication: invalid session ticket");
+        }
+        // same rights as the unauthenticated session it came from
+        (auth_method::NONE, String::new())
+    } else {
+        (method, user)
+    };
     let checked = if method == auth_method::OIDC || sh.cfg.ext_auth().is_some() {
         // may do network calls or run a program: off the runtime threads
         tokio::task::block_in_place(|| check_auth(sh, peer, method, &user, &secret))
@@ -654,7 +688,7 @@ async fn handshake(
         reason: String::new(),
     })
     .await?;
-    Ok((caps, method == auth_method::NONE, user, perms))
+    Ok((caps, method == auth_method::NONE, user, perms, ticket))
 }
 
 async fn session(
@@ -666,7 +700,7 @@ async fn session(
     ctrl: &mpsc::Sender<Message>,
     gfx: &mpsc::Sender<Message>,
 ) -> anyhow::Result<()> {
-    let (caps, no_auth, user, perms) =
+    let (caps, no_auth, user, perms, ticket) =
         tokio::time::timeout_at(deadline, handshake(sh, peer, &mut inbox, ctrl, authed))
             .await
             .map_err(|_| anyhow::anyhow!("handshake timeout"))??;
@@ -695,7 +729,13 @@ async fn session(
         Some(a) => a,
         None => sh.cfg.ask_before_accept,
     } || (no_auth && !sh.cfg.allow_no_auth);
-    let approval = if ask {
+    let by_ticket = ticket.is_some();
+    let approval = if by_ticket {
+        // already approved on the RFB channel: no second prompt
+        sh.audit
+            .record("approved", &[("peer", peer), ("by", "session_ticket")]);
+        ticket
+    } else if ask {
         crate::tray::ask_once(&user, peer, !no_auth).await
     } else {
         None
@@ -705,6 +745,10 @@ async fn session(
             .record("rejected", &[("peer", peer), ("reason", "local_user")]);
         close(ctrl, close_code::AUTH_FAILED, "refused by the local user").await;
         bail!("refused by the local user");
+    }
+    if ask && !by_ticket {
+        sh.audit
+            .record("approved", &[("peer", peer), ("by", "local_user")]);
     }
     let _calm = (!sh.cfg.game_mode
         && sh.cfg.quality != crate::config::Quality::Client
@@ -751,6 +795,15 @@ async fn session(
     let mut sent: Option<Frame> = None;
     let (mut seq, mut acked) = (0u64, 0u64);
     loop {
+        if approval
+            .as_ref()
+            .is_some_and(crate::tray::Approval::revoked)
+        {
+            sh.audit
+                .record("rejected", &[("peer", peer), ("reason", "local_user")]);
+            close(ctrl, close_code::AUTH_FAILED, "refused by the local user").await;
+            bail!("refused by the local user");
+        }
         if seq - acked < WINDOW {
             let cur = frames.borrow_and_update().clone();
             if sent.as_ref().map(|s| s.gen) != Some(cur.gen) {
@@ -958,6 +1011,8 @@ async fn session(
                 close(ctrl, close_code::SERVER_SHUTDOWN, why).await;
                 return Ok(());
             }
+            // wakes up to notice a refusal that revoked this approval
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if approval.is_some() => {}
             _ = tokio::time::sleep_until(idle.deadline().into()) => {
                 if !idle.expired() {
                     continue;

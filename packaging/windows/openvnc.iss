@@ -48,7 +48,7 @@ Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tas
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "firewall"; Description: "Allow OpenVNC Host through the Windows Firewall (needed to connect to this computer and to find it on the network)"; GroupDescription: "Network access:"
-Name: "firewall\public"; Description: "Also on networks that Windows marks as public"; Flags: unchecked
+Name: "firewall\public"; Description: "Also on public networks (SECURITY RISK: on hotel, airport or cafe Wi-Fi, strangers on the same network could reach this computer. Not recommended)"; Flags: unchecked
 
 [Run]
 Filename: "{app}\openvnc-config.exe"; Description: "Configure the server now (wizard)"; Flags: postinstall nowait skipifsilent; Check: Unconfigured
@@ -99,6 +99,17 @@ begin
   Add('MACHINESECRETFILE', 'machine-secret-file');
   Add('SERVERCA', 'server-ca');
   Add('REQUIRESERVER', 'require-server');
+end;
+
+// public networks are a security risk: ask again before accepting them
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = wpSelectTasks) and WizardIsTaskSelected('firewall\public') then
+    Result := MsgBox('Allowing OpenVNC Host on public networks lets anyone on the same ' +
+      'network (hotel, airport, cafe Wi-Fi) try to connect to this computer. ' +
+      'Only the password protects it.' + #13#10#13#10 +
+      'Keep this option?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 function GetCustomSetupExitCode: Integer;

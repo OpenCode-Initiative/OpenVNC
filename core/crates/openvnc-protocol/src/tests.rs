@@ -1,5 +1,23 @@
 use super::*;
 
+/// ADR 0001: these bytes are released. If this test needs a change, the
+/// change to the protocol is not allowed.
+#[test]
+fn frozen_ticket_auth_request() {
+    assert_eq!(auth_method::TICKET, 4);
+    let m = Message::AuthRequest {
+        method: auth_method::TICKET,
+        user: String::new(),
+        secret: (0u8..32).collect(),
+    };
+    let mut want = vec![0, 0, 0, 3, 0, 0, 0, 0, 0, 37, 4, 0, 0, 0, 32];
+    want.extend(0u8..32);
+    let bytes = encode(&m).unwrap();
+    assert_eq!(bytes, want);
+    let payload = &bytes[HEADER_LEN..];
+    assert_eq!(decode_payload(msg_type::AUTH_REQUEST, payload).unwrap(), m);
+}
+
 fn samples() -> Vec<Message> {
     vec![
         Message::ClientHello {

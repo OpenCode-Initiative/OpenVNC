@@ -48,7 +48,8 @@ Rectangle encodings: 0 RAW (RGBA8), 1 ZLIB (RGBA8 compressed with zlib), 2 H264
 (Annex B, always the full screen, continuous stream per session; only with VIDEO_H264).
 Capabilities: 0x0001 TILE_RAW, 0x0002 TILE_ZLIB, 0x0010 CURSOR, 0x0020 CLIPBOARD_TEXT,
 0x0030 FILE_TRANSFER, 0x0100 VIDEO_H264; 0x0101 reserved for AV1.
-Authentication methods: 0 none, 1 password, 2 paired device.
+Authentication methods: 0 none, 1 password, 2 paired device, 3 OIDC ID token, 4 session
+ticket (see below).
 CLOSE codes: 0 normal, 1 protocol error, 2 authentication failure, 3 unsupported version,
 4 limit exceeded, 5 server shutting down.
 
@@ -61,6 +62,27 @@ CLOSE codes: 0 normal, 1 protocol error, 2 authentication failure, 3 unsupported
 3. The server sends DISPLAY_INFO and starts sending FRAME_UPDATE. The client confirms with
    FRAME_ACK; the server keeps at most a small window of unacknowledged frames (flow control).
 4. Input, clipboard and files flow in any order after authentication.
+
+## Session ticket
+
+A client opens two connections to the same host: RFB (screen, input) and this native channel
+(files, monitors). When the RFB session needs local approval and has no credential, the second
+connection would need a second approval. The session ticket avoids it:
+
+1. The client lists the RFB pseudo-encoding `OPENVNC_TICKET` (-0x4F564E03) in SetEncodings.
+2. Once the local user approves the RFB session, and only over TLS, the server answers a
+   FramebufferUpdateRequest with a FramebufferUpdate of one rectangle: x, y, width and height 0,
+   encoding `OPENVNC_TICKET`, followed by 32 random bytes (the ticket).
+3. The client sends AUTH_REQUEST with method 4, an empty user and the 32 bytes as the secret.
+   It uses method 4 only when SERVER_HELLO offers it.
+4. The server accepts a ticket once, within 10 seconds, and only from the IP it was issued to.
+   The channel gets the rights of an unauthenticated session, with the approval already given.
+   An invalid ticket counts as an authentication failure (lockout). A later refusal from the
+   same IP ends both connections.
+
+Without the pseudo-encoding or method 4 on either side, nothing changes: the second connection
+asks for its own approval. Frozen vectors: `frozen_ticket_vector` (openvnc-rfb) and
+`frozen_ticket_auth_request` (openvnc-protocol).
 
 ## Security
 

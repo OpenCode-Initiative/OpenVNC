@@ -20,6 +20,8 @@ pub(crate) struct Find {
     ready: bool,
     scan: Option<Receiver<Vec<Found>>>,
     list: Option<Vec<Found>>,
+    /// Computers found by ID lookups.
+    seen: Vec<Found>,
 }
 
 impl Find {
@@ -28,6 +30,29 @@ impl Find {
         let id = discovery::parse_id(host)?;
         let (found, address) = self.resolved.as_ref()?;
         (*found == id).then(|| address.clone())
+    }
+
+    /// What the computer at `host` (ID or IP) announced on the local
+    /// network, if it was seen: (name, certificate fingerprint).
+    pub fn announced(&self, host: &str) -> Option<(String, Option<String>)> {
+        let id = discovery::parse_id(host);
+        let ip: Option<std::net::IpAddr> = self
+            .address(host)
+            .as_deref()
+            .unwrap_or(host)
+            .parse::<std::net::SocketAddr>()
+            .map(|a| a.ip())
+            .ok()
+            .or_else(|| host.trim().parse().ok());
+        let seen = self.seen.iter().chain(self.list.iter().flatten());
+        seen.filter(|f| id.as_deref() == Some(f.announcement.id.as_str()) || Some(f.ip) == ip)
+            .map(|f| {
+                (
+                    f.announcement.name.clone(),
+                    f.announcement.fingerprint.clone(),
+                )
+            })
+            .next()
     }
 }
 
@@ -123,6 +148,10 @@ impl App {
             return;
         };
         let address = std::net::SocketAddr::new(f.ip, f.announcement.port).to_string();
+        self.find
+            .seen
+            .retain(|s| s.announcement.id != f.announcement.id);
+        self.find.seen.push(f.clone());
         self.find.resolved = Some((id, address));
         self.find.ready = true;
         self.connect_with(ctx, false);

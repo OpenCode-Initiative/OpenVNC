@@ -156,6 +156,9 @@ pub struct Server {
     subtype: Option<u32>,
     /// Session without authentication (None or X509None).
     no_auth: bool,
+    /// When set, a client that picks no authentication gets a failed
+    /// SecurityResult with this reason (RFB 3.8) instead of a session.
+    refuse_no_auth: Option<String>,
 }
 
 impl Server {
@@ -193,7 +196,15 @@ impl Server {
             enc: EncoderState::default(),
             subtype: None,
             no_auth: false,
+            refuse_no_auth: None,
         })
+    }
+
+    /// Refuses sessions without authentication with `reason`, sent to the
+    /// client in the standard SecurityResult failure. `None` accepts them
+    /// again (as configured).
+    pub fn refuse_unauthenticated(&mut self, reason: Option<String>) {
+        self.refuse_no_auth = reason;
     }
 
     /// Bytes to send to the client.
@@ -295,6 +306,10 @@ impl Server {
             }
             Some(vencrypt::X509_PLAIN) => SState::PlainCreds,
             _ => {
+                if let Some(r) = self.refuse_no_auth.clone() {
+                    self.fail_auth(&r);
+                    return Err(Error::Protocol(r));
+                }
                 self.no_auth = true;
                 self.out.extend_from_slice(&0u32.to_be_bytes());
                 SState::ClientInit
@@ -341,6 +356,8 @@ impl Server {
         } else if t == security_type::VNC_AUTH {
             self.out.extend_from_slice(&self.cfg.challenge);
             self.state = SState::VncResponse;
+        } else if let Some(r) = self.refuse_no_auth.clone() {
+            self.fail_auth(&r);
         } else {
             self.no_auth = true;
             if self.version == ProtocolVersion::V3_8 {
@@ -387,6 +404,9 @@ impl Server {
                     return Err(Error::Protocol(format!("security type {t} refused")));
                 }
                 self.start_security(t);
+                if let (SState::Failed, Some(r)) = (self.state, &self.refuse_no_auth) {
+                    return Err(Error::Protocol(r.clone()));
+                }
                 Ok(1)
             }
             SState::VncResponse => {
@@ -686,6 +706,23 @@ impl Server {
         }
     }
 
+    /// Hands the session ticket to a client that announced it; returns
+    /// whether it was sent. The caller sends it only over TLS and only once
+    /// the session is approved.
+    pub fn send_ticket(&mut self, ticket: &[u8; encoding::TICKET_LEN]) -> bool {
+        if !self.supports(encoding::OPENVNC_TICKET) {
+            return false;
+        }
+        self.out.extend_from_slice(&[0, 0, 0, 1]);
+        encode::write_rect_header(
+            Rect::new(0, 0, 0, 0),
+            encoding::OPENVNC_TICKET,
+            &mut self.out,
+        );
+        self.out.extend_from_slice(ticket);
+        true
+    }
+
     /// Tells a client whether a game seems to be running and whether game mode
     /// is turned on here; returns whether it was sent.
     pub fn send_game_hint(&mut self, detected: bool, enabled: bool) -> bool {
@@ -839,6 +876,30 @@ mod tests {
         assert_eq!(c.take_output(), [250, 1, 1, 0, 0xff, 0xfe, 0, 3]);
         c.send_audio(true);
         assert_eq!(c.take_output(), [251, 1]);
+    }
+
+    /// ADR 0001: the session ticket bytes are released. If this test needs a
+    /// change, the change to the protocol is not allowed.
+    #[test]
+    fn frozen_ticket_vector() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        c.take_output();
+        s.take_output();
+        assert_eq!(encoding::OPENVNC_TICKET, -0x4F56_4E03);
+        assert_eq!(encoding::TICKET_LEN, 32);
+        let ticket: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert!(s.send_ticket(&ticket));
+        let out = s.take_output();
+        let mut want = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xa9, 0xb1, 0xfd];
+        want.extend(0u8..32);
+        assert_eq!(out, want);
+        // delivered whole even when it arrives one byte at a time
+        for b in &out {
+            c.feed(std::slice::from_ref(b)).unwrap();
+        }
+        let events: Vec<_> = std::iter::from_fn(|| c.poll_event()).collect();
+        assert!(events.contains(&Event::Ticket(ticket)));
     }
 
     fn scene() -> Framebuffer {
@@ -1058,6 +1119,23 @@ mod tests {
         assert_eq!(s.poll_event(), Some(ServerEvent::AuthFailed));
         let err = client_err.expect("client should fail");
         assert!(err.to_string().contains("authentication failed"), "{err}");
+    }
+
+    #[test]
+    fn unauthenticated_refused_with_reason_frozen_bytes() {
+        let (_, mut s) = session(None, None);
+        s.refuse_unauthenticated(Some("nobody".into()));
+        s.take_output();
+        s.feed(b"RFB 003.008\n").unwrap();
+        assert_eq!(s.take_output(), [1, 1]); // one type offered: None
+        assert!(s.feed(&[1]).is_err());
+        // standard RFB 3.8 SecurityResult failure: status 1, reason length, reason
+        assert_eq!(
+            s.take_output(),
+            [0, 0, 0, 1, 0, 0, 0, 6, b'n', b'o', b'b', b'o', b'd', b'y']
+        );
+        assert_eq!(s.poll_event(), Some(ServerEvent::AuthFailed));
+        assert!(!s.unauthenticated());
     }
 
     #[test]

@@ -1098,6 +1098,12 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
         first.fb.width(),
         first.fb.height(),
     )?;
+    // a client without a password needs local approval; with nobody to
+    // give it, it is refused during the handshake with the reason
+    let nobody = (sh.cfg.ask_before_accept || !sh.cfg.allow_no_auth) && !tray::can_ask();
+    if nobody {
+        srv.refuse_unauthenticated(Some(tray::NOBODY_TO_APPROVE.into()));
+    }
     let mut view = ClientView {
         sent: None,
         pending: None,
@@ -1105,6 +1111,8 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     let mut buf = vec![0u8; 64 * 1024];
     // local user approval, valid for as long as the session lasts
     let mut _approval: Option<tray::Approval> = None;
+    // ticket waiting to be handed to the client (see `tray::issue_ticket`)
+    let mut ticket: Option<[u8; openvnc_codecs::encoding::TICKET_LEN]> = None;
     let mut idle = idle::Idle::new(peer, sh.cfg.idle_timeout_secs);
     let mut size = (first.fb.width(), first.fb.height());
     let (mut updates, mut bytes, mut since) = (0u32, 0usize, Instant::now());
@@ -1128,6 +1136,11 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
     // releases whatever is still pressed when the session ends
     let mut held = held::Held::new(sh.input.clone());
     loop {
+        if _approval.as_ref().is_some_and(tray::Approval::revoked) {
+            sh.audit
+                .record("rejected", &[("peer", peer), ("reason", "local_user")]);
+            anyhow::bail!("refused by the local user");
+        }
         // a game needs every frame and the desktop as it is
         let optimized = !sh.cfg.game_mode && (fast || sh.cfg.quality != config::Quality::Client);
         if !(authed && optimized) {
@@ -1176,7 +1189,19 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     );
                     let sub = srv.tls_subtype().unwrap_or(0).to_string();
                     sh.audit.record("tls", &[("peer", peer), ("subtype", &sub)]);
-                    srv.tls_established()?;
+                    if let Err(e) = srv.tls_established() {
+                        // e.g. no password and nobody to approve: deliver
+                        // the reason, then close cleanly
+                        while srv.poll_event().is_some() {}
+                        let out = srv.take_output();
+                        let _ = sock.write_all(&out).await;
+                        let _ = sock.shutdown().await;
+                        sh.audit.record(
+                            "rejected",
+                            &[("peer", peer), ("reason", "nobody_to_approve")],
+                        );
+                        return Err(e.into());
+                    }
                     // e.g. the X509Vnc challenge; send it now, before the next read
                     let out = srv.take_output();
                     sock.write_all(&out).await?;
@@ -1254,6 +1279,13 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                                 .record("rejected", &[("peer", peer), ("reason", "local_user")]);
                             anyhow::bail!("refused by the local user");
                         }
+                        sh.audit
+                            .record("approved", &[("peer", peer), ("by", "local_user")]);
+                        // the client's second channel opens with this
+                        // approval; only over TLS, so nobody else sees it
+                        if srv.unauthenticated() && srv.tls_subtype().is_some() {
+                            ticket = lockout::peer_ip(peer).and_then(tray::issue_ticket);
+                        }
                     }
                     let enc = if srv.tls_subtype().is_some() {
                         "tls"
@@ -1272,6 +1304,17 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     tracing::debug!(?pf, "format");
                 }
                 ServerEvent::CutText(_) => {}
+            }
+        }
+        // session ticket for the native channel, as the answer to a pending
+        // request (before the first frame, so the client can use it at once)
+        if view.pending.is_some() {
+            if let Some(t) = ticket.take() {
+                if srv.send_ticket(&t) {
+                    view.pending = None;
+                    unacked += 1;
+                    continue;
+                }
             }
         }
         // tell the viewer about game mode, as the answer to a pending request
@@ -1346,8 +1389,10 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                     // close cleanly (close_notify on TLS). A password failure
                     // counts before replying: the client must not be able to
                     // reconnect before the lockout takes effect
+                    // nobody to approve is not a wrong password: no lockout
+                    let unattended = nobody && e.to_string().contains(tray::NOBODY_TO_APPROVE);
                     while let Some(ev) = srv.poll_event() {
-                        if matches!(ev, ServerEvent::AuthFailed) {
+                        if matches!(ev, ServerEvent::AuthFailed) && !unattended {
                             sh.audit.record("auth_failed", &[("peer", peer)]);
                             lock_fail(sh, peer);
                         }
@@ -1368,6 +1413,8 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
             }
             _ = tokio::time::sleep_until(next_update.into()), if wait && view.pending.is_some() => {}
             _ = tokio::time::sleep_until(next_look), if authed && knows_game && view.pending.is_some() => {}
+            // wakes up to notice a refusal that revoked this approval
+            _ = tokio::time::sleep(Duration::from_secs(1)), if _approval.is_some() => {}
             r = frames.changed(), if (view.pending.is_some() || ahead) && !wait => {
                 if r.is_err() {
                     anyhow::bail!("capture ended");

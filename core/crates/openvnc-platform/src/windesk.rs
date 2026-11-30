@@ -90,6 +90,10 @@ pub fn sync_thread_desktop() -> bool {
     // SAFETY: `input` is valid; fails if the thread already has windows/hooks
     // (the capture and input threads do not).
     if unsafe { SetThreadDesktop(input) } == 0 {
+        tracing::warn!(
+            desktop = desktop_name(input).unwrap_or_default(),
+            "could not switch to the input desktop"
+        );
         // SAFETY: not associated; closes the handle opened above.
         unsafe { CloseDesktop(input) };
         return false;
@@ -104,6 +108,16 @@ pub fn sync_thread_desktop() -> bool {
         "input desktop switched"
     );
     true
+}
+
+/// Name of the desktop of the current thread (where its capture draws from).
+fn thread_desktop_name() -> Option<String> {
+    // SAFETY: GetThreadDesktop of the current thread does not need to be closed.
+    let cur = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+    if cur.is_null() {
+        return None;
+    }
+    desktop_name(cur)
 }
 
 /// Value of the `SoftwareSASGeneration` policy (None = missing). 1 = services,
@@ -252,6 +266,10 @@ fn set(v: &mut u8, bit: u8, down: bool) {
 pub struct FollowDesktop {
     inner: Box<dyn ScreenCapture>,
     make: fn() -> Result<Box<dyn ScreenCapture>>,
+    /// Desktop the inner capture was created on. The capture can be created
+    /// on one thread and used on another: comparing with the thread's
+    /// desktop, not only with the last switch, catches that.
+    on: Option<String>,
 }
 
 impl FollowDesktop {
@@ -260,7 +278,11 @@ impl FollowDesktop {
         inner: Box<dyn ScreenCapture>,
         make: fn() -> Result<Box<dyn ScreenCapture>>,
     ) -> Self {
-        Self { inner, make }
+        Self {
+            inner,
+            make,
+            on: thread_desktop_name(),
+        }
     }
 }
 
@@ -270,7 +292,15 @@ impl ScreenCapture for FollowDesktop {
     }
 
     fn capture(&mut self, fb: &mut Framebuffer) -> Result<bool> {
-        if sync_thread_desktop() {
+        sync_thread_desktop();
+        let now = thread_desktop_name();
+        if now != self.on {
+            tracing::info!(
+                from = self.on.as_deref().unwrap_or(""),
+                to = now.as_deref().unwrap_or(""),
+                "capture follows the desktop"
+            );
+            self.on = now;
             match (self.make)() {
                 Ok(c) => self.inner = c,
                 Err(e) => tracing::warn!(%e, "recreating the capture after a desktop switch"),

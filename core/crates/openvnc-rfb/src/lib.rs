@@ -170,6 +170,8 @@ pub enum Event {
     },
     /// The server shares its sound (see [`Client::send_audio`]).
     AudioAvailable,
+    /// Single-use ticket for the native channel of this session.
+    Ticket([u8; encoding::TICKET_LEN]),
     /// One sound packet (`openvnc_codecs::audio`).
     Audio(Vec<u8>),
     /// Server clipboard (converted from Latin-1).
@@ -199,7 +201,7 @@ pub enum Event {
 }
 
 /// Advertised encodings: only the fully implemented ones.
-pub const ANNOUNCED_ENCODINGS: [i32; 11] = [
+pub const ANNOUNCED_ENCODINGS: [i32; 12] = [
     encoding::ZRLE,
     encoding::TIGHT,
     encoding::HEXTILE,
@@ -211,6 +213,7 @@ pub const ANNOUNCED_ENCODINGS: [i32; 11] = [
     encoding::JPEG_QUALITY_8,
     encoding::OPENVNC_GAME,
     encoding::OPENVNC_AUDIO,
+    encoding::OPENVNC_TICKET,
 ];
 
 /// Largest accepted cursor (side).
@@ -713,6 +716,19 @@ impl Client {
                         self.audio = true;
                         self.events.push_back(Event::AudioAvailable);
                         0
+                    }
+                    encoding::OPENVNC_TICKET => {
+                        if !self.need(b, encoding::TICKET_LEN) {
+                            wait!(State::Pseudo {
+                                remaining,
+                                rect,
+                                enc
+                            });
+                        }
+                        let mut t = [0u8; encoding::TICKET_LEN];
+                        t.copy_from_slice(&b[..encoding::TICKET_LEN]);
+                        self.events.push_back(Event::Ticket(t));
+                        encoding::TICKET_LEN
                     }
                     encoding::OPENVNC_GAME => {
                         self.game = rect.x & 2 != 0;
