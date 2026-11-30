@@ -150,6 +150,9 @@ pub struct Server {
     version: ProtocolVersion,
     pf: PixelFormat,
     encodings: Vec<i32>,
+    /// Marks owed: the next update with pixels starts with this many
+    /// `OPENVNC_FORMAT_MARK` rectangles (one per SetPixelFormat).
+    format_marks: u16,
     width: u16,
     height: u16,
     enc: EncoderState,
@@ -191,6 +194,7 @@ impl Server {
             version: ProtocolVersion::V3_8,
             pf: PixelFormat::RGBX8888,
             encodings: vec![encoding::RAW],
+            format_marks: 0,
             width,
             height,
             enc: EncoderState::default(),
@@ -535,6 +539,10 @@ impl Server {
                     return Err(Error::Unsupported("colour map".into()));
                 }
                 self.pf = pf;
+                // from here on pixels go in the new format: tell the client where
+                if self.supports(encoding::OPENVNC_FORMAT_MARK) {
+                    self.format_marks = self.format_marks.saturating_add(1).min(64);
+                }
                 self.events.push_back(ServerEvent::PixelFormatChanged(pf));
                 Ok(20)
             }
@@ -548,7 +556,12 @@ impl Server {
                 if b.len() < len {
                     return Ok(0);
                 }
+                let had_mark = self.supports(encoding::OPENVNC_FORMAT_MARK);
                 self.encodings = b[4..len].chunks_exact(4).map(|c| be32(c) as i32).collect();
+                // first time listed: one mark tells the client we support it
+                if !had_mark && self.supports(encoding::OPENVNC_FORMAT_MARK) {
+                    self.format_marks = self.format_marks.saturating_add(1).min(64);
+                }
                 self.events
                     .push_back(ServerEvent::Encodings(self.encodings.clone()));
                 Ok(len)
@@ -648,10 +661,18 @@ impl Server {
     ) -> Result<()> {
         let use_copy = self.supports(encoding::COPY_RECT);
         let copies: &[(Rect, u16, u16)] = if use_copy { copies } else { &[] };
-        let n = copies.len() + rects.len();
+        let marks = std::mem::take(&mut self.format_marks);
+        let n = copies.len() + rects.len() + usize::from(marks);
         let n = u16::try_from(n).map_err(|_| Error::Protocol("too many rectangles".into()))?;
         self.out.extend_from_slice(&[0, 0]);
         self.out.extend_from_slice(&n.to_be_bytes());
+        for _ in 0..marks {
+            encode::write_rect_header(
+                Rect::new(0, 0, 0, 0),
+                encoding::OPENVNC_FORMAT_MARK,
+                &mut self.out,
+            );
+        }
         for (dst, sx, sy) in copies {
             encode::encode_copy_rect(*dst, *sx, *sy, &mut self.out);
         }
@@ -900,6 +921,113 @@ mod tests {
         }
         let events: Vec<_> = std::iter::from_fn(|| c.poll_event()).collect();
         assert!(events.contains(&Event::Ticket(ticket)));
+    }
+
+    /// ADR 0001: the pixel format mark bytes are released. If this test
+    /// needs a change, the change to the protocol is not allowed.
+    #[test]
+    fn frozen_format_mark_vector() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        c.take_output();
+        s.take_output();
+        assert_eq!(encoding::OPENVNC_FORMAT_MARK, -0x4F56_4E04);
+        // the client lists it: the next update with pixels announces it
+        s.send_update(&scene(), &[], &[]).unwrap();
+        let out = s.take_output();
+        assert_eq!(
+            out,
+            [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xa9, 0xb1, 0xfc]
+        );
+        // only once
+        s.send_update(&scene(), &[], &[]).unwrap();
+        assert_eq!(s.take_output(), [0, 0, 0, 0]);
+        c.feed(&out).unwrap();
+    }
+
+    /// Ultra fast mode turned on and off while game mode had updates in
+    /// flight: each one is read in the format it was sent in.
+    #[test]
+    fn format_switch_with_updates_in_flight() {
+        let (mut c, mut s) = session(None, None);
+        pump(&mut c, &mut s);
+        c.take_output();
+        let fb = scene();
+        let all = Rect::new(0, 0, 100, 60);
+        s.send_update(&fb, &[], &[all]).unwrap();
+        c.feed(&s.take_output()).unwrap();
+        for fast in [true, false, true, false] {
+            // sent ahead in the current format, still on the wire
+            s.send_update(&fb, &[], &[all]).unwrap();
+            let in_flight = s.take_output();
+            c.set_fast(fast);
+            c.request_incremental();
+            s.feed(&c.take_output()).unwrap();
+            // the answer, in the new format
+            s.send_update(&fb, &[], &[all]).unwrap();
+            let answer = s.take_output();
+            c.feed(&in_flight).unwrap();
+            c.feed(&answer).unwrap();
+        }
+        // back to full color: exact pixels
+        let got = c.framebuffer().unwrap().pixel(15, 15);
+        assert_eq!(got.unwrap()[..3], fb.pixel(15, 15).unwrap()[..3]);
+    }
+
+    /// Random mix of format changes, extra requests (the app's keepalive),
+    /// unrequested updates (game mode) and bytes arriving in pieces: every
+    /// update is read in the format it was sent in.
+    #[test]
+    fn format_switch_random_interleavings() {
+        let mut x: u64 = 99;
+        let mut rnd = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for round in 0..200 {
+            let (mut c, mut s) = session(None, None);
+            pump(&mut c, &mut s);
+            let mut fb = Framebuffer::new(100, 60, DEFAULT_MAX_BYTES).unwrap();
+            // the first update announces the mark
+            s.send_update(&fb, &[], &[]).unwrap();
+            c.feed(&s.take_output()).unwrap();
+            let mut wire: Vec<u8> = Vec::new();
+            let mut pending = 0u32;
+            for step in 0..300 {
+                match rnd(6) {
+                    0 => c.set_fast(rnd(2) == 0),
+                    1 => c.request_incremental(),
+                    2 | 3 => {
+                        let out = c.take_output();
+                        if !out.is_empty() {
+                            s.feed(&out).unwrap();
+                        }
+                        while let Some(e) = s.poll_event() {
+                            if matches!(e, ServerEvent::UpdateRequest { .. }) {
+                                pending += 1;
+                            }
+                        }
+                        if pending > 0 || rnd(4) == 0 {
+                            pending = pending.saturating_sub(1);
+                            let r = Rect::new(rnd(90) as u16, rnd(50) as u16, 10, 10);
+                            let v = rnd(255) as u8;
+                            fb.fill_rect(r, [v, v / 2, 255 - v, 255]);
+                            s.send_update(&fb, &[], &[r]).unwrap();
+                            wire.extend(s.take_output());
+                        }
+                    }
+                    _ => {
+                        let n = (rnd(400) as usize).min(wire.len());
+                        let part: Vec<u8> = wire.drain(..n).collect();
+                        if let Err(e) = c.feed(&part) {
+                            panic!("round {round} step {step}: {e}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn scene() -> Framebuffer {

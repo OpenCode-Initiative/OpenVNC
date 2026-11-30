@@ -15,6 +15,7 @@ mod keybar;
 mod logs;
 mod logview;
 mod native;
+mod pads;
 mod profiles;
 mod secret;
 mod sound;
@@ -53,6 +54,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("OpenVNC")
             .with_inner_size([1024.0, 768.0])
+            // below this the form and the remote screen stop being usable
+            .with_min_inner_size([480.0, 400.0])
             .with_icon(std::sync::Arc::new(
                 eframe::icon_data::from_png_bytes(include_bytes!(
                     "../../../assets/brand/openvnc-256.png"
@@ -307,6 +310,8 @@ struct Remote {
     sound: sound::Sound,
     /// Security risks of this connection still to be shown.
     advisories: Vec<openvnc_client::advisory::Advisory>,
+    /// File transfer was left off (no password and no TLS): notice to show.
+    files_off: bool,
     /// Computer ID used to connect, if any.
     computer_id: Option<String>,
     /// Zoom and position of the image.
@@ -474,6 +479,8 @@ struct App {
     /// tablet, touch screen).
     touchpad: bool,
     touch_seen: bool,
+    /// Game mode button profiles (touch screens).
+    pads: pads::Pads,
     /// Phone on-screen keyboard for typing on the remote machine.
     osk: bool,
     /// Extra key bar (Ctrl, Alt, Win, Tab, arrows, F1 to F12).
@@ -655,6 +662,7 @@ impl App {
             scale: Scale::Fit,
             touchpad: false,
             touch_seen: false,
+            pads: pads::Pads::load(),
             osk: false,
             keybar: false,
             fast: false,
@@ -991,6 +999,7 @@ impl App {
             game: game::Game::default(),
             sound: sound::Sound::default(),
             advisories: Vec::new(),
+            files_off: false,
             view: view::View::default(),
             latch: Vec::new(),
             fast: self.fast,
@@ -1135,8 +1144,24 @@ impl App {
                         if !remote.got_frame {
                             self.logs
                                 .record("connected", &[("computer", &remote.label)]);
-                            // a host without tickets: the channel opens as before
-                            start_files(&self.rt, remote, None, ctx);
+                            if matches!(remote.files_plan, Some((_, NativeAuth::None)))
+                                && !remote.encrypted
+                            {
+                                // no ticket without TLS: opening the channel
+                                // would make the host ask a second time
+                                remote.files_plan = None;
+                                remote.files_off = true;
+                                self.logs.record(
+                                    "files_unavailable",
+                                    &[
+                                        ("computer", &remote.label),
+                                        ("reason", "no password and no TLS"),
+                                    ],
+                                );
+                            } else {
+                                // a host without tickets: the channel opens as before
+                                start_files(&self.rt, remote, None, ctx);
+                            }
                         }
                         remote.got_frame = true;
                     }
@@ -1384,19 +1409,19 @@ impl App {
         self.poll_find(ctx);
         self.drawer_ui(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
-            let height = ui.available_height();
+            // menu button in the window's top left corner
+            let menu = egui::Button::new(egui::RichText::new("\u{2630}").size(22.0))
+                .min_size(egui::vec2(44.0, 40.0));
+            if ui.add(menu).on_hover_text("Saved connections").clicked() {
+                self.drawer.open = !self.drawer.open;
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    // centered column, never wider than the screen
+                    // centered column, never wider than the screen, top aligned
+                    // (no empty band above, so no scroll bar when it fits)
                     let full = ui.available_width();
                     let w = (full - 16.0).clamp(0.0, 520.0);
-                    // phone: top aligned, so the keyboard does not cover the fields
-                    ui.add_space(if self.mobile {
-                        8.0
-                    } else {
-                        ((height - 520.0) / 2.0).max(16.0)
-                    });
                     ui.horizontal_top(|ui| {
                         ui.add_space((full - w) / 2.0);
                         ui.vertical(|ui| {
@@ -2001,11 +2026,6 @@ impl App {
         fn big(t: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
             t.margin(egui::vec2(8.0, 6.0)).font(egui::TextStyle::Body)
         }
-        let menu = egui::Button::new(egui::RichText::new("\u{2630}").size(22.0))
-            .min_size(egui::vec2(44.0, 40.0));
-        if ui.add(menu).on_hover_text("Saved connections").clicked() {
-            self.drawer.open = !self.drawer.open;
-        }
         theme::header(ui, if self.mobile { 64.0 } else { 72.0 }, 30.0);
         ui.add_space(10.0);
         let labels = ["Direct connection", "Company sign-in"];
@@ -2234,7 +2254,7 @@ impl eframe::App for App {
         // before anything else: it also gives the mouse back when it ends
         let touch = self.mobile || self.touch_seen;
         let remote = &mut self.tabs[i];
-        for c in remote.game.update(ctx, touch) {
+        for c in remote.game.update(ctx, touch, &mut self.pads) {
             remote.session.send(c);
         }
         // a game is played with full colors
@@ -2305,6 +2325,7 @@ impl eframe::App for App {
                     keybar: &mut self.keybar,
                     fast: &mut fast,
                     game: remote.game.supported.then_some(&mut game),
+                    game_off_at_host: remote.game.host_has && !remote.game.supported,
                     sound: remote.sound.available.then_some(&mut sound_on),
                     show_files: &mut remote.show_files,
                     show_explorer: &mut remote.show_explorer,
@@ -2399,11 +2420,18 @@ impl eframe::App for App {
                     if let Some(problem) = &remote.sound.problem {
                         r.on_hover_text(problem);
                     }
+                } else {
+                    ui.add_enabled(false, egui::Button::new("Sound")).on_disabled_hover_text(
+                        "This computer's sound is not shared. Turn it on there: OpenVNC Config, \"Share this computer's sound\".",
+                    );
                 }
                 if remote.game.supported {
                     ui.toggle_value(&mut remote.game.on, "Game mode (beta)").on_hover_text(
-                        "The mouse is captured and moves as in a local game; keys stay held.                          Ctrl+Alt+G gives the mouse back. Some online games forbid simulated                          input and may ban the account.",
+                        "The mouse is captured and moves as in a local game; keys stay held. Ctrl+Alt+G gives the mouse back. Some online games forbid simulated input and may ban the account.",
                     );
+                } else if remote.game.host_has {
+                    ui.add_enabled(false, egui::Button::new("Game mode (beta)"))
+                        .on_disabled_hover_text("Game mode is off on that computer. Turn it on there: OpenVNC Config, \"Game mode (beta)\" in the side menu.");
                 }
                 let osk = self.osk;
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(OSK_ID), osk));
@@ -2465,6 +2493,9 @@ impl eframe::App for App {
         }
         remote.game.offer(ctx);
         advisory_notice(ctx, &mut remote.advisories);
+        if remote.advisories.is_empty() {
+            files_off_notice(ctx, &mut remote.files_off);
+        }
         let scale = self.scale;
         let playing = remote.game.on && remote.game.supported;
         // the game controls replace the virtual mouse
@@ -2566,6 +2597,27 @@ fn advisory_notice(ctx: &egui::Context, list: &mut Vec<openvnc_client::advisory:
     if close {
         list.clear();
     }
+}
+
+/// File transfer off because the session has no password and no TLS.
+fn files_off_notice(ctx: &egui::Context, show: &mut bool) {
+    if !*show {
+        return;
+    }
+    egui::Window::new("File transfer is off")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label(
+                "This connection has no password and no encryption (TLS), so file \
+                 transfer is not available. Connect with TLS to use it.",
+            );
+            if ui.button("OK").clicked() {
+                *show = false;
+            }
+        });
 }
 
 /// TLS for the files connection. With TOFU, pins the certificate already accepted

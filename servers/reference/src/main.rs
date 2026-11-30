@@ -1054,8 +1054,8 @@ fn verifier(
     }))
 }
 
-/// How often the host looks for a full screen game.
-const GAME_LOOK: Duration = Duration::from_secs(2);
+/// How often the host looks for a full screen game (only with game mode on).
+const GAME_LOOK: Duration = Duration::from_secs(15);
 
 /// Updates a game mode session may have on the way at once.
 const FRAMES_IN_FLIGHT: u32 = 2;
@@ -1326,13 +1326,16 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 continue;
             }
         }
+        // with game mode off the viewer is told once (so it can say where to
+        // turn it on) and the host never looks for games
+        let look_game = knows_game && (offers_game || hint.is_none());
         if authed
-            && knows_game
+            && look_game
             && view.pending.is_some()
             && tokio::time::Instant::now() >= next_look
         {
             next_look = tokio::time::Instant::now() + GAME_LOOK;
-            let found = openvnc_platform::game_running();
+            let found = offers_game && openvnc_platform::game_running();
             if hint != Some(found) && srv.send_game_hint(found, offers_game) {
                 hint = Some(found);
                 view.pending = None;
@@ -1412,7 +1415,7 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 }
             }
             _ = tokio::time::sleep_until(next_update.into()), if wait && view.pending.is_some() => {}
-            _ = tokio::time::sleep_until(next_look), if authed && knows_game && view.pending.is_some() => {}
+            _ = tokio::time::sleep_until(next_look), if authed && look_game && view.pending.is_some() => {}
             // wakes up to notice a refusal that revoked this approval
             _ = tokio::time::sleep(Duration::from_secs(1)), if _approval.is_some() => {}
             r = frames.changed(), if (view.pending.is_some() || ahead) && !wait => {

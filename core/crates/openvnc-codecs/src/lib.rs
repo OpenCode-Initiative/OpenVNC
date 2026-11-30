@@ -52,6 +52,14 @@ pub mod encoding {
     /// that opens the native channel of the same session (auth method
     /// `TICKET`) without a second approval.
     pub const OPENVNC_TICKET: i32 = -0x4F56_4E03;
+    /// OpenVNC pixel format mark (private pseudo-encoding). A server that
+    /// sees it listed sends a header-only rectangle as the first rectangle of
+    /// the first FramebufferUpdate with pixels after each SetPixelFormat (and
+    /// once after SetEncodings first lists it, which tells the client the
+    /// server supports it). Pixels before the mark use the previous format,
+    /// pixels after it the new one: updates already in flight (game mode)
+    /// are no longer read in the wrong format.
+    pub const OPENVNC_FORMAT_MARK: i32 = -0x4F56_4E04;
     /// Size of the session ticket.
     pub const TICKET_LEN: usize = 32;
     /// ExtendedDesktopSize pseudo-encoding.

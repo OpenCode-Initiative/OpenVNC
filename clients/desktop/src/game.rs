@@ -1,5 +1,6 @@
 //! Game mode (beta): the mouse moves relatively, keys stay held as long as they are
-//! held here, and a touch screen gets a stick, a look area and buttons.
+//! held here, and a touch screen gets the controls of the chosen button
+//! profile (see `pads`), which can be edited, moved and locked.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,52 +9,39 @@ use openvnc_client::Command;
 use openvnc_core::KeyEvent;
 
 use super::input;
+use super::pads::{self, Action, Kind, Pads, LEFT, MIDDLE, RIGHT};
 
-/// Mouse button bits (RFB order).
-const LEFT: u8 = 1;
-const MIDDLE: u8 = 2;
-const RIGHT: u8 = 4;
-
-/// Finger movement to mouse movement.
-const TOUCH_LOOK: f32 = 2.0;
 /// Distance from where the stick was touched that counts as a direction.
 const STICK_DEAD: f32 = 18.0;
-const STICK_RADIUS: f32 = 60.0;
-
-/// What a button on the screen holds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Action {
-    Key(u32),
-    Mouse(u8),
-    Exit,
-}
-
-/// Label, position from the bottom right corner (points), radius and action.
-const BUTTONS: [(&str, f32, f32, f32, Action); 9] = [
-    ("Fire", 70.0, 110.0, 38.0, Action::Mouse(LEFT)),
-    ("Aim", 155.0, 70.0, 30.0, Action::Mouse(RIGHT)),
-    ("Jump", 60.0, 200.0, 30.0, Action::Key(0x20)),
-    ("Shift", 225.0, 40.0, 26.0, Action::Key(0xffe1)),
-    ("Ctrl", 285.0, 40.0, 26.0, Action::Key(0xffe3)),
-    ("E", 150.0, 145.0, 26.0, Action::Key(0x65)),
-    ("R", 140.0, 215.0, 26.0, Action::Key(0x72)),
-    ("F", 60.0, 270.0, 24.0, Action::Key(0x66)),
-    ("Esc", 135.0, 285.0, 24.0, Action::Key(0xff1b)),
-];
+/// A stick starts this far around its circle (times its radius).
+const STICK_REACH: f32 = 1.6;
 
 /// What a finger is doing.
 #[derive(Debug, Clone, Copy)]
 enum Finger {
     Stick {
+        control: usize,
+        keys: [u32; 4],
         from: egui::Pos2,
         at: egui::Pos2,
     },
     Look {
         last: egui::Pos2,
     },
-    Button(Action),
+    Button {
+        control: usize,
+        action: Action,
+    },
     /// Started on a menu or window: not part of the game.
     Ignored,
+}
+
+/// Editing the controls of the profile in use.
+#[derive(Debug, Default)]
+struct Editing {
+    selected: Option<usize>,
+    /// Control being dragged and its offset from the finger.
+    drag: Option<(usize, egui::Vec2)>,
 }
 
 /// Game mode of one connection.
@@ -61,6 +49,8 @@ enum Finger {
 pub struct Game {
     /// Game mode is turned on at the host.
     pub supported: bool,
+    /// The host has game mode, even if it is off there.
+    pub host_has: bool,
     /// The host sees a full screen game.
     pub detected: bool,
     /// Wanted by the user.
@@ -75,6 +65,8 @@ pub struct Game {
     moved: egui::Vec2,
     fingers: HashMap<u64, Finger>,
     mods: input::KeyState,
+    /// Some while the controls are being edited (nothing reaches the host).
+    editing: Option<Editing>,
 }
 
 /// Keysym of a key for holding it down (not for typing text).
@@ -87,8 +79,8 @@ fn keysym(key: egui::Key) -> Option<u32> {
     }
 }
 
-/// W, A, S and D for a stick pushed by `push`.
-fn stick_keys(push: egui::Vec2) -> Vec<u32> {
+/// Keys (up, left, down, right) held by a stick pushed by `push`.
+fn stick_keys(push: egui::Vec2, keys: [u32; 4]) -> Vec<u32> {
     if push.length() < STICK_DEAD {
         return Vec::new();
     }
@@ -96,10 +88,10 @@ fn stick_keys(push: egui::Vec2) -> Vec<u32> {
     // sin(22.5 degrees): eight directions
     let mut keys = Vec::new();
     for (on, ks) in [
-        (n.y < -0.38, 0x77),
-        (n.x < -0.38, 0x61),
-        (n.y > 0.38, 0x73),
-        (n.x > 0.38, 0x64),
+        (n.y < -0.38, keys[0]),
+        (n.x < -0.38, keys[1]),
+        (n.y > 0.38, keys[2]),
+        (n.x > 0.38, keys[3]),
     ] {
         if on {
             keys.push(ks);
@@ -108,27 +100,47 @@ fn stick_keys(push: egui::Vec2) -> Vec<u32> {
     keys
 }
 
-fn button_at(screen: egui::Rect, pos: egui::Pos2) -> Option<Action> {
-    if exit_rect(screen).contains(pos) {
-        return Some(Action::Exit);
+/// The finger a touch at `pos` starts: a button, a stick or looking around.
+fn finger_at(pad: &pads::Pad, screen: egui::Rect, pos: egui::Pos2) -> Finger {
+    let near = |c: &pads::Control, reach: f32| c.center(screen).distance(pos) <= c.size * reach;
+    // the last control drawn is on top
+    for (i, c) in pad.controls.iter().enumerate().rev() {
+        if let Kind::Button { action, .. } = c.kind {
+            if near(c, 1.0) {
+                return Finger::Button { control: i, action };
+            }
+        }
     }
-    BUTTONS
-        .iter()
-        .find(|(_, x, y, r, _)| (screen.right_bottom() - egui::vec2(*x, *y)).distance(pos) <= *r)
-        .map(|b| b.4)
+    for (i, c) in pad.controls.iter().enumerate().rev() {
+        if let Kind::Stick(k) = c.kind {
+            if near(c, STICK_REACH) {
+                return Finger::Stick {
+                    control: i,
+                    keys: k.keys(),
+                    from: pos,
+                    at: pos,
+                };
+            }
+        }
+    }
+    Finger::Look { last: pos }
 }
 
-fn exit_rect(screen: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(
-        egui::pos2(screen.center().x, screen.top() + 22.0),
-        egui::vec2(110.0, 30.0),
-    )
+/// The control under `pos` while editing.
+fn control_at(pad: &pads::Pad, screen: egui::Rect, pos: egui::Pos2) -> Option<usize> {
+    pad.controls
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, c)| c.center(screen).distance(pos) <= c.size.max(24.0))
+        .map(|(i, _)| i)
 }
 
 impl Game {
     /// The host told whether a game is running and whether game mode is on.
     pub fn hint(&mut self, detected: bool, enabled: bool) {
         self.supported = enabled;
+        self.host_has = true;
         if !detected {
             self.dismissed = false;
         }
@@ -138,11 +150,13 @@ impl Game {
     /// The connection was lost: the host forgets the mode.
     pub fn disconnected(&mut self) {
         self.supported = false;
+        self.host_has = false;
         self.detected = false;
         self.applied = false;
         self.keys.clear();
         self.buttons = 0;
         self.fingers.clear();
+        self.editing = None;
     }
 
     fn key(&mut self, ks: u32, down: bool, out: &mut Vec<Command>) {
@@ -179,7 +193,7 @@ impl Game {
     }
 
     /// Runs once per frame; returns what to send.
-    pub fn update(&mut self, ctx: &egui::Context, touch: bool) -> Vec<Command> {
+    pub fn update(&mut self, ctx: &egui::Context, touch: bool, pads: &mut Pads) -> Vec<Command> {
         let mut out = Vec::new();
         let want = self.on && self.supported;
         if want != self.applied {
@@ -198,11 +212,19 @@ impl Game {
             }
         }
         if !want {
+            if self.editing.take().is_some() {
+                pads.save();
+            }
             return out;
         }
         if touch {
-            self.touches(ctx, &mut out);
-            self.draw(ctx);
+            self.bar(ctx, pads, &mut out);
+            if self.editing.is_some() {
+                self.edit(ctx, pads);
+            } else {
+                self.touches(ctx, pads.pad(), &mut out);
+            }
+            self.draw(ctx, pads.pad());
         } else {
             self.desktop(ctx, &mut out);
         }
@@ -291,7 +313,7 @@ impl Game {
         }
     }
 
-    fn touches(&mut self, ctx: &egui::Context, out: &mut Vec<Command>) {
+    fn touches(&mut self, ctx: &egui::Context, pad: &pads::Pad, out: &mut Vec<Command>) {
         let screen = ctx.screen_rect();
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
@@ -306,24 +328,25 @@ impl Game {
                         .is_some_and(|l| l.order != egui::Order::Background);
                     let finger = if menu {
                         Finger::Ignored
-                    } else if let Some(a) = button_at(screen, pos) {
-                        Finger::Button(a)
-                    } else if pos.x < screen.left() + screen.width() * 0.4 {
-                        Finger::Stick { from: pos, at: pos }
                     } else {
-                        Finger::Look { last: pos }
+                        finger_at(pad, screen, pos)
                     };
                     match finger {
-                        Finger::Button(Action::Key(ks)) => self.key(ks, true, out),
-                        Finger::Button(Action::Mouse(b)) => self.set_buttons(b, true, out),
-                        Finger::Button(Action::Exit) => self.on = false,
+                        Finger::Button {
+                            action: Action::Key(ks),
+                            ..
+                        } => self.key(ks, true, out),
+                        Finger::Button {
+                            action: Action::Mouse(b),
+                            ..
+                        } => self.set_buttons(b, true, out),
                         _ => {}
                     }
                     self.fingers.insert(id, finger);
                 }
                 egui::TouchPhase::Move => match self.fingers.get_mut(&id) {
                     Some(Finger::Look { last }) => {
-                        self.moved += (pos - *last) * TOUCH_LOOK;
+                        self.moved += (pos - *last) * pad.look;
                         *last = pos;
                     }
                     Some(Finger::Stick { at, .. }) => *at = pos,
@@ -331,29 +354,153 @@ impl Game {
                 },
                 egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                     match self.fingers.remove(&id) {
-                        Some(Finger::Button(Action::Key(ks))) => self.key(ks, false, out),
-                        Some(Finger::Button(Action::Mouse(b))) => self.set_buttons(b, false, out),
+                        Some(Finger::Button {
+                            action: Action::Key(ks),
+                            ..
+                        }) => {
+                            // another finger may still hold the same key
+                            let still = self.fingers.values().any(|f| {
+                                matches!(f, Finger::Button { action: Action::Key(k), .. } if *k == ks)
+                            });
+                            if !still {
+                                self.key(ks, false, out);
+                            }
+                        }
+                        Some(Finger::Button {
+                            action: Action::Mouse(b),
+                            ..
+                        }) => self.set_buttons(b, false, out),
                         _ => {}
                     }
                 }
             }
         }
-        // the stick holds the keys of its direction
-        let want: Vec<u32> = self
-            .fingers
-            .values()
-            .filter_map(|f| match f {
-                Finger::Stick { from, at } => Some(stick_keys(*at - *from)),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        for ks in [0x77, 0x61, 0x73, 0x64] {
+        // the sticks hold the keys of their direction (a button holding the
+        // same key keeps it down)
+        let mut want: Vec<u32> = Vec::new();
+        let mut stick_keys_all: Vec<u32> = Vec::new();
+        for c in &pad.controls {
+            if let Kind::Stick(k) = c.kind {
+                stick_keys_all.extend(k.keys());
+            }
+        }
+        for f in self.fingers.values() {
+            match f {
+                Finger::Stick { from, at, keys, .. } => {
+                    stick_keys_all.extend(keys);
+                    want.extend(stick_keys(*at - *from, *keys));
+                }
+                Finger::Button {
+                    action: Action::Key(k),
+                    ..
+                } => want.push(*k),
+                _ => {}
+            }
+        }
+        stick_keys_all.sort_unstable();
+        stick_keys_all.dedup();
+        for ks in stick_keys_all {
             self.key(ks, want.contains(&ks), out);
         }
     }
 
-    fn draw(&self, ctx: &egui::Context) {
+    /// Top bar: leave, choose the profile, edit and lock.
+    fn bar(&mut self, ctx: &egui::Context, pads: &mut Pads, out: &mut Vec<Command>) {
+        let mut pick = None;
+        let mut edit = false;
+        let mut lock = None;
+        egui::Area::new(egui::Id::new("openvnc_game_bar"))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 6.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Leave game").clicked() {
+                            self.on = false;
+                        }
+                        let editing = self.editing.is_some();
+                        ui.add_enabled_ui(!editing, |ui| {
+                            egui::ComboBox::from_id_salt("openvnc_game_pad")
+                                .selected_text(pads.pad().name.clone())
+                                .show_ui(ui, |ui| {
+                                    for (i, p) in pads.list.iter().enumerate() {
+                                        if ui.selectable_label(i == pads.active(), &p.name).clicked() {
+                                            pick = Some(i);
+                                        }
+                                    }
+                                });
+                        });
+                        let locked = pads.pad().locked;
+                        if !editing && !locked && ui.button("Edit").clicked() {
+                            edit = true;
+                        }
+                        if !editing {
+                            let (text, hint) = if locked {
+                                ("Locked", "The controls cannot be edited or moved. Tap to unlock.")
+                            } else {
+                                ("Lock", "Locks the controls so they cannot be edited or moved by accident.")
+                            };
+                            if ui.selectable_label(locked, text).on_hover_text(hint).clicked() {
+                                lock = Some(!locked);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(i) = pick {
+            self.release(out);
+            pads.select(i);
+        }
+        if let Some(l) = lock {
+            pads.pad_mut().locked = l;
+            pads.save();
+        }
+        if edit {
+            self.release(out);
+            self.editing = Some(Editing::default());
+        }
+    }
+
+    /// Moves and changes the controls; nothing goes to the host.
+    fn edit(&mut self, ctx: &egui::Context, pads: &mut Pads) {
+        let Some(ed) = self.editing.as_mut() else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        let (pressed, down, pos) = ctx.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if let Some(pos) = pos {
+            let menu = ctx
+                .layer_id_at(pos)
+                .is_some_and(|l| l.order != egui::Order::Background);
+            if pressed && !menu {
+                let pad = pads.pad();
+                ed.selected = control_at(pad, screen, pos);
+                ed.drag = ed
+                    .selected
+                    .map(|i| (i, pad.controls[i].center(screen) - pos));
+            }
+            if let Some((i, off)) = ed.drag.filter(|_| down) {
+                if let Some(c) = pads.pad_mut().controls.get_mut(i) {
+                    c.place(screen, pos + off);
+                }
+            }
+        }
+        if !down {
+            ed.drag = None;
+        }
+        if pads::editor(ctx, pads, &mut ed.selected).done {
+            self.editing = None;
+            pads.save();
+        }
+    }
+
+    fn draw(&self, ctx: &egui::Context, pad: &pads::Pad) {
         let screen = ctx.screen_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Middle,
@@ -362,43 +509,42 @@ impl Game {
         let fill = egui::Color32::from_black_alpha(90);
         let held = egui::Color32::from_white_alpha(90);
         let line = egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(140));
-        let label = |pos: egui::Pos2, text: &str| {
-            painter.text(
-                pos,
-                egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(14.0),
-                egui::Color32::WHITE,
-            );
-        };
-        for (text, x, y, r, action) in BUTTONS {
-            let at = screen.right_bottom() - egui::vec2(x, y);
-            let down = self
-                .fingers
-                .values()
-                .any(|f| matches!(f, Finger::Button(a) if *a == action));
-            painter.circle(at, r, if down { held } else { fill }, line);
-            label(at, text);
-        }
-        let exit = exit_rect(screen);
-        painter.rect(exit, 8.0, fill, line, egui::StrokeKind::Inside);
-        label(exit.center(), "Leave game");
-        let mut stick = false;
-        for f in self.fingers.values() {
-            if let Finger::Stick { from, at } = f {
-                stick = true;
-                painter.circle(*from, STICK_RADIUS, fill, line);
-                let push = (*at - *from).clamp(
-                    egui::Vec2::splat(-STICK_RADIUS),
-                    egui::Vec2::splat(STICK_RADIUS),
-                );
-                painter.circle(*from + push, 24.0, held, line);
+        let chosen = egui::Stroke::new(3.0_f32, egui::Color32::YELLOW);
+        let selected = self.editing.as_ref().and_then(|e| e.selected);
+        for (i, c) in pad.controls.iter().enumerate() {
+            let at = c.center(screen);
+            let stroke = if selected == Some(i) { chosen } else { line };
+            let font = egui::FontId::proportional((c.size * 0.45).clamp(10.0, 22.0));
+            match &c.kind {
+                Kind::Button { label, .. } => {
+                    let down = self
+                        .fingers
+                        .values()
+                        .any(|f| matches!(f, Finger::Button { control, .. } if *control == i));
+                    painter.circle(at, c.size, if down { held } else { fill }, stroke);
+                    painter.text(at, egui::Align2::CENTER_CENTER, label, font, egui::Color32::WHITE);
+                }
+                Kind::Stick(_) => {
+                    let active = self.fingers.values().find_map(|f| match f {
+                        Finger::Stick { control, from, at, .. } if *control == i => Some((*from, *at)),
+                        _ => None,
+                    });
+                    match active {
+                        Some((from, to)) => {
+                            painter.circle(from, c.size, fill, stroke);
+                            let push = (to - from).clamp(
+                                egui::Vec2::splat(-c.size),
+                                egui::Vec2::splat(c.size),
+                            );
+                            painter.circle(from + push, c.size * 0.4, held, line);
+                        }
+                        None => {
+                            painter.circle(at, c.size, fill, stroke);
+                            painter.text(at, egui::Align2::CENTER_CENTER, "Move", font, egui::Color32::WHITE);
+                        }
+                    }
+                }
             }
-        }
-        if !stick {
-            let at = screen.left_bottom() + egui::vec2(100.0, -110.0);
-            painter.circle(at, STICK_RADIUS, fill, line);
-            label(at, "Move");
         }
     }
 
@@ -454,10 +600,13 @@ mod tests {
 
     #[test]
     fn stick_gives_eight_directions_with_a_dead_zone() {
-        assert!(stick_keys(egui::vec2(5.0, 5.0)).is_empty());
-        assert_eq!(stick_keys(egui::vec2(0.0, -50.0)), [0x77]);
-        assert_eq!(stick_keys(egui::vec2(50.0, -50.0)), [0x77, 0x64]);
-        assert_eq!(stick_keys(egui::vec2(-50.0, 0.0)), [0x61]);
+        let wasd = pads::StickKeys::Wasd.keys();
+        assert!(stick_keys(egui::vec2(5.0, 5.0), wasd).is_empty());
+        assert_eq!(stick_keys(egui::vec2(0.0, -50.0), wasd), [0x77]);
+        assert_eq!(stick_keys(egui::vec2(50.0, -50.0), wasd), [0x77, 0x64]);
+        assert_eq!(stick_keys(egui::vec2(-50.0, 0.0), wasd), [0x61]);
+        let arrows = pads::StickKeys::Arrows.keys();
+        assert_eq!(stick_keys(egui::vec2(0.0, 50.0), arrows), [0xff54]);
     }
 
     #[test]
@@ -478,5 +627,22 @@ mod tests {
             })
         ));
         assert!(matches!(out[1], Command::Motion { buttons: 0, .. }));
+    }
+
+    #[test]
+    fn touches_pick_buttons_before_sticks_and_look_elsewhere() {
+        let pad = pads::Pad::standard();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let fire = pad.controls[1].center(screen);
+        assert!(matches!(
+            finger_at(&pad, screen, fire),
+            Finger::Button { action: Action::Mouse(LEFT), .. }
+        ));
+        let stick = pad.controls[0].center(screen) + egui::vec2(70.0, 0.0);
+        assert!(matches!(finger_at(&pad, screen, stick), Finger::Stick { control: 0, .. }));
+        assert!(matches!(
+            finger_at(&pad, screen, egui::pos2(400.0, 150.0)),
+            Finger::Look { .. }
+        ));
     }
 }

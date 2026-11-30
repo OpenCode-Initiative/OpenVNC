@@ -201,7 +201,7 @@ pub enum Event {
 }
 
 /// Advertised encodings: only the fully implemented ones.
-pub const ANNOUNCED_ENCODINGS: [i32; 12] = [
+pub const ANNOUNCED_ENCODINGS: [i32; 13] = [
     encoding::ZRLE,
     encoding::TIGHT,
     encoding::HEXTILE,
@@ -214,6 +214,7 @@ pub const ANNOUNCED_ENCODINGS: [i32; 12] = [
     encoding::OPENVNC_GAME,
     encoding::OPENVNC_AUDIO,
     encoding::OPENVNC_TICKET,
+    encoding::OPENVNC_FORMAT_MARK,
 ];
 
 /// Largest accepted cursor (side).
@@ -269,6 +270,10 @@ pub struct Client {
     codecs: CodecState,
     /// Format to apply on the next update request (see [`Client::set_fast`]).
     pending_pf: Option<PixelFormat>,
+    /// The server marks where a new pixel format starts (`OPENVNC_FORMAT_MARK`).
+    format_mark: bool,
+    /// Formats already sent, in order; each server mark applies the next one.
+    awaiting_pf: VecDeque<PixelFormat>,
     /// The server accepts the game mode messages.
     game: bool,
     /// The server accepts the sound message.
@@ -310,6 +315,8 @@ impl Client {
             fb: None,
             codecs: CodecState::default(),
             pending_pf: None,
+            format_mark: false,
+            awaiting_pf: VecDeque::new(),
             game: false,
             audio: false,
         }
@@ -730,6 +737,14 @@ impl Client {
                         self.events.push_back(Event::Ticket(t));
                         encoding::TICKET_LEN
                     }
+                    encoding::OPENVNC_FORMAT_MARK => {
+                        self.format_mark = true;
+                        // the pixels after this mark are in the format we sent
+                        if let Some(pf) = self.awaiting_pf.pop_front() {
+                            self.pf = pf;
+                        }
+                        0
+                    }
                     encoding::OPENVNC_GAME => {
                         self.game = rect.x & 2 != 0;
                         self.events.push_back(Event::Game {
@@ -848,8 +863,13 @@ impl Client {
     }
 
     fn send_set_pixel_format(&mut self) {
+        let pf = self.pf;
+        self.send_pixel_format(&pf);
+    }
+
+    fn send_pixel_format(&mut self, pf: &PixelFormat) {
         self.out.extend_from_slice(&[0, 0, 0, 0]);
-        self.out.extend_from_slice(&self.pf.to_bytes());
+        self.out.extend_from_slice(&pf.to_bytes());
     }
 
     fn rect_done(&mut self, remaining: u16) -> State {
@@ -943,8 +963,15 @@ impl Client {
         };
         let r = Rect::new(0, 0, w, h);
         if let Some(pf) = self.pending_pf.take() {
-            self.pf = pf;
-            self.send_set_pixel_format();
+            if self.format_mark {
+                // updates may still be in flight in the old format (game
+                // mode sends ahead): switch only at the server's mark
+                self.send_pixel_format(&pf);
+                self.awaiting_pf.push_back(pf);
+            } else {
+                self.pf = pf;
+                self.send_set_pixel_format();
+            }
             self.request_update(false, r);
         } else {
             self.request_update(true, r);
@@ -956,7 +983,9 @@ impl Client {
     pub fn set_fast(&mut self, fast: bool) {
         self.cfg.fast = fast;
         let pf = pixel_format(fast);
-        self.pending_pf = (pf != self.pf).then_some(pf);
+        // compared with the format in use or the one already on its way
+        let target = self.awaiting_pf.back().copied().unwrap_or(self.pf);
+        self.pending_pf = (pf != target).then_some(pf);
     }
 
     /// Asks for the server's sound, or stops it. Ignored by servers without.
