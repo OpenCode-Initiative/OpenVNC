@@ -2835,8 +2835,9 @@ fn touchpad_input(
             i.time,
         )
     });
-    // the touch starts on the image and outside menus/windows on top of it
-    let visible = rect.intersect(ui.clip_rect());
+    // the touch starts anywhere on the view (black bars included: the
+    // movement is relative) and outside menus/windows on top of it
+    let visible = resp.rect.union(rect).intersect(ui.clip_rect());
     let on_image = |o: egui::Pos2| {
         visible.contains(o) && ui.ctx().layer_id_at(o).is_none_or(|l| l == ui.layer_id())
     };
