@@ -184,7 +184,9 @@ fn random_message(r: &mut Rng) -> Message {
                     message: r.string(64),
                 },
                 2 => FsReply::Roots {
-                    roots: (0..r.below(MAX_FS_ROOTS + 1)).map(|_| r.string(16)).collect(),
+                    roots: (0..r.below(MAX_FS_ROOTS + 1))
+                        .map(|_| r.string(16))
+                        .collect(),
                 },
                 3 => FsReply::Entries {
                     path: r.string(64),
@@ -499,7 +501,10 @@ fn encode_decode_symmetry() {
             }
         }
     }
-    assert!(asym.is_empty(), "encode accepts what decode refuses: {asym:?}");
+    assert!(
+        asym.is_empty(),
+        "encode accepts what decode refuses: {asym:?}"
+    );
 }
 
 /// Handshake rule (RFC 0001, "Version rule"): CLIENT_HELLO and SERVER_HELLO

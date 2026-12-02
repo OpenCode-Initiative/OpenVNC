@@ -856,7 +856,6 @@ impl Drop for Slot<'_> {
     }
 }
 
-
 /// Capture thread with adaptive FPS: at most `max_fps`; on each frame
 /// identical to the previous one the interval doubles (up to 250 ms), and it
 /// goes back to the minimum on the first change.
@@ -1119,12 +1118,7 @@ const GAME_LOOK: Duration = Duration::from_secs(15);
 /// Updates a game mode session may have on the way at once.
 const FRAMES_IN_FLIGHT: u32 = 2;
 
-async fn serve(
-    sock: TcpStream,
-    sh: &Shared,
-    slot: &Slot<'_>,
-    peer: &str,
-) -> anyhow::Result<()> {
+async fn serve(sock: TcpStream, sh: &Shared, slot: &Slot<'_>, peer: &str) -> anyhow::Result<()> {
     sock.set_nodelay(true)?;
     let mut sock: BoxStream = Box::new(sock);
     // single deadline for TLS + authentication; disarmed once initialized
@@ -1921,7 +1915,9 @@ mod tests {
         for i in 0..200 {
             let sock = TcpStream::connect(addr).await.unwrap();
             if i % 4 == 0 {
-                let _ = tls.connect(Box::new(sock) as BoxStream, "localhost", "t").await;
+                let _ = tls
+                    .connect(Box::new(sock) as BoxStream, "localhost", "t")
+                    .await;
             }
         }
         // the slots came back: a real client still gets in, over both transports
@@ -1995,7 +1991,11 @@ mod tests {
             timeout: Duration::from_secs(5),
         };
         let r = NativeClient::connect(&o).await;
-        assert!(r.is_ok(), "idle pre-auth sockets locked the host: {:?}", r.err());
+        assert!(
+            r.is_ok(),
+            "idle pre-auth sockets locked the host: {:?}",
+            r.err()
+        );
         r.unwrap().close().await;
         drop(idle);
     }
@@ -2081,7 +2081,8 @@ mod tests {
             x % 10 == 0
         };
         {
-            let (front, back, client, seed) = (front.clone(), back.clone(), client.clone(), seed.clone());
+            let (front, back, client, seed) =
+                (front.clone(), back.clone(), client.clone(), seed.clone());
             tokio::spawn(async move {
                 let mut b = vec![0u8; 65536];
                 while let Ok((n, from)) = front.recv_from(&mut b).await {
@@ -2093,7 +2094,8 @@ mod tests {
             });
         }
         {
-            let (front, back, client, seed) = (front.clone(), back.clone(), client.clone(), seed.clone());
+            let (front, back, client, seed) =
+                (front.clone(), back.clone(), client.clone(), seed.clone());
             tokio::spawn(async move {
                 let mut b = vec![0u8; 65536];
                 while let Ok(n) = back.recv(&mut b).await {
@@ -2335,7 +2337,9 @@ mod tests {
         a.abort();
         b.abort();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        tls_session(addr, fp, cc()).await.expect("places not released");
+        tls_session(addr, fp, cc())
+            .await
+            .expect("places not released");
     }
 
     #[tokio::test]

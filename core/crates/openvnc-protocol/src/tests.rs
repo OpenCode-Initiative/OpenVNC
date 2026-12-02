@@ -458,7 +458,10 @@ fn frozen_v0_base_messages() {
                 capabilities: vec![1, 2],
                 name: "c".into(),
             },
-            frame(0x0001, &[0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, b'c']),
+            frame(
+                0x0001,
+                &[0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, b'c'],
+            ),
         ),
         (
             Message::ServerHello {
@@ -553,7 +556,10 @@ fn frozen_v0_base_messages() {
             frame(0x0040, &[0, 0, 0, 1, 0, 1, b'a', 0, 0, 0, 0, 0, 0, 0, 5]),
         ),
         (
-            Message::FileAccept { id: 1, accept: true },
+            Message::FileAccept {
+                id: 1,
+                accept: true,
+            },
             frame(0x0041, &[0, 0, 0, 1, 1]),
         ),
         (
@@ -562,10 +568,7 @@ fn frozen_v0_base_messages() {
                 offset: 2,
                 data: vec![7],
             },
-            frame(
-                0x0042,
-                &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 7],
-            ),
+            frame(0x0042, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 7]),
         ),
         (
             Message::FileEnd {
