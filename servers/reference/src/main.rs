@@ -1977,7 +1977,10 @@ mod tests {
         for host in 2..6u8 {
             for _ in 0..4 {
                 let s = tokio::net::TcpSocket::new_v4().unwrap();
-                s.bind(([127, 0, 0, host], 0).into()).unwrap();
+                // macOS only has 127.0.0.1 on loopback: no other source address
+                if s.bind(([127, 0, 0, host], 0).into()).is_err() {
+                    break;
+                }
                 idle.push(s.connect(addr).await.unwrap());
             }
         }
@@ -2269,7 +2272,10 @@ mod tests {
         for host in 2..6u8 {
             for _ in 0..4 {
                 let s = tokio::net::TcpSocket::new_v4().unwrap();
-                s.bind(([127, 0, 0, host], 0).into()).unwrap();
+                // macOS only has 127.0.0.1 on loopback: no other source address
+                if s.bind(([127, 0, 0, host], 0).into()).is_err() {
+                    break;
+                }
                 idle.push(s.connect(addr).await.unwrap());
             }
         }
