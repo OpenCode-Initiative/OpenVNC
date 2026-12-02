@@ -50,7 +50,7 @@ pub const MAX_CLIPBOARD: usize = 1024 * 1024;
 /// Maximum size of a file chunk (1 MiB).
 pub const MAX_FILE_CHUNK: usize = 1024 * 1024;
 
-/// Flag: the payload was compressed with zlib (reserved, not used in v0).
+/// Mask of the reserved flag bits: every bit is reserved and must be `0`.
 pub const FLAG_RESERVED_MASK: u16 = 0xffff;
 
 /// Message type codes.
@@ -460,6 +460,9 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
             capabilities,
             name,
         } => {
+            if min_version > max_version {
+                return Err(Error::Protocol("inverted version range".into()));
+            }
             w.u16(*min_version);
             w.u16(*max_version);
             check_limit(
@@ -563,6 +566,7 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
             if rgba.len() as u64 != need {
                 return Err(Error::Protocol("cursor: rgba size".into()));
             }
+            check_limit("cursor", u64::from((*width).max(*height)), 256)?;
             w.u16(*hot_x);
             w.u16(*hot_y);
             w.u16(*width);
@@ -574,6 +578,7 @@ fn encode_payload(m: &Message) -> Result<Vec<u8>> {
             w.bytes32(text.as_bytes());
         }
         Message::FileOffer { id, name, size } => {
+            sanitize_file_name(name)?;
             w.u32(*id);
             w.str(name)?;
             w.u64(*size);
@@ -926,6 +931,9 @@ fn is_windows_reserved(name: &str) -> bool {
 #[derive(Debug)]
 pub struct Decoder {
     buf: Vec<u8>,
+    /// Start of the unread bytes in `buf` (consumed bytes are dropped in
+    /// bulk, so many buffered messages decode in linear time).
+    pos: usize,
     max_payload: u32,
 }
 
@@ -974,47 +982,57 @@ impl Decoder {
     pub fn new(max_payload: u32) -> Self {
         Decoder {
             buf: Vec::new(),
+            pos: 0,
             max_payload,
         }
     }
 
     /// Appends received bytes.
     pub fn feed(&mut self, data: &[u8]) {
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
         self.buf.extend_from_slice(data);
     }
 
     /// Bytes not consumed yet.
     pub fn buffered(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.pos
     }
 
     /// Next complete message, if any. Errors are fatal for the
     /// connection: the caller must send CLOSE and disconnect.
     pub fn next_message(&mut self) -> Result<Option<Message>> {
-        if self.buf.len() < HEADER_LEN {
+        let rest = &self.buf[self.pos..];
+        if rest.len() < HEADER_LEN {
             return Ok(None);
         }
         let mut hb = [0u8; HEADER_LEN];
-        hb.copy_from_slice(&self.buf[..HEADER_LEN]);
+        hb.copy_from_slice(&rest[..HEADER_LEN]);
         let h = parse_header(&hb, self.max_payload)?;
         let total = HEADER_LEN + h.length as usize;
-        if self.buf.len() < total {
+        if rest.len() < total {
             return Ok(None);
         }
-        let m = decode_payload(h.ty, &self.buf[HEADER_LEN..total]);
-        self.buf.drain(..total);
+        let m = decode_payload(h.ty, &rest[HEADER_LEN..total]);
+        self.pos += total;
+        if self.pos == self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
+        }
         m.map(Some)
     }
 }
 
 /// Intersection of capabilities preserving the client's order.
 pub fn negotiate_capabilities(client: &[u32], server: &[u32]) -> Vec<u32> {
-    let mut out: Vec<u32> = client
-        .iter()
-        .copied()
-        .filter(|c| server.contains(c))
-        .collect();
-    out.dedup();
+    let mut out: Vec<u32> = Vec::new();
+    for c in client {
+        if server.contains(c) && !out.contains(c) {
+            out.push(*c);
+        }
+    }
     out
 }
 

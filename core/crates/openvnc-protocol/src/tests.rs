@@ -279,10 +279,13 @@ fn dangerous_file_name() {
         name: "../etc".into(),
         size: 1,
     };
-    let b = encode(&m).unwrap();
-    let mut d = Decoder::default();
-    d.feed(&b);
-    assert!(d.next_message().is_err());
+    // Refused on both sides: the sender cannot build it, and the receiver
+    // refuses the bytes a hostile peer sends.
+    assert!(encode(&m).is_err());
+    let mut p = vec![0, 0, 0, 1, 0, 6];
+    p.extend(b"../etc");
+    p.extend([0, 0, 0, 0, 0, 0, 0, 1]);
+    assert!(decode_payload(msg_type::FILE_OFFER, &p).is_err());
 }
 
 #[test]
@@ -407,8 +410,12 @@ fn invalid_fs() {
             }],
         },
     };
-    let b = encode(&m).unwrap();
-    assert!(decode_payload(msg_type::FS_RESPONSE, &b[HEADER_LEN..]).is_err());
+    assert!(encode(&m).is_err());
+    let mut p = vec![0, 0, 0, 1, 3, 0, 1, b'/', 0, 0, 0, 1, 0, 4];
+    p.extend(b"../x");
+    p.push(0);
+    p.extend([0u8; 16]);
+    assert!(decode_payload(msg_type::FS_RESPONSE, &p).is_err());
     // chunk too large
     let m = Message::FsRequest {
         id: 1,
@@ -425,3 +432,181 @@ fn invalid_fs() {
     p.extend_from_slice(&(MAX_FS_ENTRIES as u32 + 1).to_be_bytes());
     assert!(decode_payload(msg_type::FS_RESPONSE, &p).is_err());
 }
+
+/// ADR 0001: the base messages of version 0, written by hand from the table
+/// in RFC 0001 (not derived from the encoder). These bytes are released; if
+/// this test needs a change, the protocol change is not allowed.
+#[test]
+fn frozen_v0_base_messages() {
+    fn frame(ty: u16, payload: &[u8]) -> Vec<u8> {
+        let mut v = vec![0, 0];
+        v.extend(ty.to_be_bytes());
+        v.extend([0, 0]);
+        v.extend((payload.len() as u32).to_be_bytes());
+        v.extend(payload);
+        v
+    }
+    assert_eq!(
+        (BASE_CAPS, HEADER_LEN, PROTOCOL_VERSION),
+        ((0x0001, 0x0002, 0x0010, 0x0020, 0x0030, 0x0100), 10, 0)
+    );
+    let cases: Vec<(Message, Vec<u8>)> = vec![
+        (
+            Message::ClientHello {
+                min_version: 0,
+                max_version: 0,
+                capabilities: vec![1, 2],
+                name: "c".into(),
+            },
+            frame(
+                0x0001,
+                &[0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, b'c'],
+            ),
+        ),
+        (
+            Message::ServerHello {
+                version: 0,
+                capabilities: vec![1],
+                auth_methods: vec![1, 4],
+                name: "s".into(),
+            },
+            frame(0x0002, &[0, 0, 0, 1, 0, 0, 0, 1, 2, 1, 4, 0, 1, b's']),
+        ),
+        (
+            Message::AuthRequest {
+                method: 1,
+                user: "u".into(),
+                secret: vec![0x70],
+            },
+            frame(0x0003, &[1, 0, 1, b'u', 0, 1, 0x70]),
+        ),
+        (
+            Message::AuthResult {
+                ok: false,
+                reason: "no".into(),
+            },
+            frame(0x0004, &[0, 0, 2, b'n', b'o']),
+        ),
+        (
+            Message::DisplayInfo {
+                width: 1920,
+                height: 1080,
+                name: "d".into(),
+            },
+            frame(0x0010, &[0x07, 0x80, 0x04, 0x38, 0, 1, b'd']),
+        ),
+        (
+            Message::FrameUpdate {
+                seq: 1,
+                rects: vec![FrameRect {
+                    x: 1,
+                    y: 2,
+                    width: 3,
+                    height: 4,
+                    encoding: 1,
+                    data: vec![9],
+                }],
+            },
+            frame(
+                0x0011,
+                &[
+                    0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 2, 0, 3, 0, 4, 0, 1, 0, 0, 0, 1, 9,
+                ],
+            ),
+        ),
+        (
+            Message::FrameAck { seq: 1 },
+            frame(0x0012, &[0, 0, 0, 0, 0, 0, 0, 1]),
+        ),
+        (
+            Message::InputEvent(Input::Pointer {
+                x: 1,
+                y: 2,
+                buttons: 3,
+            }),
+            frame(0x0020, &[0, 0, 1, 0, 2, 3]),
+        ),
+        (
+            Message::InputEvent(Input::Key {
+                keysym: 0xff0d,
+                down: true,
+            }),
+            frame(0x0020, &[1, 0, 0, 0xff, 0x0d, 1]),
+        ),
+        (
+            Message::CursorUpdate {
+                hot_x: 1,
+                hot_y: 2,
+                width: 1,
+                height: 1,
+                rgba: vec![1, 2, 3, 4],
+            },
+            frame(0x0021, &[0, 1, 0, 2, 0, 1, 0, 1, 1, 2, 3, 4]),
+        ),
+        (
+            Message::Clipboard { text: "hi".into() },
+            frame(0x0030, &[0, 0, 0, 2, b'h', b'i']),
+        ),
+        (
+            Message::FileOffer {
+                id: 1,
+                name: "a".into(),
+                size: 5,
+            },
+            frame(0x0040, &[0, 0, 0, 1, 0, 1, b'a', 0, 0, 0, 0, 0, 0, 0, 5]),
+        ),
+        (
+            Message::FileAccept {
+                id: 1,
+                accept: true,
+            },
+            frame(0x0041, &[0, 0, 0, 1, 1]),
+        ),
+        (
+            Message::FileChunk {
+                id: 1,
+                offset: 2,
+                data: vec![7],
+            },
+            frame(0x0042, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 7]),
+        ),
+        (
+            Message::FileEnd {
+                id: 1,
+                sha256: [0xAA; 32],
+            },
+            frame(0x0043, &[[0u8, 0, 0, 1].as_slice(), &[0xAA; 32]].concat()),
+        ),
+        (
+            Message::Ping { nonce: 1 },
+            frame(0x00F0, &[0, 0, 0, 0, 0, 0, 0, 1]),
+        ),
+        (
+            Message::Pong { nonce: 1 },
+            frame(0x00F1, &[0, 0, 0, 0, 0, 0, 0, 1]),
+        ),
+        (
+            Message::Close {
+                code: 2,
+                reason: "x".into(),
+            },
+            frame(0x00FF, &[0, 2, 0, 1, b'x']),
+        ),
+    ];
+    for (m, want) in cases {
+        let got = encode(&m).unwrap();
+        assert_eq!(got, want, "{m:?}");
+        let mut d = Decoder::default();
+        d.feed(&want);
+        assert_eq!(d.next_message().unwrap().unwrap(), m);
+    }
+}
+
+const BASE_CAPS: (u32, u32, u32, u32, u32, u32) = (
+    capability::TILE_RAW,
+    capability::TILE_ZLIB,
+    capability::CURSOR,
+    capability::CLIPBOARD_TEXT,
+    capability::FILE_TRANSFER,
+    capability::VIDEO_H264,
+);

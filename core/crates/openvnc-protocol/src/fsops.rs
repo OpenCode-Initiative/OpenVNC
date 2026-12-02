@@ -215,6 +215,9 @@ pub(super) fn encode_reply(w: &mut W, rep: &FsReply) -> Result<()> {
             w.str(path)?;
             w.u32(entries.len() as u32);
             for e in entries {
+                if !valid_entry_name(&e.name) {
+                    return Err(Error::Protocol("invalid entry name".into()));
+                }
                 w.str(&e.name)?;
                 w.u8(u8::from(e.is_dir));
                 w.u64(e.size);
@@ -229,6 +232,15 @@ pub(super) fn encode_reply(w: &mut W, rep: &FsReply) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Name of a directory entry: one path component, no control characters.
+fn valid_entry_name(name: &str) -> bool {
+    !(name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control))
 }
 
 pub(super) fn decode_reply(r: &mut R<'_>) -> Result<FsReply> {
@@ -251,12 +263,7 @@ pub(super) fn decode_reply(r: &mut R<'_>) -> Result<FsReply> {
             let mut entries = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
                 let name = r.str()?;
-                if name.is_empty()
-                    || name == "."
-                    || name == ".."
-                    || name.contains(['/', '\\'])
-                    || name.chars().any(char::is_control)
-                {
+                if !valid_entry_name(&name) {
                     return Err(Error::Protocol("invalid entry name".into()));
                 }
                 entries.push(FsEntry {

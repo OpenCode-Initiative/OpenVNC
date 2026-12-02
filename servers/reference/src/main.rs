@@ -181,6 +181,11 @@ pub(crate) const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 /// Simultaneous connections (pending or active) per IP, counting RFB and native.
 pub(crate) const MAX_PER_IP: usize = 4;
 
+/// Native connections allowed at once before authentication, across all
+/// addresses (native and RFB). Kept apart from `max_clients`, so idle unauthenticated sockets
+/// cannot take the places of real clients.
+pub(crate) const MAX_PREAUTH: usize = 64;
+
 /// Connection counter per IP.
 #[derive(Default)]
 pub(crate) struct PerIp(std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>);
@@ -227,6 +232,8 @@ struct Shared {
     screens: Screens,
     input: Option<mpsc::Sender<Input>>,
     clients: AtomicUsize,
+    /// Native connections still before authentication (see `MAX_PREAUTH`).
+    preauth: AtomicUsize,
     tls: Option<TlsAcceptor>,
     devices: Option<DeviceStore>,
     audit: Arc<AuditLog>,
@@ -719,6 +726,7 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
         screens,
         input,
         clients: AtomicUsize::new(0),
+        preauth: AtomicUsize::new(0),
         tls,
         devices,
         audit,
@@ -754,34 +762,17 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
             );
             continue;
         }
-        let n = shared.clients.load(Ordering::SeqCst);
-        if n >= shared.cfg.max_clients {
-            tracing::warn!(%peer, "client limit reached; refused");
-            shared.audit.record(
-                "rejected",
-                &[("peer", &peer.to_string()), ("reason", "max_clients")],
-            );
-            continue;
-        }
-        let Some(ip_slot) = shared.per_ip.take(peer.ip()) else {
-            tracing::warn!(%peer, "per-IP connection limit reached; refused");
-            shared.audit.record(
-                "rejected",
-                &[("peer", &peer.to_string()), ("reason", "max_per_ip")],
-            );
-            continue;
-        };
-        shared.clients.fetch_add(1, Ordering::SeqCst);
-        tray::CLIENTS.fetch_add(1, Ordering::Relaxed);
         let sh = shared.clone();
         tokio::spawn(async move {
-            let _ip_slot = ip_slot;
-            tracing::info!(%peer, "connected");
             let p = peer.to_string();
+            let Some(slot) = Slot::take(&sh, &p, peer.ip()) else {
+                return;
+            };
+            tracing::info!(%peer, "connected");
             sh.audit.record("connect", &[("peer", &p)]);
             let mut gate = control::Gate::new(None);
             let ended = tokio::select! {
-                r = serve(sock, &sh, &p) => r,
+                r = serve(sock, &sh, &slot, &p) => r,
                 why = gate.closed() => Err(anyhow::anyhow!(why)),
             };
             if let Err(e) = ended {
@@ -792,9 +783,76 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
                 tracing::info!(%peer, "disconnected");
                 sh.audit.record("disconnect", &[("peer", &p)]);
             }
-            sh.clients.fetch_sub(1, Ordering::SeqCst);
-            tray::CLIENTS.fetch_sub(1, Ordering::Relaxed);
         });
+    }
+}
+
+/// Reserves a slot in the per-IP limit and in the pre-authentication limit;
+/// releases them on drop. The client limit (`max_clients`) is only taken once
+/// the peer authenticated (see [`Slot::authenticated`]), so idle
+/// unauthenticated connections cannot lock real clients out.
+pub(crate) struct Slot<'a> {
+    sh: &'a Shared,
+    _ip: IpSlot,
+    preauth: std::sync::atomic::AtomicBool,
+    client: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> Slot<'a> {
+    pub(crate) fn take(sh: &'a Shared, peer: &str, ip: std::net::IpAddr) -> Option<Self> {
+        let Some(ip_slot) = sh.per_ip.take(ip) else {
+            tracing::warn!(%peer, "per-IP connection limit; refused");
+            sh.audit
+                .record("rejected", &[("peer", peer), ("reason", "max_per_ip")]);
+            return None;
+        };
+        if sh.preauth.fetch_add(1, Ordering::SeqCst) >= MAX_PREAUTH {
+            sh.preauth.fetch_sub(1, Ordering::SeqCst);
+            tracing::warn!(%peer, "pre-authentication limit; refused");
+            sh.audit
+                .record("rejected", &[("peer", peer), ("reason", "max_preauth")]);
+            return None;
+        }
+        Some(Slot {
+            sh,
+            _ip: ip_slot,
+            preauth: std::sync::atomic::AtomicBool::new(true),
+            client: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// The peer authenticated: leaves the pre-authentication pool and takes
+    /// a place in the client limit. `false` when the host is full.
+    pub(crate) fn authenticated(&self, peer: &str) -> bool {
+        if self.preauth.swap(false, Ordering::SeqCst) {
+            self.sh.preauth.fetch_sub(1, Ordering::SeqCst);
+        }
+        if self.client.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.sh.clients.fetch_add(1, Ordering::SeqCst) >= self.sh.cfg.max_clients {
+            self.sh.clients.fetch_sub(1, Ordering::SeqCst);
+            tracing::warn!(%peer, "client limit; refused");
+            self.sh
+                .audit
+                .record("rejected", &[("peer", peer), ("reason", "max_clients")]);
+            return false;
+        }
+        self.client.store(true, Ordering::SeqCst);
+        tray::CLIENTS.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if *self.preauth.get_mut() {
+            self.sh.preauth.fetch_sub(1, Ordering::SeqCst);
+        }
+        if *self.client.get_mut() {
+            self.sh.clients.fetch_sub(1, Ordering::SeqCst);
+            tray::CLIENTS.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1060,7 +1118,7 @@ const GAME_LOOK: Duration = Duration::from_secs(15);
 /// Updates a game mode session may have on the way at once.
 const FRAMES_IN_FLIGHT: u32 = 2;
 
-async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
+async fn serve(sock: TcpStream, sh: &Shared, slot: &Slot<'_>, peer: &str) -> anyhow::Result<()> {
     sock.set_nodelay(true)?;
     let mut sock: BoxStream = Box::new(sock);
     // single deadline for TLS + authentication; disarmed once initialized
@@ -1267,6 +1325,9 @@ async fn serve(sock: TcpStream, sh: &Shared, peer: &str) -> anyhow::Result<()> {
                 }
                 ServerEvent::Initialized { shared, version } => {
                     tracing::debug!(shared, ?version, "client ready");
+                    if !slot.authenticated(peer) {
+                        anyhow::bail!("client limit");
+                    }
                     authed = true;
                     // without credentials, only with local authorization (allow_attended)
                     let ask = sh.cfg.ask_before_accept
@@ -1778,6 +1839,313 @@ mod tests {
         assert!(NativeClient::connect(&o).await.is_err());
     }
 
+    /// Hostile peers against a running host: malformed and oversized frames
+    /// before authentication, then many connections that open and drop.
+    /// The host must survive, release every slot and still serve a real
+    /// client.
+    #[tokio::test]
+    async fn native_hostile_peers() {
+        use openvnc_client::native::*;
+        use openvnc_transport::tls::{ClientTls, Trust};
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.native_listen = Some(([127, 0, 0, 1], port).into());
+        let fp = identity(&cfg).unwrap().fingerprint();
+        start(cfg, Some("test")).await;
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let tls = ClientTls {
+            trust: Trust::Pinned(fp.clone()),
+        };
+        let mut up = false;
+        for _ in 0..50 {
+            if TcpStream::connect(addr).await.is_ok() {
+                up = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(up, "native listener");
+        let hostile: Vec<Vec<u8>> = vec![
+            // header announcing 4 GiB
+            vec![0, 0, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF],
+            // reserved flag bits set
+            vec![0, 0, 0, 1, 0xFF, 0xFF, 0, 0, 0, 0],
+            // AUTH_REQUEST before CLIENT_HELLO
+            vec![0, 0, 0, 3, 0, 0, 0, 0, 0, 1, 1],
+            // unknown type
+            vec![0, 0, 0x7F, 0x7F, 0, 0, 0, 0, 0, 0],
+            // a future header version
+            vec![0, 9, 0, 1, 0, 0, 0, 0, 0, 0],
+            // announces a payload and never sends it
+            vec![0, 0, 0, 1, 0, 0, 0, 0, 0x10, 0],
+            // plain garbage
+            (0..=255u8).collect(),
+        ];
+        for (i, bytes) in hostile.iter().enumerate() {
+            let sock: BoxStream = Box::new(TcpStream::connect(addr).await.unwrap());
+            let Ok(mut s) = tls.connect(sock, "localhost", "t").await else {
+                panic!("TLS {i}");
+            };
+            let _ = s.write_all(bytes).await;
+            let _ = s.flush().await;
+            if i == 5 {
+                // truncated payload: drop the connection mid-message
+                drop(s);
+                continue;
+            }
+            let mut buf = [0u8; 4096];
+            // the host must close (or answer and close), never hang
+            let end = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await;
+            assert!(end.is_ok(), "host kept hostile connection {i} open");
+        }
+        // many connections that open (some through TLS) and drop at once
+        for i in 0..200 {
+            let sock = TcpStream::connect(addr).await.unwrap();
+            if i % 4 == 0 {
+                let _ = tls
+                    .connect(Box::new(sock) as BoxStream, "localhost", "t")
+                    .await;
+            }
+        }
+        // the slots came back: a real client still gets in, over both transports
+        for t in [NativeTransport::Tcp, NativeTransport::Quic] {
+            let o = NativeOptions {
+                address: format!("127.0.0.1:{port}"),
+                tls: ClientTls {
+                    trust: Trust::Pinned(fp.clone()),
+                },
+                transport: t,
+                auth: NativeAuth::Password("test".into()),
+                timeout: Duration::from_secs(5),
+            };
+            let mut ok = false;
+            for _ in 0..40 {
+                if let Ok(c) = NativeClient::connect(&o).await {
+                    c.close().await;
+                    ok = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(ok, "host unusable after hostile peers");
+        }
+    }
+
+    /// Idle pre-auth sockets from other addresses must not lock a real client
+    /// out (slowloris across IPs).
+    #[tokio::test]
+    async fn native_preauth_flood_many_addresses() {
+        use openvnc_client::native::*;
+        use openvnc_transport::tls::{ClientTls, Trust};
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.native_listen = Some(([0, 0, 0, 0], port).into());
+        let fp = identity(&cfg).unwrap().fingerprint();
+        start(cfg, Some("test")).await;
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        for _ in 0..50 {
+            if TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // 16 idle sockets from 4 other loopback addresses
+        let mut idle = Vec::new();
+        for host in 2..6u8 {
+            for _ in 0..4 {
+                let s = tokio::net::TcpSocket::new_v4().unwrap();
+                // macOS only has 127.0.0.1 on loopback: no other source address
+                if s.bind(([127, 0, 0, host], 0).into()).is_err() {
+                    break;
+                }
+                idle.push(s.connect(addr).await.unwrap());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let o = NativeOptions {
+            address: format!("127.0.0.1:{port}"),
+            tls: ClientTls {
+                trust: Trust::Pinned(fp),
+            },
+            transport: NativeTransport::Tcp,
+            auth: NativeAuth::Password("test".into()),
+            timeout: Duration::from_secs(5),
+        };
+        let r = NativeClient::connect(&o).await;
+        assert!(
+            r.is_ok(),
+            "idle pre-auth sockets locked the host: {:?}",
+            r.err()
+        );
+        r.unwrap().close().await;
+        drop(idle);
+    }
+
+    /// `max_clients` still holds, now counted after authentication, and the
+    /// place comes back when the client leaves.
+    #[tokio::test]
+    async fn native_client_limit_after_auth() {
+        use openvnc_client::native::*;
+        use openvnc_transport::tls::{ClientTls, Trust};
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.max_clients = 1;
+        cfg.native_listen = Some(([127, 0, 0, 1], port).into());
+        let fp = identity(&cfg).unwrap().fingerprint();
+        start(cfg, Some("test")).await;
+        let o = NativeOptions {
+            address: format!("127.0.0.1:{port}"),
+            tls: ClientTls {
+                trust: Trust::Pinned(fp),
+            },
+            transport: NativeTransport::Tcp,
+            auth: NativeAuth::Password("test".into()),
+            timeout: Duration::from_secs(5),
+        };
+        let mut first = None;
+        for _ in 0..50 {
+            if let Ok(c) = NativeClient::connect(&o).await {
+                first = Some(c);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let first = first.expect("first client");
+        assert!(NativeClient::connect(&o).await.is_err(), "limit ignored");
+        first.close().await;
+        let mut ok = false;
+        for _ in 0..40 {
+            if let Ok(c) = NativeClient::connect(&o).await {
+                c.close().await;
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(ok, "place not released");
+    }
+
+    /// QUIC through a proxy that drops 10% of the datagrams each way.
+    #[tokio::test]
+    async fn native_quic_packet_loss() {
+        use openvnc_client::native::*;
+        use openvnc_transport::tls::{ClientTls, Trust};
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.view_only = false;
+        cfg.native_listen = Some(([127, 0, 0, 1], port).into());
+        let fp = identity(&cfg).unwrap().fingerprint();
+        start(cfg, Some("test")).await;
+        let server: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let front = std::sync::Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let back = std::sync::Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        back.connect(server).await.unwrap();
+        let proxy = front.local_addr().unwrap();
+        let client = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0x9E37_79B9));
+        let drop_it = |s: &std::sync::atomic::AtomicU64| {
+            let mut x = s.load(std::sync::atomic::Ordering::Relaxed);
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            s.store(x, std::sync::atomic::Ordering::Relaxed);
+            x % 10 == 0
+        };
+        {
+            let (front, back, client, seed) =
+                (front.clone(), back.clone(), client.clone(), seed.clone());
+            tokio::spawn(async move {
+                let mut b = vec![0u8; 65536];
+                while let Ok((n, from)) = front.recv_from(&mut b).await {
+                    *client.lock().unwrap() = Some(from);
+                    if !drop_it(&seed) {
+                        let _ = back.send(&b[..n]).await;
+                    }
+                }
+            });
+        }
+        {
+            let (front, back, client, seed) =
+                (front.clone(), back.clone(), client.clone(), seed.clone());
+            tokio::spawn(async move {
+                let mut b = vec![0u8; 65536];
+                while let Ok(n) = back.recv(&mut b).await {
+                    let to = *client.lock().unwrap();
+                    if let Some(to) = to {
+                        if !drop_it(&seed) {
+                            let _ = front.send_to(&b[..n], to).await;
+                        }
+                    }
+                }
+            });
+        }
+        let o = NativeOptions {
+            address: proxy.to_string(),
+            tls: ClientTls {
+                trust: Trust::Pinned(fp),
+            },
+            transport: NativeTransport::Quic,
+            auth: NativeAuth::Password("test".into()),
+            timeout: Duration::from_secs(10),
+        };
+        let mut c = None;
+        for _ in 0..20 {
+            if let Ok(x) = NativeClient::connect(&o).await {
+                c = Some(x);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut c = c.expect("QUIC connection under loss");
+        let mut frames = 0;
+        let end = tokio::time::Instant::now() + Duration::from_secs(10);
+        while frames < 3 && tokio::time::Instant::now() < end {
+            if let Ok(Ok(NativeEvent::Frame(r))) =
+                tokio::time::timeout(Duration::from_secs(5), c.next_event()).await
+            {
+                frames += usize::from(!r.is_empty());
+            }
+        }
+        assert!(frames > 0, "no frame under 10% loss");
+        for i in 0..200u16 {
+            let _ = c.send_input(openvnc_protocol::Input::Pointer {
+                x: i % 64,
+                y: i % 48,
+                buttons: 0,
+            });
+        }
+        c.close().await;
+    }
+
     #[tokio::test]
     async fn native_quic() {
         native_roundtrip(openvnc_client::native::NativeTransport::Quic).await;
@@ -1887,6 +2255,91 @@ mod tests {
         };
         assert_eq!(std::fs::read(got).unwrap(), down);
         c.close().await;
+    }
+
+    /// RFB: idle pre-auth sockets from other addresses must not take the
+    /// client places; `max_clients` still holds after authentication.
+    #[tokio::test]
+    async fn rfb_preauth_flood_and_client_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = tls_cfg(dir.path());
+        cfg.max_clients = 2;
+        let fp = identity(&cfg).unwrap().fingerprint();
+        let addr = start(cfg, Some("test")).await;
+        let cc = || CConfig {
+            password: Some(Password::new("test")),
+            ..Default::default()
+        };
+        let mut idle = Vec::new();
+        for host in 2..6u8 {
+            for _ in 0..4 {
+                let s = tokio::net::TcpSocket::new_v4().unwrap();
+                // macOS only has 127.0.0.1 on loopback: no other source address
+                if s.bind(([127, 0, 0, host], 0).into()).is_err() {
+                    break;
+                }
+                idle.push(s.connect(addr).await.unwrap());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tls_session(addr, fp.clone(), cc())
+            .await
+            .expect("idle pre-auth sockets locked the RFB host");
+        drop(idle);
+        // two clients that stay connected fill the limit; a third is refused
+        let hold = |fp: String| {
+            tokio::spawn(async move {
+                use openvnc_transport::tls::{ClientTls, Trust};
+                let tls = ClientTls {
+                    trust: Trust::Pinned(fp),
+                };
+                let mut sock: BoxStream = Box::new(TcpStream::connect(addr).await.unwrap());
+                let mut c = Client::new(CConfig {
+                    require_tls: true,
+                    password: Some(Password::new("test")),
+                    ..Default::default()
+                });
+                let mut buf = vec![0u8; 1 << 16];
+                loop {
+                    let out = c.take_output();
+                    if !out.is_empty() && sock.write_all(&out).await.is_err() {
+                        return;
+                    }
+                    let mut start = false;
+                    while let Some(e) = c.poll_event() {
+                        if matches!(e, Event::StartTls) {
+                            start = true;
+                        }
+                    }
+                    if start {
+                        sock = Box::new(tls.connect(sock, "localhost", "t").await.unwrap());
+                        c.tls_established().unwrap();
+                        continue;
+                    }
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            if c.feed(&buf[..n]).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+        };
+        let a = hold(fp.clone());
+        let b = hold(fp.clone());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(
+            tls_session(addr, fp.clone(), cc()).await.is_err(),
+            "max_clients ignored"
+        );
+        a.abort();
+        b.abort();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tls_session(addr, fp, cc())
+            .await
+            .expect("places not released");
     }
 
     #[tokio::test]
