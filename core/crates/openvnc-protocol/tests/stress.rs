@@ -332,12 +332,7 @@ fn garbage_into_decoder() {
             data = h;
         }
         d.feed(&data);
-        loop {
-            match d.next_message() {
-                Ok(Some(_)) => continue,
-                Ok(None) | Err(_) => break,
-            }
-        }
+        while let Ok(Some(_)) = d.next_message() {}
         for ty in [r.next() as u16, r.below(0x100) as u16] {
             let _ = decode_payload(ty, &data);
         }
@@ -395,7 +390,7 @@ fn many_small_messages_in_one_read() {
     d.feed(&wire);
     let t = Instant::now();
     let mut count = 0;
-    while let Some(_) = d.next_message().unwrap() {
+    while d.next_message().unwrap().is_some() {
         count += 1;
     }
     let el = t.elapsed();
