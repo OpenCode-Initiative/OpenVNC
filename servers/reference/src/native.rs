@@ -185,7 +185,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             tokio::spawn(async move {
                 // single deadline: TLS + handshake + authentication
                 let deadline = tokio::time::Instant::now() + crate::AUTH_TIMEOUT;
-                let Some(_slot) = Slot::take(&sh, &peer.to_string(), peer.ip()) else {
+                let Some(slot) = crate::Slot::take(&sh, &peer.to_string(), peer.ip()) else {
                     return;
                 };
                 let tls = match tokio::time::timeout_at(deadline, acc.accept(sock)).await {
@@ -207,6 +207,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
                 let wt = tokio::spawn(writer(w, out_rx));
                 run_session(
                     &sh,
+                    &slot,
                     &peer.to_string(),
                     "tcp-tls",
                     deadline,
@@ -252,8 +253,8 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
                 return;
             }
             let deadline = tokio::time::Instant::now() + crate::AUTH_TIMEOUT;
-            let Some(_slot) = Slot::take(&sh, &peer, addr.ip()) else {
-                s.connection.close(4u32.into(), b"client limit");
+            let Some(slot) = crate::Slot::take(&sh, &peer, addr.ip()) else {
+                s.connection.close(4u32.into(), b"connection limit");
                 return;
             };
             let (in_tx, in_rx) = mpsc::channel(256);
@@ -266,7 +267,7 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
             let wc = tokio::spawn(writer(s.control.send, ctrl_rx));
             let wg = tokio::spawn(writer(s.graphics.send, gfx_rx));
             run_session(
-                &sh, &peer, "quic", deadline, &authed, in_rx, ctrl_tx, gfx_tx,
+                &sh, &slot, &peer, "quic", deadline, &authed, in_rx, ctrl_tx, gfx_tx,
             )
             .await;
             let _ = wc.await;
@@ -275,37 +276,6 @@ pub async fn serve(l: Listeners, sh: Arc<Shared>) {
         });
     }
     tcp_task.abort();
-}
-
-/// Reserves a slot in the client limit and in the per-IP limit; releases it
-/// on drop.
-struct Slot<'a>(&'a Shared, #[allow(dead_code)] crate::IpSlot);
-
-impl<'a> Slot<'a> {
-    fn take(sh: &'a Shared, peer: &str, ip: std::net::IpAddr) -> Option<Self> {
-        let Some(ip_slot) = sh.per_ip.take(ip) else {
-            tracing::warn!(%peer, "per-IP connection limit; refused (native)");
-            sh.audit
-                .record("rejected", &[("peer", peer), ("reason", "max_per_ip")]);
-            return None;
-        };
-        if sh.clients.fetch_add(1, Ordering::SeqCst) >= sh.cfg.max_clients {
-            sh.clients.fetch_sub(1, Ordering::SeqCst);
-            tracing::warn!(%peer, "client limit; refused (native)");
-            sh.audit
-                .record("rejected", &[("peer", peer), ("reason", "max_clients")]);
-            return None;
-        }
-        crate::tray::CLIENTS.fetch_add(1, Ordering::Relaxed);
-        Some(Slot(sh, ip_slot))
-    }
-}
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        self.0.clients.fetch_sub(1, Ordering::SeqCst);
-        crate::tray::CLIENTS.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 async fn reader<R: AsyncRead + Unpin>(r: R, tx: mpsc::Sender<Message>, authed: AuthFlag) {
@@ -348,6 +318,7 @@ async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: mpsc::Receiver<Message>
 #[allow(clippy::too_many_arguments)]
 async fn run_session(
     sh: &Shared,
+    slot: &crate::Slot<'_>,
     peer: &str,
     transport: &str,
     deadline: tokio::time::Instant,
@@ -359,7 +330,7 @@ async fn run_session(
     tracing::info!(%peer, transport, "native: connected");
     sh.audit
         .record("connect", &[("peer", peer), ("transport", transport)]);
-    match session(sh, peer, deadline, authed, inbox, &ctrl, &gfx).await {
+    match session(sh, slot, peer, deadline, authed, inbox, &ctrl, &gfx).await {
         Ok(()) => {
             tracing::info!(%peer, "native: disconnected");
             sh.audit.record("disconnect", &[("peer", peer)]);
@@ -693,8 +664,10 @@ async fn handshake(
     Ok((caps, method == auth_method::NONE, user, perms, ticket))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn session(
     sh: &Shared,
+    slot: &crate::Slot<'_>,
     peer: &str,
     deadline: tokio::time::Instant,
     authed: &AuthFlag,
@@ -706,6 +679,10 @@ async fn session(
         tokio::time::timeout_at(deadline, handshake(sh, peer, &mut inbox, ctrl, authed))
             .await
             .map_err(|_| anyhow::anyhow!("handshake timeout"))??;
+    if !slot.authenticated(peer) {
+        close(ctrl, close_code::LIMIT_EXCEEDED, "client limit").await;
+        bail!("client limit");
+    }
     // no credential, only with local authorization (allow_attended)
     if !perms.has("view") {
         sh.audit.record(

@@ -13,6 +13,7 @@ openvnc-rfb = { path = "../core/crates/openvnc-rfb" }
 openvnc-codecs = { path = "../core/crates/openvnc-codecs" }
 openvnc-framebuffer = { path = "../core/crates/openvnc-framebuffer" }
 openvnc-core = { path = "../core/crates/openvnc-core" }
+openvnc-protocol = { path = "../core/crates/openvnc-protocol" }
 
 # outside the main workspace (requires nightly)
 [workspace]
@@ -26,5 +27,11 @@ doc = false
 [[bin]]
 name = "codecs"
 path = "fuzz_targets/codecs.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "native_feed"
+path = "fuzz_targets/native_feed.rs"
 test = false
 doc = false

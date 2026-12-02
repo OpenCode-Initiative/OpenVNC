@@ -962,3 +962,36 @@ mod who_tests {
         assert!(matches!(super::reserve(ips[3]), super::Reserve::Ok(_)));
     }
 }
+
+#[cfg(test)]
+mod ticket_stress_tests {
+    use super::*;
+
+    /// A ticket is redeemed once, only from its own IP, even when many
+    /// connections race for it.
+    #[test]
+    fn ticket_single_use_under_race() {
+        let ip: std::net::IpAddr = [10, 99, 0, 1].into();
+        let other: std::net::IpAddr = [10, 99, 0, 2].into();
+        let t = issue_ticket(ip).unwrap();
+        assert!(redeem_ticket(other, &t).is_none());
+        assert!(redeem_ticket(ip, &t[..t.len() - 1]).is_none());
+        let wins: usize = std::thread::scope(|s| {
+            (0..64)
+                .map(|_| s.spawn(|| usize::from(redeem_ticket(ip, &t).is_some())))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .sum()
+        });
+        assert_eq!(wins, 1);
+        assert!(redeem_ticket(ip, &t).is_none());
+        // a flood of issued tickets stays bounded and evicts the oldest
+        let first = issue_ticket(ip).unwrap();
+        for _ in 0..200 {
+            issue_ticket(other).unwrap();
+        }
+        assert!(TICKETS.lock().unwrap().len() <= 64);
+        assert!(redeem_ticket(ip, &first).is_none());
+    }
+}

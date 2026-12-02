@@ -1,3 +1,5 @@
-# Native protocol, draft 0.1
+# Native protocol 1.0 (wire version 0)
 
-See the summary in [PROTOCOL.md](../PROTOCOL.md). Planned QUIC streams: control, input, graphics, metadata. The normative specification will be published as an RFC in `docs/RFC/` in Phase 4.
+The normative specification is [RFC 0001](RFC/0001-native-protocol.md). Summary in
+[PROTOCOL.md](../PROTOCOL.md). On QUIC, each logical channel (control, input, graphics, metadata)
+is its own stream.

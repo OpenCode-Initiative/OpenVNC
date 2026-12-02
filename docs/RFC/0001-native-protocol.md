@@ -1,6 +1,9 @@
-# RFC 0001: OpenVNC native protocol (draft 0)
+# RFC 0001: OpenVNC native protocol 1.0
 
-Status: draft, unstable. Reference implementation: `core/crates/openvnc-protocol`.
+Status: 1.0, frozen. Protocol 1.0 is wire version `0` (header `Version = 0`, ALPN
+`openvnc-quic/0`); the number on the wire does not change. Under ADR 0001 nothing described
+here is ever changed, removed or reused: new features arrive as negotiated capabilities, and an
+incompatible change is a new wire version next to this one. Reference implementation: `core/crates/openvnc-protocol`.
 
 ## Transport
 
@@ -14,10 +17,18 @@ All integers are big-endian.
 
 | Field   | Type | Description                                |
 |---------|------|--------------------------------------------|
-| Version | u16  | `0` in this draft                          |
+| Version | u16  | `0` for protocol 1.0                       |
 | Type    | u16  | message code                               |
 | Flags   | u16  | reserved, must be `0`                      |
 | Length  | u32  | payload size, default limit 16 MiB         |
+
+### Version rule
+
+CLIENT_HELLO and SERVER_HELLO always carry header version `0`, whatever range they announce:
+released version-0 peers refuse any other header, so this is the only way a client that speaks
+several versions can reach negotiation with them. Every message after the HELLO exchange
+carries the version chosen in SERVER_HELLO. Frozen in `hello_version_rule`
+(`openvnc-protocol/tests/stress.rs`).
 
 Strings: `u16` length + UTF-8, at most 4096 bytes. Blobs: `u32` length + bytes.
 Booleans: `u8` 0 or 1, any other value is an error. Leftover bytes in the payload are an error.
@@ -73,6 +84,9 @@ CLOSE codes: 0 normal, 1 protocol error, 2 authentication failure, 3 unsupported
 3. The server sends DISPLAY_INFO and starts sending FRAME_UPDATE. The client confirms with
    FRAME_ACK; the server keeps at most a small window of unacknowledged frames (flow control).
 4. Input, clipboard and files flow in any order after authentication.
+
+A message whose type the receiver does not know is a protocol error. That is safe only because
+of the rule above: a peer never sends a message whose capability was not negotiated.
 
 ## Session ticket
 
@@ -131,3 +145,14 @@ Paths are absolute on the server and limited to the area it allows. The referenc
 - File names with `/`, `\`, `:`, `..` or control characters are refused.
 - Received files are only written after being accepted by the user and checked against the SHA-256.
 - AUTH_REQUEST secrets never go to the log.
+- An encoder never produces what a decoder refuses: the same limits and name checks apply on
+  both sides. Every accepted encoding is canonical (decoding and encoding again gives the same
+  bytes).
+- Capability lists are negotiated without duplicates.
+
+## Test vectors
+
+The base messages of version 0 are frozen in `frozen_v0_base_messages`, written by hand from the
+table above. Robustness (random round trips, mutations, truncations, hostile headers, a stream
+split at random points, decoding cost) is covered by `openvnc-protocol/tests/stress.rs` and the
+`native_feed` fuzz target.
