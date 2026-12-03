@@ -106,6 +106,7 @@ group is rejected.
 - [x] **P1** Warning to the client and to the tray when `SendSAS` fails. (code ready, manual test pending)
 - [x] **P1** `openvnc-config --stop` asks for UAC or fails with a clear message. (code ready, manual test pending)
 - [x] **P1** Tray pipe: checks the client's executable and parent process, tray DACL, pipe and tray recreated on every logon and logoff. (code ready, manual test pending)
+- [x] **P1** Explorer scope chosen on the server: user folder, a list of folders or every drive (`files_access`, `files_roots`), also in the configuration app.
 - [ ] **P2** Follow the Downloads folder redirection (known folder) when the service receives files.
 - [ ] **P1** Installer creates a firewall rule opening the port only to the VPN networks.
 - [ ] **P1** Host certificate issued by the internal CA and renewed automatically.

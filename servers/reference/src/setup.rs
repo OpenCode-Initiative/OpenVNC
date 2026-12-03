@@ -57,6 +57,13 @@ pub struct SetupArgs {
     /// Only this folder is visible to the file explorer.
     #[arg(long, value_name = "DIR")]
     files_root: Option<PathBuf>,
+    /// What the file explorer may see: the user's folder, only the listed
+    /// folders, or every drive.
+    #[arg(long, value_enum)]
+    files_access: Option<crate::config::FilesAccess>,
+    /// Folder visible to the file explorer (repeat for several).
+    #[arg(long = "files-folder", value_name = "DIR")]
+    files_roots: Vec<PathBuf>,
     /// Image quality: the viewer chooses, or prefer or force the optimized mode.
     #[arg(long, value_enum)]
     quality: Option<crate::config::Quality>,
@@ -173,6 +180,17 @@ fn apply(args: &SetupArgs, table: &mut Table) -> Result<()> {
     put(table, "files_receive", args.files_receive);
     if let Some(root) = &args.files_root {
         put(table, "files_root", Some(path_text(root)?));
+    }
+    let access = args
+        .files_access
+        .and_then(|a| clap::ValueEnum::to_possible_value(&a).map(|v| v.get_name().to_owned()));
+    put(table, "files_access", access);
+    if !args.files_roots.is_empty() {
+        let mut arr = toml::value::Array::new();
+        for r in &args.files_roots {
+            arr.push(path_text(r)?.into());
+        }
+        table.insert("files_roots".into(), toml::Value::Array(arr));
     }
     put(
         table,

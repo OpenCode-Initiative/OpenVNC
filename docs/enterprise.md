@@ -507,7 +507,7 @@ Administrators and SYSTEM, and access to the tray's admin menu should be
 protected by `admin_password_hash`. The file explorer and file transfer, served
 by the helper, run impersonating the user logged on to the console (that user's
 NTFS permissions, root in that user's profile) and are refused with no user
-logged on; `files_root` still restricts further.
+logged on; `files_access = "folders"` with `files_roots` still restricts further.
 The `jti` cache lives in `<state_dir>\oidc-replay`.
 
 ### Manual service tests
@@ -518,7 +518,7 @@ in CI). Watch `C:\ProgramData\OpenVNC\logs\helper.log` and `service.log`.
 1. **Files as the user.** Logged on as a regular user, connect with the desktop
    client and open the Explorer: the root must be `C:\Users\<user>`. Try to
    open `C:\Windows\System32\config` and `C:\Users\<other>` (with
-   `files_root = "C:\"`): access denied. Send a file: it arrives in
+   `files_access = "all"`): access denied. Send a file: it arrives in
    `<profile>\Downloads\OpenVNC` owned by the user (`icacls`/properties).
    Create a junction to `C:\Windows` in the profile (`mklink /J`) and try to
    follow it: refused.

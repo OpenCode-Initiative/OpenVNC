@@ -345,7 +345,8 @@ files_send = false          # machine to client
 files_receive = false       # client to machine
 # files_dir = "..."         # where received files go (default: the user's Downloads\OpenVNC)
 # files_max_mb = 1024       # size limit per file
-# files_root = "D:\\Shared" # root of the remote file explorer
+# files_access = "folders"  # explorer: "home" (default), "folders" or "all"
+# files_roots = ["D:\\Shared", "E:\\Projects"]  # used by "folders"
 ```
 
 With the central server, also grant or withhold the `files` permission per
