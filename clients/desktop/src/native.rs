@@ -356,7 +356,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("OpenVNC")
+            .with_title(crate::APP_TITLE)
             .with_inner_size(winit::dpi::LogicalSize::new(1024.0, 768.0));
         let window = match el.create_window(attrs) {
             Ok(w) => Rc::new(w),
