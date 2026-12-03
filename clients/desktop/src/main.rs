@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(crate::APP_TITLE)
+            .with_title(APP_TITLE)
             .with_inner_size([1024.0, 768.0])
             // below this the form and the remote screen stop being usable
             .with_min_inner_size([480.0, 400.0])
@@ -2246,8 +2246,8 @@ impl eframe::App for App {
             self.tab_bar(ctx);
         }
         let title = match self.active {
-            Some(i) => format!("{} - {}", crate::APP_TITLE, self.tabs[i].label),
-            None => crate::APP_TITLE.to_string(),
+            Some(i) => format!("{} - {}", APP_TITLE, self.tabs[i].label),
+            None => APP_TITLE.to_string(),
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         let Some(i) = self.active else {
