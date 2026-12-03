@@ -454,6 +454,12 @@ struct App {
     f_recv: bool,
     f_send: bool,
     f_dir: String,
+    /// Explorer scope: "home", "folders" or "all".
+    f_access: String,
+    /// Folders the explorer may see (scope "folders").
+    f_roots: Vec<String>,
+    /// Folder being typed before "Add".
+    f_new_root: String,
     /// Name shown to clients; empty = the Windows computer name.
     computer_name: String,
     f_max: String,
@@ -485,6 +491,23 @@ fn get_bool(t: &toml::Table, k: &str, d: bool) -> bool {
 
 fn get_str(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(|v| v.as_str()).map(str::to_string)
+}
+
+/// Explorer folders: `files_roots` plus the legacy `files_root`.
+fn load_roots(t: &toml::Table) -> Vec<String> {
+    let mut v: Vec<String> = get_str(t, "files_root").into_iter().collect();
+    for r in t
+        .get("files_roots")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str())
+    {
+        if !v.iter().any(|y| y == r) {
+            v.push(r.to_string());
+        }
+    }
+    v
 }
 
 impl App {
@@ -523,6 +546,15 @@ impl App {
             f_recv: get_bool(&table, "files_receive", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
+            f_roots: load_roots(&table),
+            f_access: get_str(&table, "files_access").unwrap_or_else(|| {
+                if load_roots(&table).is_empty() {
+                    "home".into()
+                } else {
+                    "folders".into()
+                }
+            }),
+            f_new_root: String::new(),
             computer_name: get_str(&table, "name").unwrap_or_default(),
             f_max: table
                 .get("files_max_mb")
@@ -607,7 +639,12 @@ impl App {
                 _ => Err("invalid port".into()),
             },
             Page::Files => match self.f_max.trim().parse::<u64>() {
-                Ok(n) if n > 0 => Ok(()),
+                Ok(n) if n > 0 => {
+                    if self.f_access == "folders" && self.f_roots.is_empty() {
+                        return Err("add at least one shared folder".into());
+                    }
+                    Ok(())
+                }
                 _ => Err("invalid maximum size".into()),
             },
             Page::Intro | Page::Pair | Page::Summary => Ok(()),
@@ -722,6 +759,15 @@ impl App {
             t.remove("files_dir");
         } else {
             t.insert("files_dir".into(), self.f_dir.trim().to_string().into());
+        }
+        // files_root is merged into files_roots
+        t.remove("files_root");
+        t.insert("files_access".into(), self.f_access.clone().into());
+        if self.f_roots.is_empty() {
+            t.remove("files_roots");
+        } else {
+            let list: Vec<toml::Value> = self.f_roots.iter().map(|r| r.clone().into()).collect();
+            t.insert("files_roots".into(), toml::Value::Array(list));
         }
         let max: i64 = self.f_max.trim().parse().unwrap_or(4096);
         t.insert("files_max_mb".into(), max.into());
@@ -1324,11 +1370,84 @@ impl App {
                         .on_hover_text("Choose folder")
                         .clicked()
                     {
-                        if let Some(d) = pick_folder(&self.f_dir) {
+                        if let Some(d) = pick_folder(&self.f_dir, "OpenVNC receive folder") {
                             self.f_dir = d;
                         }
                     }
                 });
+                ui.add_space(10.0);
+                with_tip(
+                    ui,
+                    "What the client sees in the file explorer (two panes, like WinSCP). \
+                     System folders (Windows, Program Files) are always read-only.",
+                    |ui| ui.strong("File explorer access:"),
+                );
+                ui.radio_value(
+                    &mut self.f_access,
+                    "home".to_string(),
+                    "Only the signed-in user's folder (recommended)",
+                );
+                ui.radio_value(
+                    &mut self.f_access,
+                    "folders".to_string(),
+                    "Only the folders below",
+                );
+                ui.radio_value(
+                    &mut self.f_access,
+                    "all".to_string(),
+                    "Everything (all drives, with the user's permissions)",
+                );
+                if self.f_access == "all" {
+                    ui.label(
+                        egui::RichText::new(
+                            "Whoever connects can browse every drive this user can read.",
+                        )
+                        .color(egui::Color32::from_rgb(0xd9, 0x8c, 0x1f)),
+                    );
+                }
+                if self.f_access == "folders" {
+                    let mut drop = None;
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        if self.f_roots.is_empty() {
+                            ui.label(egui::RichText::new("No folder shared yet.").weak());
+                        }
+                        for (i, r) in self.f_roots.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label("\u{1F4C1}");
+                                ui.label(r);
+                                if ui.small_button("Remove").clicked() {
+                                    drop = Some(i);
+                                }
+                            });
+                        }
+                    });
+                    if let Some(i) = drop {
+                        self.f_roots.remove(i);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.f_new_root)
+                                .hint_text("e.g. D:\\Projects")
+                                .desired_width(280.0),
+                        );
+                        if ui
+                            .button("\u{1F4C1}")
+                            .on_hover_text("Choose folder")
+                            .clicked()
+                        {
+                            if let Some(d) = pick_folder(&self.f_new_root, "Folder to share") {
+                                self.f_new_root = d;
+                            }
+                        }
+                        if ui.button("Add").clicked() {
+                            let d = self.f_new_root.trim().to_string();
+                            if !d.is_empty() && !self.f_roots.contains(&d) {
+                                self.f_roots.push(d);
+                            }
+                            self.f_new_root.clear();
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("Maximum size per file (MB):");
                     ui.add(egui::TextEdit::singleline(&mut self.f_max).desired_width(80.0));
@@ -1427,6 +1546,13 @@ impl App {
                         yes(self.f_recv),
                         yes(self.f_send)
                     ));
+                    ui.end_row();
+                    ui.label("File explorer");
+                    ui.label(match self.f_access.as_str() {
+                        "all" => "everything".to_string(),
+                        "folders" => format!("{} folder(s)", self.f_roots.len()),
+                        _ => "user's folder".to_string(),
+                    });
                     ui.end_row();
                 });
                 ui.add_space(8.0);
@@ -1909,15 +2035,16 @@ fn ui_style(ctx: &egui::Context) {
 }
 
 /// Native folder picker dialog (via PowerShell, no dependencies).
-fn pick_folder(start: &str) -> Option<String> {
+fn pick_folder(start: &str, title: &str) -> Option<String> {
     let script = "Add-Type -AssemblyName System.Windows.Forms; \
         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-        $d.Description = 'OpenVNC receive folder'; \
+        $d.Description = $env:OVNC_TITLE; \
         $d.SelectedPath = $env:OVNC_START; \
         if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }";
     let mut cmd = std::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-STA", "-Command", script])
-        .env("OVNC_START", start);
+        .env("OVNC_START", start)
+        .env("OVNC_TITLE", title);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1979,6 +2106,9 @@ mod tests {
             f_recv: true,
             f_send: true,
             f_dir: String::new(),
+            f_access: "home".into(),
+            f_roots: Vec::new(),
+            f_new_root: String::new(),
             computer_name: String::new(),
             f_max: "4096".into(),
             idle_min: 1,

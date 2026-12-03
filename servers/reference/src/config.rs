@@ -28,6 +28,19 @@ pub enum Quality {
     ForceOptimized,
 }
 
+/// What the remote file explorer may see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilesAccess {
+    /// Only the user's folder (profile).
+    Home,
+    /// Only the folders in `files_roots` (and `files_root`).
+    Folders,
+    /// Every drive, with the permissions of the user. System folders stay
+    /// read-only.
+    All,
+}
+
 /// Frame limit of an optimized session.
 pub const OPTIMIZED_FPS: u32 = 15;
 
@@ -129,9 +142,14 @@ pub struct Config {
     /// Maximum size of each received file, in MiB.
     pub files_max_mb: u64,
     /// File explorer: if set, only this directory (and whatever is inside
-    /// it) is visible to the client. Absent = the whole disk, with the
-    /// permissions of the user running the server.
+    /// it) is visible to the client. Kept for compatibility: it is added to
+    /// `files_roots`.
     pub files_root: Option<PathBuf>,
+    /// File explorer: folders visible to the client, each shown as a root.
+    pub files_roots: Vec<PathBuf>,
+    /// File explorer scope. Absent = `folders` when a root is configured,
+    /// else `home`.
+    pub files_access: Option<FilesAccess>,
     /// Accepted networks (CIDR, e.g. `10.0.0.0/8`, `fd00::/8`). Empty = all
     /// (honoring `lan_only`). For corporate use on the internal network only.
     pub allowed_networks: Vec<String>,
@@ -221,6 +239,8 @@ impl Default for Config {
             files_dir: None,
             files_max_mb: 1024,
             files_root: None,
+            files_roots: Vec::new(),
+            files_access: None,
             allowed_networks: Vec::new(),
             auth_command: None,
             auth_timeout_secs: 10,

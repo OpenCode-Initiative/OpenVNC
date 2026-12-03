@@ -5,13 +5,16 @@
 //!
 //! - it must be absolute, with no `..`, no NUL and no network path (UNC);
 //! - it is canonicalized (resolving symlinks and junctions) before use;
-//! - with `files_root`, the canonical path must stay inside the canonical
-//!   root (a link pointing outside is refused);
+//! - with `files_access = "folders"` (or `files_root`/`files_roots` set),
+//!   the canonical path must stay inside one of the canonical roots (a link
+//!   pointing outside is refused); none valid = explorer off;
+//! - with `files_access = "all"`, every drive is visible, with the
+//!   permissions of the user;
 //! - creations (mkdir, upload, rename target) canonicalize the **parent**
 //!   and validate the final name; targets that are already links are not
 //!   followed;
 //! - delete never follows links: it removes the link itself.
-//! - without `files_root`, the default root is the user's folder
+//! - with `files_access = "home"` (the default), the root is the user's folder
 //!   (USERPROFILE/HOME), never the whole disk; in the service's SYSTEM
 //!   helper, it is the profile of the user logged on to the console and
 //!   each operation runs impersonating that user (see [`crate::userctx`]);
@@ -27,10 +30,21 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
+/// What the explorer may see, before canonicalization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// The given profile, else the process user's folder.
+    Home(Option<PathBuf>),
+    /// Only these folders (each one a root).
+    Folders(Vec<PathBuf>),
+    /// Every drive.
+    All,
+}
+
 /// Explorer state in a session.
 pub struct Explorer {
-    /// Canonical root (None = whole disk; only happens with no user folder).
-    root: Option<PathBuf>,
+    /// Canonical roots (None = whole disk).
+    roots: Option<Vec<PathBuf>>,
     /// Canonical folders where write/delete are always denied.
     protected: Vec<PathBuf>,
     read_ok: bool,
@@ -47,21 +61,29 @@ impl Explorer {
     /// impersonated user (service helper), the root when there is no
     /// `files_root`.
     pub fn new(cfg: &crate::Config, allowed: bool, profile: Option<&Path>) -> Self {
-        let root = crate::userctx::explorer_root(cfg.files_root.as_deref(), profile);
-        Explorer::with(
-            root.as_deref(),
+        let scope = crate::userctx::explorer_scope(
+            cfg.files_access,
+            cfg.files_root.as_deref(),
+            &cfg.files_roots,
+            profile,
+        );
+        Explorer::with_scope(
+            scope,
             allowed && cfg.files_send,
             allowed && cfg.files_receive,
             cfg.files_max_mb.saturating_mul(1024 * 1024),
+            protected_dirs(),
         )
     }
 
-    /// Explicit constructor (tests).
+    /// Explicit constructor (tests): one root, or the user's folder.
+    #[cfg(test)]
     pub fn with(root: Option<&Path>, read_ok: bool, write_ok: bool, max_file: u64) -> Self {
         Explorer::with_protected(root, read_ok, write_ok, max_file, protected_dirs())
     }
 
     /// Constructor with an explicit list of protected folders (tests).
+    #[cfg(test)]
     pub fn with_protected(
         root: Option<&Path>,
         read_ok: bool,
@@ -69,16 +91,42 @@ impl Explorer {
         max_file: u64,
         protected: Vec<PathBuf>,
     ) -> Self {
-        // with no configured root, use the user's folder instead of the whole disk
-        let home = if root.is_none() { home_dir() } else { None };
-        let root = root.or(home.as_deref());
-        // an invalid (nonexistent) root disables the explorer: never falls
-        // back to the whole disk by mistake
-        let (root, ok) = match root {
-            Some(r) => match fs::canonicalize(r) {
-                Ok(c) if c.is_dir() => (Some(c), true),
-                _ => (None, false),
-            },
+        let scope = match root {
+            Some(r) => Scope::Folders(vec![r.to_path_buf()]),
+            None => Scope::Home(None),
+        };
+        Explorer::with_scope(scope, read_ok, write_ok, max_file, protected)
+    }
+
+    /// Constructor from a scope.
+    pub fn with_scope(
+        scope: Scope,
+        read_ok: bool,
+        write_ok: bool,
+        max_file: u64,
+        protected: Vec<PathBuf>,
+    ) -> Self {
+        let wanted = match scope {
+            Scope::All => None,
+            Scope::Folders(v) => Some(v),
+            // no user folder: the whole disk, as before
+            Scope::Home(p) => p.map(|p| vec![p]).or_else(|| home_dir().map(|h| vec![h])),
+        };
+        // invalid (nonexistent) roots are dropped; none left disables the
+        // explorer: never falls back to the whole disk by mistake
+        let (roots, ok) = match wanted {
+            Some(list) => {
+                let mut c: Vec<PathBuf> = Vec::new();
+                for r in list {
+                    if let Ok(p) = fs::canonicalize(&r) {
+                        if p.is_dir() && !c.contains(&p) {
+                            c.push(p);
+                        }
+                    }
+                }
+                let ok = !c.is_empty();
+                (Some(c), ok)
+            }
             None => (None, true),
         };
         let protected = protected
@@ -86,7 +134,7 @@ impl Explorer {
             .filter_map(|p| fs::canonicalize(p).ok())
             .collect();
         Explorer {
-            root,
+            roots,
             protected,
             read_ok: read_ok && ok,
             write_ok: write_ok && ok,
@@ -142,8 +190,8 @@ impl Explorer {
     }
 
     fn roots(&self) -> Vec<String> {
-        if let Some(r) = &self.root {
-            return vec![display(r)];
+        if let Some(r) = &self.roots {
+            return r.iter().map(|p| display(p)).collect();
         }
         let mut out = Vec::new();
         if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
@@ -191,9 +239,9 @@ impl Explorer {
     }
 
     fn confine(&self, canonical: &Path) -> Res<()> {
-        match &self.root {
-            Some(r) if !canonical.starts_with(r) => {
-                Err("path outside the folder allowed by the server".into())
+        match &self.roots {
+            Some(r) if !r.iter().any(|b| canonical.starts_with(b)) => {
+                Err("path outside the folders allowed by the server".into())
             }
             _ => Ok(()),
         }
@@ -208,7 +256,10 @@ impl Explorer {
     }
 
     fn is_root(&self, p: &Path) -> bool {
-        self.root.as_deref() == Some(p) || p.parent().is_none()
+        self.roots
+            .as_ref()
+            .is_some_and(|r| r.iter().any(|b| b == p))
+            || p.parent().is_none()
     }
 
     fn list(&self, raw: &str) -> Res<FsReply> {
@@ -834,8 +885,116 @@ mod tests {
     fn no_root_uses_user_folder() {
         let x = Explorer::with(None, true, false, 1);
         if let Some(h) = home_dir() {
-            assert_eq!(x.root.as_deref(), Some(h.as_path()));
+            assert_eq!(x.roots, Some(vec![h.clone()]));
             assert_eq!(x.roots(), vec![display(&h)]);
         }
+    }
+
+    #[test]
+    fn several_folders() {
+        let (_t, root, out) = setup();
+        let a = root.join("sub");
+        let missing = root.join("does-not-exist");
+        let x = Explorer::with_scope(
+            Scope::Folders(vec![a.clone(), out.clone(), missing, a.clone()]),
+            true,
+            true,
+            1 << 20,
+            vec![],
+        );
+        let ca = fs::canonicalize(&a).unwrap();
+        let co = fs::canonicalize(&out).unwrap();
+        // each valid folder is a root, once; the missing one is dropped
+        match x.handle(&FsOp::Roots) {
+            FsReply::Roots { roots } => assert_eq!(roots, vec![display(&ca), display(&co)]),
+            o => panic!("{o:?}"),
+        }
+        // both are reachable
+        assert!(matches!(
+            x.handle(&FsOp::List { path: s(&a) }),
+            FsReply::Entries { .. }
+        ));
+        assert!(matches!(
+            x.handle(&FsOp::Read {
+                path: s(&out.join("secret.txt")),
+                offset: 0,
+                len: 10
+            }),
+            FsReply::Data { .. }
+        ));
+        // the parent of both is not
+        err(x.handle(&FsOp::List { path: s(&root) }));
+        err(x.handle(&FsOp::Read {
+            path: s(&root.join("a.txt")),
+            offset: 0,
+            len: 10,
+        }));
+        // moving between two allowed folders works
+        assert_eq!(
+            x.handle(&FsOp::Rename {
+                from: s(&out.join("secret.txt")),
+                to: s(&a.join("moved.txt")),
+            }),
+            FsReply::Ok
+        );
+        // no root can be renamed or deleted
+        err(x.handle(&FsOp::Delete { path: s(&out) }));
+        err(x.handle(&FsOp::Rename {
+            from: s(&a),
+            to: s(&out.join("x")),
+        }));
+        assert!(a.exists() && out.exists());
+    }
+
+    #[test]
+    fn folders_none_valid_disables() {
+        let x = Explorer::with_scope(Scope::Folders(vec![]), true, true, 1, vec![]);
+        assert!(!x.enabled());
+        let x = Explorer::with_scope(
+            Scope::Folders(vec![PathBuf::from("/does/not/exist/openvnc")]),
+            true,
+            true,
+            1,
+            vec![],
+        );
+        assert!(!x.enabled());
+        err(x.handle(&FsOp::Roots));
+    }
+
+    #[test]
+    fn all_sees_every_drive_but_keeps_protection() {
+        let (_t, root, out) = setup();
+        let prot = out.clone();
+        let x = Explorer::with_scope(Scope::All, true, true, 1 << 20, vec![prot]);
+        assert!(x.enabled());
+        // anywhere is visible
+        assert!(matches!(
+            x.handle(&FsOp::List { path: s(&root) }),
+            FsReply::Entries { .. }
+        ));
+        match x.handle(&FsOp::Roots) {
+            FsReply::Roots { roots } => {
+                #[cfg(not(windows))]
+                assert!(roots.contains(&"/".to_string()));
+                #[cfg(windows)]
+                assert!(roots.iter().any(|r| r.ends_with(":\\")));
+            }
+            o => panic!("{o:?}"),
+        }
+        // protected folders stay read-only
+        assert!(matches!(
+            x.handle(&FsOp::Read {
+                path: s(&out.join("secret.txt")),
+                offset: 0,
+                len: 10
+            }),
+            FsReply::Data { .. }
+        ));
+        err(x.handle(&FsOp::Mkdir {
+            path: s(&out.join("new")),
+        }));
+        err(x.handle(&FsOp::Delete {
+            path: s(&out.join("secret.txt")),
+        }));
     }
 }

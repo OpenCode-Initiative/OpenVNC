@@ -23,6 +23,8 @@
 //! The confinement to `files_root` and the junction and symlink checks
 //! remain in [`crate::fsexplorer`]; impersonation is one more layer.
 
+use crate::config::FilesAccess;
+use crate::fsexplorer::Scope;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -91,10 +93,31 @@ impl FileUser {
     }
 }
 
-/// Explorer root: the configured `files_root`, else the impersonated user's
-/// profile; None = the process default (the user's own profile).
-pub fn explorer_root(files_root: Option<&Path>, profile: Option<&Path>) -> Option<PathBuf> {
-    files_root.or(profile).map(Path::to_path_buf)
+/// Explorer scope from the configuration. `profile` = profile of the
+/// impersonated user (service helper); None = the process user's folder.
+///
+/// - `all`: every drive;
+/// - `folders`: `files_roots` plus `files_root` (none valid = explorer off);
+/// - `home`: the user's folder;
+/// - absent: `folders` if any root is configured, else `home`.
+pub fn explorer_scope(
+    access: Option<FilesAccess>,
+    files_root: Option<&Path>,
+    files_roots: &[PathBuf],
+    profile: Option<&Path>,
+) -> Scope {
+    let mut folders: Vec<PathBuf> = files_root.map(Path::to_path_buf).into_iter().collect();
+    folders.extend(files_roots.iter().cloned());
+    let access = access.unwrap_or(if folders.is_empty() {
+        FilesAccess::Home
+    } else {
+        FilesAccess::Folders
+    });
+    match access {
+        FilesAccess::All => Scope::All,
+        FilesAccess::Folders => Scope::Folders(folders),
+        FilesAccess::Home => Scope::Home(profile.map(Path::to_path_buf)),
+    }
 }
 
 /// Receive folder: the configured `files_dir`, else
@@ -271,14 +294,47 @@ mod tests {
     fn root_and_receive_folder_follow_the_user() {
         let prof = Path::new(r"C:\Users\ana");
         let cfg_root = Path::new(r"D:\Shared");
-        // the administrator's files_root always wins
+        let other = PathBuf::from(r"E:\Projects");
+        // the administrator's files_root always wins when no mode is set
         assert_eq!(
-            explorer_root(Some(cfg_root), Some(prof)).as_deref(),
-            Some(cfg_root)
+            explorer_scope(None, Some(cfg_root), &[], Some(prof)),
+            Scope::Folders(vec![cfg_root.to_path_buf()])
+        );
+        // files_root and files_roots add up
+        assert_eq!(
+            explorer_scope(
+                None,
+                Some(cfg_root),
+                std::slice::from_ref(&other),
+                Some(prof)
+            ),
+            Scope::Folders(vec![cfg_root.to_path_buf(), other.clone()])
         );
         // otherwise, the logged-on user's profile (never SYSTEM's)
-        assert_eq!(explorer_root(None, Some(prof)).as_deref(), Some(prof));
-        assert_eq!(explorer_root(None, None), None);
+        assert_eq!(
+            explorer_scope(None, None, &[], Some(prof)),
+            Scope::Home(Some(prof.to_path_buf()))
+        );
+        assert_eq!(explorer_scope(None, None, &[], None), Scope::Home(None));
+        // explicit modes
+        assert_eq!(
+            explorer_scope(Some(FilesAccess::All), Some(cfg_root), &[], Some(prof)),
+            Scope::All
+        );
+        assert_eq!(
+            explorer_scope(
+                Some(FilesAccess::Home),
+                Some(cfg_root),
+                &[other],
+                Some(prof)
+            ),
+            Scope::Home(Some(prof.to_path_buf()))
+        );
+        // folders with nothing listed: explorer off, never the whole disk
+        assert_eq!(
+            explorer_scope(Some(FilesAccess::Folders), None, &[], Some(prof)),
+            Scope::Folders(vec![])
+        );
 
         let def = PathBuf::from(r"C:\Windows\System32\config\systemprofile\Downloads\OpenVNC");
         assert_eq!(
