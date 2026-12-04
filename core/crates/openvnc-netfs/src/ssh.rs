@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use russh::client;
 use russh::keys::ssh_key::HashAlg;
-use russh::keys::PublicKey;
 use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -114,9 +113,19 @@ impl client::Handler for Handler {
 
     async fn check_server_key(
         &mut self,
-        key: &PublicKey,
+        key: &russh::keys::PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        let fp = key.fingerprint(HashAlg::Sha256).to_string();
+        // A host certificate is not checked against any CA: its key is
+        // pinned like a plain key, so it never gets more trust than one.
+        let fp = match key {
+            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => {
+                key.fingerprint(HashAlg::Sha256)
+            }
+            russh::keys::PublicKeyOrCertificate::Certificate(c) => {
+                c.public_key().fingerprint(HashAlg::Sha256)
+            }
+        }
+        .to_string();
         match check_host(&self.host_id, &fp) {
             HostCheck::Trusted => Ok(true),
             HostCheck::New => {
@@ -163,6 +172,9 @@ pub fn connect(t: &Target) -> Result<Box<dyn RemoteFs>> {
     let (handle, sftp) = rt.block_on(async {
         let cfg = Arc::new(client::Config {
             inactivity_timeout: Some(Duration::from_secs(300)),
+            // Nagle's algorithm held every small request for a delayed ACK:
+            // about 60 ms per small file.
+            nodelay: true,
             ..Default::default()
         });
         let conn = tokio::time::timeout(
@@ -361,71 +373,26 @@ impl RemoteFs for SshFs {
     }
 }
 
-/// Reads in flight at once during an SFTP download.
-const PARALLEL: usize = 8;
-/// Bytes each of them asks for.
-const PIECE: usize = 256 * 1024;
-
-/// Downloads with several reads in flight (one file handle each), written
-/// out in order: one read at a time waits a full round trip per chunk and
-/// was ten times slower than other clients on the same server.
+/// Downloads sequentially: russh-sftp keeps several reads in flight on the
+/// handle by itself (without it, one round trip per chunk made SFTP ten
+/// times slower than other clients on the same server).
 async fn sftp_download(
     sftp: &SftpSession,
     path: &str,
     out: &mut dyn Write,
     progress: &mut dyn FnMut(u64),
 ) -> Result<()> {
-    use tokio::io::AsyncSeekExt;
-    let mut files = vec![sftp.open(path).await.map_err(|e| sftp_err(path, e))?];
-    // Some servers cap open handles: use as many as they give.
-    while files.len() < PARALLEL {
-        match sftp.open(path).await {
-            Ok(f) => files.push(f),
-            Err(_) => break,
-        }
-    }
-    let mut offset = 0u64;
+    let mut f = sftp.open(path).await.map_err(|e| sftp_err(path, e))?;
+    let mut buf = vec![0u8; 256 * 1024];
     let mut done = 0u64;
     loop {
-        let mut tasks = Vec::with_capacity(files.len());
-        for mut f in files.drain(..) {
-            let at = offset;
-            offset += PIECE as u64;
-            tasks.push(tokio::spawn(async move {
-                let mut buf = vec![0u8; PIECE];
-                let mut n = 0;
-                let r = async {
-                    f.seek(std::io::SeekFrom::Start(at)).await?;
-                    while n < PIECE {
-                        let k = f.read(&mut buf[n..]).await?;
-                        if k == 0 {
-                            break;
-                        }
-                        n += k;
-                    }
-                    std::io::Result::Ok(())
-                }
-                .await;
-                buf.truncate(n);
-                (f, r.map(|()| buf))
-            }));
-        }
-        let mut eof = false;
-        for t in tasks {
-            let (f, r) = t.await.map_err(other)?;
-            files.push(f);
-            let buf = r?;
-            if eof {
-                continue;
-            }
-            out.write_all(&buf)?;
-            done += buf.len() as u64;
-            progress(done);
-            eof = buf.len() < PIECE;
-        }
-        if eof {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
             return Ok(());
         }
+        out.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done);
     }
 }
 

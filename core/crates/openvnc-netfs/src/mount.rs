@@ -688,7 +688,7 @@ mod linux {
                 ["smb-share:", "sftp:", "ftp:", "ftps:"]
                     .iter()
                     .any(|s| n.starts_with(s))
-                    .then(|| Mapped {
+                    .then_some(Mapped {
                         remote: n,
                         local: p,
                         kind: Kind::Gio,
