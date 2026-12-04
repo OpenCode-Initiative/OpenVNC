@@ -6,7 +6,8 @@
 # account that was invited in the Play Console (Users and permissions) with
 # release rights for the app. The release goes to Google review; with managed
 # publishing off it goes live as soon as it is approved, in every country of
-# the track. Release notes come from packaging/android/play/release-notes/.
+# the track. Release notes come from packaging/android/play/release-notes/ and
+# the store listing from packaging/android/play/listing/<language>/.
 set -euo pipefail
 AAB="$1"; VER="$2"; TRACK="${3:-production}"
 PKG="org.opencode.openvnc"
@@ -51,5 +52,15 @@ BODY="$(jq -cn --arg tr "$TRACK" --arg n "$VER" --arg vc "$VC" --argjson notes "
   '{track:$tr, releases:[{name:$n, versionCodes:[$vc], status:"completed", releaseNotes:$notes}]}')"
 curl -sS --fail-with-body "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' \
   --data "$BODY" "$API/edits/$EDIT/tracks/$TRACK" >/dev/null
+
+# store listing (title, short and full description) per language
+for d in "$ROOT"/packaging/android/play/listing/*/; do
+  L="$(basename "$d")"
+  LBODY="$(jq -cn --arg l "$L" --rawfile ti "$d/title.txt" --rawfile sh "$d/short.txt" --rawfile fu "$d/full.txt" \
+    '{language:$l, title:($ti|rtrimstr("\n")), shortDescription:($sh|rtrimstr("\n")), fullDescription:($fu|rtrimstr("\n"))}')"
+  curl -sS --fail-with-body "${AUTH[@]}" -X PUT -H 'Content-Type: application/json' \
+    --data "$LBODY" "$API/edits/$EDIT/listings/$L" >/dev/null
+  echo "listing $L updated"
+done
 curl -sS --fail-with-body "${AUTH[@]}" -X POST "$API/edits/$EDIT:commit" >/dev/null
 echo "version $VER ($VC) sent to the $TRACK track"

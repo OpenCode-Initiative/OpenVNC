@@ -1,0 +1,31 @@
+OpenVNC é acesso remoto seguro, moderno e de código aberto. Veja e controle seus computadores pelo celular, em casa ou na empresa, sem depender de nuvem de terceiros.
+
+UM VNC NOVO, FEITO PARA HOJE
+• Protocolo nativo sobre QUIC com TLS 1.3, com volta automática para TCP+TLS quando a rede bloqueia UDP.
+• Vídeo em H.264 quando o servidor oferece: muito menos banda em telas com movimento.
+• Várias sessões abertas ao mesmo tempo, em abas.
+• Explorador de arquivos remoto e transferência de arquivos.
+• Reconexão automática quando a rede oscila.
+
+COMPATÍVEL COM O VNC QUE VOCÊ JÁ USA
+• Conecta em servidores VNC padrão (RFB 3.3, 3.7 e 3.8, RFC 6143), com VNC Auth e VeNCrypt.
+• Codificações Raw, CopyRect, Hextile, ZRLE e Tight (com JPEG).
+• Encontra os computadores da sua rede local.
+
+SEGURANÇA DE VERDADE
+• TLS 1.3 com confiança no primeiro acesso, fixação de certificado ou CA própria da empresa.
+• Dispositivos pareados, cada um com o seu token, que pode ser revogado a qualquer momento.
+• Senhas guardadas no Android Keystore.
+• Nenhum dado coletado nem compartilhado. Sem conta, sem anúncios, sem rastreamento: o app conversa só com os computadores que você escolhe.
+
+PESSOAL OU CORPORATIVO
+• Uso pessoal: conexão direta por endereço, IP ou ID, com senha.
+• Empresas: login no servidor central instalado na própria empresa, com usuários, grupos e permissões por máquina (ver, controlar, arquivos).
+• Login único (SSO) com OpenID Connect: Entra ID, Okta, Keycloak, Google Workspace e outros. Integração com Active Directory.
+• Sessão compartilhada com outros visualizadores ou exclusiva.
+
+FEITO PARA O TOQUE
+• Mouse virtual, zoom com pinça, paisagem e retrato sem derrubar a sessão.
+• Barra de teclas extras: Ctrl, Alt, Esc, Tab, teclas de função e setas.
+
+O servidor OpenVNC roda em Windows, Linux e macOS. Código-fonte, servidores e documentação: github.com/OpenCode-Initiative/OpenVNC (licença Apache 2.0).
