@@ -905,12 +905,14 @@ impl App {
             // keep the password in case we need to reconnect after confirming the host
             self.pending_password = self.password.clone();
         }
-        self.logs.record("connect", &[("address", &addr), ("protocol", "rdp")]);
+        self.logs
+            .record("connect", &[("address", &addr), ("protocol", "rdp")]);
         let had_password = !self.password.is_empty();
         let mut o = RdpOptions::new(addr.clone(), user, std::mem::take(&mut self.password), tls);
         o.domain = domain;
         let c = ctx.clone();
-        let session = Session::spawn_rdp(self.rt.handle(), o, Arc::new(move || c.request_repaint()));
+        let session =
+            Session::spawn_rdp(self.rt.handle(), o, Arc::new(move || c.request_repaint()));
         self.error = None;
         let (label, sec, arg) = (
             self.host.trim().to_string(),
@@ -2640,8 +2642,16 @@ impl eframe::App for App {
                             ui.add(egui::Spinner::new().size(32.0).color(white));
                             ui.add_space(10.0);
                         }
-                        ui.label(egui::RichText::new(&remote.title).size(18.0).strong().color(white));
-                        ui.label(egui::RichText::new(&remote.status).color(egui::Color32::from_gray(170)));
+                        ui.label(
+                            egui::RichText::new(&remote.title)
+                                .size(18.0)
+                                .strong()
+                                .color(white),
+                        );
+                        ui.label(
+                            egui::RichText::new(&remote.status)
+                                .color(egui::Color32::from_gray(170)),
+                        );
                         ui.add_space(14.0);
                         if ui.add(theme::danger("Cancel")).clicked() {
                             disconnect = true;
