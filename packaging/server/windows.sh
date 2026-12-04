@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows installer of OpenVNC Server. Usage: windows.sh VERSION DIST
+# Windows installer of OpenVNC Central Server. Usage: windows.sh VERSION DIST
 set -euo pipefail
 VER="$1"; DIST="$(mkdir -p "$2" && cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
@@ -11,4 +11,4 @@ cargo build --release --locked -p openvnc-server
 TGT="${CARGO_TARGET_DIR:-$ROOT/target}"
 MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "$ISCC" -Q "/DAppVersion=$VER" "/DBinDir=$(cygpath -w "$TGT/release")" "/O$(cygpath -w "$DIST")" \
   packaging/server/windows.iss
-ls -la "$DIST/OpenVNC-Server-Setup-$VER.exe"
+ls -la "$DIST/OpenVNC-Central-Server-$VER-windows-x64.exe"

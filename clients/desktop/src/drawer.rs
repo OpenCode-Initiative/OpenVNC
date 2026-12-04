@@ -170,14 +170,12 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.heading("Saved");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if theme::close_button(ui, "Hide the side menu") {
                             self.drawer.open = false;
                         }
                     });
                 });
-
-                ui.separator();
-                ui.label(egui::RichText::new("Connections").strong());
+                theme::section(ui, "Connections");
                 if self.cat.list.is_empty() {
                     ui.label(egui::RichText::new("No saved connections yet").weak());
                 }
@@ -185,7 +183,7 @@ impl App {
                     let saved = if e.password.is_empty() {
                         ""
                     } else {
-                        "  (password saved)"
+                        "  \u{00b7}  password saved"
                     };
                     let title = e.label();
                     let detail = format!("{}:{}{saved}", e.host, e.port);
@@ -201,9 +199,8 @@ impl App {
                     ui.label(egui::RichText::new(m).weak());
                 }
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(egui::RichText::new("Company sign-in (Active Directory)").strong());
+                ui.add_space(6.0);
+                theme::section(ui, "Company sign-in (Active Directory)");
                 if self.prof.list.is_empty() {
                     ui.label(egui::RichText::new("No profiles yet").weak());
                 }
@@ -211,7 +208,7 @@ impl App {
                     let saved = if p.password.is_empty() {
                         ""
                     } else {
-                        "  (password saved)"
+                        "  \u{00b7}  password saved"
                     };
                     let title = p.label();
                     let detail = format!("{}{saved}", p.url);
@@ -228,12 +225,22 @@ impl App {
                 }
                 self.link_section(ui);
 
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 ui.separator();
                 self.transfer_section(ui);
 
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 ui.separator();
+                if ui
+                    .button("Network files")
+                    .on_hover_text("FTP, SFTP, SCP and SMB: browse, transfer and map as a drive")
+                    .clicked()
+                {
+                    self.netfs.open = true;
+                    if self.mobile {
+                        self.drawer.open = false;
+                    }
+                }
                 if ui.button("Activity log").clicked() {
                     self.logs.show();
                     if self.mobile {
@@ -545,7 +552,7 @@ fn row(
                 _ => {
                     ui.horizontal_wrapped(|ui| {
                         if drawer.delete == Some(item) {
-                            if ui.button("Confirm delete").clicked() {
+                            if ui.add(theme::danger("Confirm delete")).clicked() {
                                 *action = Some(Action::Delete(item));
                             }
                             if ui.button("Cancel").clicked() {
@@ -560,7 +567,7 @@ fn row(
                             drawer.delete = None;
                             drawer.rename = Some((item, name.to_owned()));
                         }
-                        if ui.button("Delete").clicked() {
+                        if ui.add(theme::danger("Delete")).clicked() {
                             drawer.rename = None;
                             drawer.delete = Some(item);
                         }

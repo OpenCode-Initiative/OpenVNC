@@ -165,3 +165,65 @@ pub fn header(ui: &mut egui::Ui, icon_size: f32, text_size: f32) {
         ui.label(word);
     });
 }
+
+/// Green of a healthy state (connected, encrypted).
+pub const GREEN: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
+/// Amber of a warning (connecting, not encrypted).
+pub const AMBER: Color32 = Color32::from_rgb(0xE0, 0xA0, 0x00);
+/// Red of a destructive action (disconnect, delete).
+pub const RED: Color32 = Color32::from_rgb(0xD9, 0x3F, 0x3F);
+
+/// Close button: a drawn X (the Android font has no cross glyph) with a
+/// round highlight on hover. Returns true when clicked.
+pub fn close_button(ui: &mut egui::Ui, hint: &str) -> bool {
+    let side = 28.0;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let visuals = ui.style().interact(&r);
+    if r.hovered() {
+        ui.painter()
+            .circle_filled(rect.center(), side / 2.0, visuals.bg_fill);
+    }
+    let x = rect.shrink(side * 0.32);
+    let stroke = Stroke::new(2.0_f32, visuals.fg_stroke.color);
+    ui.painter()
+        .line_segment([x.left_top(), x.right_bottom()], stroke);
+    ui.painter()
+        .line_segment([x.right_top(), x.left_bottom()], stroke);
+    r.on_hover_text(hint).clicked()
+}
+
+/// Small rounded label with a colored dot, for states (TLS, connecting).
+pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.18))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, color);
+                ui.label(egui::RichText::new(text).small().strong().color(color));
+            });
+        })
+        .response
+}
+
+/// Button for a destructive action, outlined in red.
+pub fn danger(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.into()).color(RED))
+        .stroke(Stroke::new(1.0_f32, RED.gamma_multiply(0.7)))
+}
+
+/// Title of a group of items in a side menu: small, bold and dim.
+pub fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(title.to_uppercase())
+            .small()
+            .strong()
+            .weak(),
+    );
+    ui.add_space(2.0);
+}

@@ -19,6 +19,7 @@ jiff = "0.2"
 openvnc-core.workspace = true
 openvnc-rfb.workspace = true
 openvnc-transport.workspace = true
+openvnc-netfs.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 tracing.workspace = true
@@ -32,6 +33,11 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 # saved connection passwords encrypted with the user's DPAPI
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[features]
+default = ["rdp"]
+# Remote Desktop (IronRDP, needs Rust 1.94; see docs/adr/0002-multiprotocol-client.md)
+rdp = ["openvnc-client/rdp"]
 
 [lints]
 workspace = true

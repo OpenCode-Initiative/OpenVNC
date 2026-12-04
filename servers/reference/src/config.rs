@@ -141,6 +141,9 @@ pub struct Config {
     pub files_dir: Option<PathBuf>,
     /// Maximum size of each received file, in MiB.
     pub files_max_mb: u64,
+    /// Open the receiving folder in the logged-on user's file manager when
+    /// a file arrives (once per burst).
+    pub open_received_folder: bool,
     /// File explorer: if set, only this directory (and whatever is inside
     /// it) is visible to the client. Kept for compatibility: it is added to
     /// `files_roots`.
@@ -238,6 +241,7 @@ impl Default for Config {
             files_receive: false,
             files_dir: None,
             files_max_mb: 1024,
+            open_received_folder: true,
             files_root: None,
             files_roots: Vec::new(),
             files_access: None,

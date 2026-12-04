@@ -57,7 +57,7 @@ mk "OpenVNC Host" openvnc-host host
 mk "OpenVNC Config" openvnc-config config
 rm -f "$ST/openvnc.icns"
 ln -s /Applications "$ST/Applications"
-D="$OUT/OpenVNC-$V-macos-$ARCH.dmg"; rm -f "$D"
-hdiutil create -volname "OpenVNC $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
+D="$OUT/OpenVNC-Host-and-Viewer-$V-macos-$ARCH.dmg"; rm -f "$D"
+hdiutil create -volname "OpenVNC Host and Viewer $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
 hdiutil verify "$D" >/dev/null
 echo "$D"

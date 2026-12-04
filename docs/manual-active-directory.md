@@ -395,7 +395,7 @@ On Linux and macOS, use the LDAP (`ldapwhoami` over LDAPS or `-ZZ`), Kerberos
 
 ## 8. Rollout with GPO
 
-1. Deploy `OpenVNC-Setup-X.exe` with your software distribution tool (it
+1. Deploy `OpenVNC-Host-and-Viewer-X-windows-x64.exe` with your software distribution tool (it
    needs administrator rights; the installer creates the service, the firewall
    rules and the base configuration).
 2. Copy the same `openvnc.toml` to `C:\ProgramData\OpenVNC\` with a GPO

@@ -1,4 +1,4 @@
-; OpenVNC Server (management server) installer for Windows (Inno Setup 6).
+; OpenVNC Central Server (management server) installer for Windows (Inno Setup 6).
 ;   ISCC.exe /DBinDir=<folder with the exe> /DAppVersion=0.11.0 windows.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
@@ -9,7 +9,7 @@
 
 [Setup]
 AppId={{B3A7C1E4-52D9-4F0B-9C68-2A7D5E1F8B34}
-AppName=OpenVNC Server
+AppName=OpenVNC Central Server
 AppVersion={#AppVersion}
 AppPublisher=OpenCode Initiative
 DefaultDirName={autopf}\OpenVNC Server
@@ -17,7 +17,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=OpenVNC-Server-Setup-{#AppVersion}
+OutputBaseFilename=OpenVNC-Central-Server-{#AppVersion}-windows-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

@@ -131,7 +131,8 @@ enum Act {
     Mkdir,
     Rename(String),
     Delete(String),
-    Dropped(Drag),
+    /// Item dropped on this pane, optionally onto one of its folders.
+    Dropped(Drag, Option<String>),
 }
 
 /// Explorer for one tab.
@@ -152,6 +153,11 @@ pub struct Explorer {
     dialog: Option<Dialog>,
     /// Mobile: which pane is shown.
     show_remote: bool,
+    /// Explorer window area (last frame), to claim OS drops.
+    win_rect: Option<egui::Rect>,
+    /// Remote pane area and its folder rows (this frame), for OS drops.
+    remote_rect: Option<egui::Rect>,
+    remote_dirs: Vec<(egui::Rect, String)>,
 }
 
 impl Explorer {
@@ -181,6 +187,9 @@ impl Explorer {
             list_seq: 0,
             dialog: None,
             show_remote: true,
+            win_rect: None,
+            remote_rect: None,
+            remote_dirs: Vec::new(),
         };
         let start = x.local_roots.first().cloned().unwrap_or_else(|| "/".into());
         x.local_go(start);
@@ -351,8 +360,9 @@ impl Explorer {
 
     // --------------------------------------------------------------- transfer
 
-    /// Prepares copying `name` from the `from_remote` pane to the other side.
-    fn transfer(&mut self, from_remote: bool, name: &str) {
+    /// Prepares copying `name` from the `from_remote` pane to the other side,
+    /// into the folder open there or its subfolder `into`.
+    fn transfer(&mut self, from_remote: bool, name: &str, into: Option<&str>) {
         let (src_pane, dst_pane) = if from_remote {
             (&self.remote, &self.local)
         } else {
@@ -371,20 +381,76 @@ impl Explorer {
             } else {
                 self.local_full(name).display().to_string()
             },
-            dst_dir: dst_pane.path.clone(),
+            dst_dir: match (into, from_remote) {
+                (None, _) => dst_pane.path.clone(),
+                (Some(d), true) => self.local_full(d).display().to_string(),
+                (Some(d), false) => rjoin(&self.remote.path, d),
+            },
             name: e.name.clone(),
             is_dir: e.is_dir,
             overwrite: false,
         };
+        // a remote subfolder is not listed: the worker reports conflicts there
         let exists = if from_remote {
-            self.local_full(name).exists()
+            Path::new(&spec.dst_dir).join(name).exists()
         } else {
-            self.remote.entries.iter().any(|x| x.name == name)
+            into.is_none() && self.remote.entries.iter().any(|x| x.name == name)
         };
         if exists {
             self.dialog = Some(Dialog::Overwrite(vec![spec]));
         } else {
             self.enqueue(spec);
+        }
+    }
+
+    /// Uploads files dropped from the OS onto the remote pane (into the
+    /// folder row under the pointer, or the folder open).
+    fn os_drop(&mut self, ctx: &egui::Context) {
+        let (files, pos) = ctx.input(|i| {
+            let files: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect();
+            (files, i.pointer.latest_pos())
+        });
+        if files.is_empty() || self.remote.path.is_empty() {
+            return;
+        }
+        let (Some(pos), Some(rect)) = (pos, self.remote_rect) else {
+            return;
+        };
+        if !rect.contains(pos) {
+            return;
+        }
+        let dst_dir = match self.remote_dirs.iter().find(|(r, _)| r.contains(pos)) {
+            Some((_, d)) => rjoin(&self.remote.path, d),
+            None => self.remote.path.clone(),
+        };
+        let mut conflicts = Vec::new();
+        for p in files {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                continue;
+            };
+            let spec = Spec {
+                up: true,
+                src: p.display().to_string(),
+                dst_dir: dst_dir.clone(),
+                is_dir: p.is_dir(),
+                name,
+                overwrite: false,
+            };
+            let exists = dst_dir == self.remote.path
+                && self.remote.entries.iter().any(|x| x.name == spec.name);
+            if exists {
+                conflicts.push(spec);
+            } else {
+                self.enqueue(spec);
+            }
+        }
+        if !conflicts.is_empty() {
+            self.dialog = Some(Dialog::Overwrite(conflicts));
         }
     }
 
@@ -411,6 +477,8 @@ impl Explorer {
     /// Draws the explorer. `mobile`: one pane at a time.
     pub fn ui(&mut self, ui: &mut egui::Ui, mobile: bool) {
         self.poll();
+        self.remote_rect = None;
+        self.remote_dirs.clear();
         let mut acts: Vec<(bool, Act)> = Vec::new();
         if mobile {
             ui.horizontal(|ui| {
@@ -432,6 +500,7 @@ impl Explorer {
         for (remote, a) in acts {
             self.act(remote, a);
         }
+        self.os_drop(ui.ctx());
         ui.separator();
         self.queue_ui(ui);
         self.dialog_ui(ui.ctx());
@@ -478,11 +547,11 @@ impl Explorer {
                     self.local_go(p);
                 }
             }
-            Act::Transfer(name) => self.transfer(remote, &name),
-            Act::Dropped(d) => {
-                // dropped on the pane opposite the source
+            Act::Transfer(name) => self.transfer(remote, &name, None),
+            Act::Dropped(d, into) => {
+                // only drops on the pane opposite the source count
                 if d.remote != remote {
-                    self.transfer(d.remote, &d.name);
+                    self.transfer(d.remote, &d.name, into.as_deref());
                 }
             }
             Act::Mkdir => {
@@ -592,6 +661,10 @@ impl Explorer {
         if !p.error.is_empty() {
             ui.colored_label(egui::Color32::from_rgb(220, 90, 90), &p.error);
         }
+        if remote && !mobile {
+            ui.weak("Drop files here to upload");
+        }
+        let mut dir_rows: Vec<(egui::Rect, String)> = Vec::new();
         let mut entries = p.entries.clone();
         sort_entries(&mut entries, sort, asc);
         let frame = egui::Frame::group(ui.style());
@@ -657,6 +730,32 @@ impl Explorer {
                                         acts.push((remote, Act::Transfer(e.name.clone())));
                                     }
                                 }
+                                if e.is_dir {
+                                    // a folder row is a drop target into that folder
+                                    let foreign = r
+                                        .dnd_hover_payload::<Drag>()
+                                        .is_some_and(|d| d.remote != remote);
+                                    let os_hover = remote
+                                        && r.contains_pointer()
+                                        && ui.input(|i| !i.raw.hovered_files.is_empty());
+                                    if foreign || os_hover {
+                                        ui.painter().rect_stroke(
+                                            r.rect,
+                                            2.0,
+                                            ui.visuals().selection.stroke,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if let Some(d) = r.dnd_release_payload::<Drag>() {
+                                        acts.push((
+                                            remote,
+                                            Act::Dropped((*d).clone(), Some(e.name.clone())),
+                                        ));
+                                    }
+                                    if remote {
+                                        dir_rows.push((r.rect, e.name.clone()));
+                                    }
+                                }
                                 ui.label(if e.is_dir {
                                     String::new()
                                 } else {
@@ -673,8 +772,35 @@ impl Explorer {
             egui::Id::new(("drop", remote)),
             egui::Sense::hover(),
         );
+        let foreign = zone
+            .dnd_hover_payload::<Drag>()
+            .is_some_and(|d| d.remote != remote);
+        let os_hover = remote
+            && ui.input(|i| {
+                !i.raw.hovered_files.is_empty()
+                    && i.pointer
+                        .latest_pos()
+                        .is_some_and(|p| inner.response.rect.contains(p))
+            });
+        if foreign || os_hover {
+            ui.painter().rect_stroke(
+                inner.response.rect,
+                4.0,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
         if let Some(d) = zone.dnd_release_payload::<Drag>() {
-            acts.push((remote, Act::Dropped((*d).clone())));
+            acts.push((remote, Act::Dropped((*d).clone(), None)));
+        }
+        if remote {
+            // visible part only (rows scrolled out must not catch drops)
+            let clip = inner.response.rect;
+            self.remote_rect = Some(clip);
+            self.remote_dirs = dir_rows
+                .into_iter()
+                .filter(|(r, _)| clip.intersects(*r))
+                .collect();
         }
         if let Some(s) = new_sort {
             if self.sort == s {
@@ -925,15 +1051,29 @@ pub fn show(
                 x.ui(ui, true);
             });
     } else {
-        egui::Window::new("File explorer")
+        let r = egui::Window::new("File explorer")
             .open(open)
             .default_size([900.0, 560.0])
             .resizable(true)
             .show(ctx, |ui| x.ui(ui, false));
+        x.win_rect = r.map(|r| r.response.rect);
+        return;
     }
+    x.win_rect = Some(ctx.available_rect());
 }
 
-fn valid_name(n: &str) -> bool {
+/// Whether files dropped from the OS this frame land on the open explorer
+/// window (which handles them itself), so the caller must not send them to
+/// the host's receiving folder.
+pub fn claims_drop(ctx: &egui::Context, slot: &Option<Explorer>, open: bool) -> bool {
+    let Some(rect) = slot.as_ref().and_then(|x| x.win_rect).filter(|_| open) else {
+        return false;
+    };
+    ctx.input(|i| i.pointer.latest_pos())
+        .is_some_and(|p| rect.contains(p))
+}
+
+pub(crate) fn valid_name(n: &str) -> bool {
     openvnc_protocol::sanitize_file_name(n.trim()).is_ok() && n.trim() == n
 }
 
@@ -957,7 +1097,7 @@ fn sort_entries(v: &mut [Entry], sort: Sort, asc: bool) {
 }
 
 /// Local drives (Windows) or `/`, plus the user's home folder.
-fn local_roots() -> Vec<String> {
+pub(crate) fn local_roots() -> Vec<String> {
     let mut v = Vec::new();
     if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         v.push(PathBuf::from(h).display().to_string());
@@ -1011,7 +1151,7 @@ fn rparent(p: &str) -> Option<String> {
 }
 
 /// Date in UTC, `yyyy-mm-dd hh:mm`.
-fn fmt_time(secs: u64) -> String {
+pub(crate) fn fmt_time(secs: u64) -> String {
     if secs == 0 {
         return String::new();
     }

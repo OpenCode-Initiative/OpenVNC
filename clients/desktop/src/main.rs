@@ -15,6 +15,7 @@ mod keybar;
 mod logs;
 mod logview;
 mod native;
+mod netfs_ui;
 mod pads;
 mod profiles;
 mod secret;
@@ -509,10 +510,15 @@ struct App {
     trust: Option<TrustIssue>,
     /// Native protocol port (files); empty = port + 1.
     files_port: String,
-    /// VNC port used when the address has none.
+    /// Custom port used when the address has none; empty = the protocol's
+    /// default (5900 OpenVNC, 3389 RDP).
     port: String,
     /// Sign in with company SSO (OIDC, native protocol).
     sso: bool,
+    /// Connect with Remote Desktop (RDP) instead of VNC.
+    rdp: bool,
+    /// RDP user, `user` or `DOMAIN\user`.
+    rdp_user: String,
     /// Extra CA (PEM) for the identity provider; empty = system CAs.
     sso_ca: String,
     /// SSO login in progress.
@@ -531,6 +537,8 @@ struct App {
     find: find::Find,
     /// Activity log of the last 7 days (or off).
     logs: logs::Logs,
+    /// "Network files" window (FTP, SFTP, SCP, SMB), no session needed.
+    netfs: netfs_ui::NetFiles,
 }
 
 /// Saved connections state.
@@ -681,9 +689,11 @@ impl App {
             pending_password: String::new(),
             trust: None,
             files_port: String::new(),
-            port: "5900".into(),
+            port: String::new(),
             mobile: false,
             sso: false,
+            rdp: false,
+            rdp_user: String::new(),
             sso_ca: String::new(),
             sso_wait: None,
             central: CentralUi::default(),
@@ -698,6 +708,7 @@ impl App {
             enroll: enroll::EnrollUi::default(),
             find: find::Find::default(),
             logs: logs::Logs::open(),
+            netfs: netfs_ui::NetFiles::default(),
         };
         // a wide window starts with the side menu open when it has something
         app.drawer.open = !app.cat.list.is_empty() || !app.prof.list.is_empty();
@@ -721,7 +732,7 @@ impl App {
         }
         let h = self.host.trim();
         let port = match self.port.trim() {
-            "" => "5900",
+            "" => self.default_port(),
             p => p,
         };
         let colons = h.matches(':').count();
@@ -758,6 +769,10 @@ impl App {
                 return;
             }
         };
+        if self.wants_rdp() {
+            self.connect_rdp(ctx, addr, accept_new);
+            return;
+        }
         let mut o = ConnectOptions::new(addr.clone());
         // phone: a lost session stays closed and says so; reconnecting on its own
         // would also undo the server's idle timeout
@@ -844,6 +859,72 @@ impl App {
             self.tls_arg.trim().to_string(),
         );
         self.push_tab(session, addr, label, sec, arg, files_plan, had_password);
+    }
+
+    /// True when the connection goes over RDP: chosen in the form or implied
+    /// by the standard RDP port.
+    fn default_port(&self) -> &'static str {
+        if self.rdp {
+            "3389"
+        } else {
+            "5900"
+        }
+    }
+
+    fn wants_rdp(&self) -> bool {
+        self.rdp || self.port.trim() == "3389"
+    }
+
+    /// Opens a Remote Desktop (RDP) tab (ADR 0002). NLA always runs inside
+    /// TLS, so "no security" is refused.
+    #[cfg(feature = "rdp")]
+    fn connect_rdp(&mut self, ctx: &egui::Context, addr: String, accept_new: bool) {
+        use openvnc_client::rdp::RdpOptions;
+        if self.security == Security::None {
+            self.error = Some("RDP requires TLS (choose a security option)".into());
+            return;
+        }
+        let tls = match build_tls(self.security, self.tls_arg.trim(), accept_new) {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                self.error = Some(format!("TLS: {e:#}"));
+                return;
+            }
+        };
+        let full = self.rdp_user.trim();
+        if full.is_empty() {
+            self.error = Some("RDP requires a user name".into());
+            return;
+        }
+        let (domain, user) = match full.split_once('\\') {
+            Some((d, u)) => (Some(d.to_string()), u.to_string()),
+            None => (None, full.to_string()),
+        };
+        if self.security == Security::Tofu && !accept_new {
+            // keep the password in case we need to reconnect after confirming the host
+            self.pending_password = self.password.clone();
+        }
+        self.logs.record("connect", &[("address", &addr), ("protocol", "rdp")]);
+        let had_password = !self.password.is_empty();
+        let mut o = RdpOptions::new(addr.clone(), user, std::mem::take(&mut self.password), tls);
+        o.domain = domain;
+        let c = ctx.clone();
+        let session = Session::spawn_rdp(self.rt.handle(), o, Arc::new(move || c.request_repaint()));
+        self.error = None;
+        let (label, sec, arg) = (
+            self.host.trim().to_string(),
+            self.security,
+            self.tls_arg.trim().to_string(),
+        );
+        self.push_tab(session, addr, label, sec, arg, None, had_password);
+    }
+
+    /// Build without the `rdp` feature: explain instead of hanging on a VNC
+    /// handshake the RDP server never answers.
+    #[cfg(not(feature = "rdp"))]
+    fn connect_rdp(&mut self, _ctx: &egui::Context, _addr: String, _accept_new: bool) {
+        self.error = Some("this build has no RDP support (port 3389 is Remote Desktop)".into());
     }
 
     /// Starts the SSO login (device code) in a separate task.
@@ -1795,7 +1876,10 @@ impl App {
         catalog::Entry {
             name: self.cat.name.trim().to_string(),
             host: self.host.trim().to_string(),
-            port: self.port.trim().to_string(),
+            port: match self.port.trim() {
+                "" => self.default_port().to_string(),
+                p => p.to_string(),
+            },
             user: self.user.trim().to_string(),
             security: self.security.id().to_string(),
             tls: self.tls_arg.trim().to_string(),
@@ -1814,10 +1898,10 @@ impl App {
     fn apply_entry(&mut self, e: &catalog::Entry) {
         self.cat.name = e.name.clone();
         self.host = e.host.clone();
-        self.port = if e.port.is_empty() {
-            "5900".into()
-        } else {
-            e.port.clone()
+        self.rdp = e.port.trim() == "3389";
+        self.port = match e.port.trim() {
+            "" | "5900" | "3389" => String::new(),
+            p => p.to_string(),
         };
         self.user = e.user.clone();
         self.security = Security::from_id(&e.security);
@@ -2043,23 +2127,40 @@ impl App {
         field(ui, "Computer address");
         let r = ui
             .horizontal(|ui| {
-                let pw = 90.0;
+                let pw = if cfg!(feature = "rdp") { 130.0 } else { 0.0 };
                 let r = ui.add(big(egui::TextEdit::singleline(&mut self.host)
                     .hint_text("ID (123 456 789), IP or name")
                     .desired_width(ui.available_width() - pw - 10.0)));
-                ui.add(big(egui::TextEdit::singleline(&mut self.port)
-                    .hint_text("5900")
-                    .desired_width(pw)))
-                    .on_hover_text(
-                        "Server port (default 5900). Only change it if the server uses another one.",
-                    );
+                if cfg!(feature = "rdp") {
+                    let before = self.rdp;
+                    egui::ComboBox::from_id_salt("protocol")
+                        .width(pw - 16.0)
+                        .selected_text(if self.rdp { "RDP" } else { "OpenVNC" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.rdp, false, "OpenVNC (5900)")
+                                .on_hover_text("OpenVNC host or any VNC server.");
+                            ui.selectable_value(&mut self.rdp, true, "RDP (3389)")
+                                .on_hover_text("Windows Remote Desktop.");
+                        })
+                        .response
+                        .on_hover_text("Protocol");
+                    if before != self.rdp {
+                        self.error = None;
+                    }
+                }
                 r
             })
             .inner;
         self.find_ui(ui);
+        if cfg!(feature = "rdp") && self.wants_rdp() {
+            field(ui, "Windows user");
+            ui.add(big(egui::TextEdit::singleline(&mut self.rdp_user)
+                .hint_text("user or DOMAIN\\user")
+                .desired_width(f32::INFINITY)));
+        }
         field(
             ui,
-            if self.user.is_empty() {
+            if self.wants_rdp() || self.user.is_empty() {
                 "Password"
             } else {
                 "Device token"
@@ -2071,6 +2172,12 @@ impl App {
             .desired_width(f32::INFINITY)));
         ui.add_space(10.0);
         egui::CollapsingHeader::new("Advanced options").show(ui, |ui| {
+            field(ui, "Port");
+            let hint = format!("{} (default)", self.default_port());
+            ui.add(big(egui::TextEdit::singleline(&mut self.port)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY)))
+                .on_hover_text("Only change it if the server listens on another port.");
             field(ui, "Security");
             egui::ComboBox::from_id_salt("sec")
                 .width(ui.available_width())
@@ -2228,6 +2335,7 @@ impl eframe::App for App {
         });
         self.pump(ctx);
         self.log_tick(ctx);
+        self.netfs.show(ctx, self.mobile);
         // Ctrl+T: new connection; Ctrl+Tab: next tab
         let (new_tab, next_tab) = ctx.input(|i| {
             (
@@ -2380,12 +2488,18 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("bar").show_animated(ctx, !mobile, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Disconnect").clicked() {
+                if ui
+                    .add(theme::danger("Disconnect"))
+                    .on_hover_text("Ends this connection and closes the tab")
+                    .clicked()
+                {
                     disconnect = true;
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.scale, Scale::Fit, "Fit");
-                ui.selectable_value(&mut self.scale, Scale::Native, "1:1");
+                ui.selectable_value(&mut self.scale, Scale::Fit, "Fit")
+                    .on_hover_text("Scales the remote screen to the window");
+                ui.selectable_value(&mut self.scale, Scale::Native, "1:1")
+                    .on_hover_text("One remote pixel per screen pixel");
                 if let Some(t) = &remote.texture {
                     if ui
                         .button("Window")
@@ -2403,6 +2517,7 @@ impl eframe::App for App {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
+                ui.separator();
                 ui.toggle_value(&mut self.touchpad, "Touchpad").on_hover_text(
                     "Virtual mouse: drag to move, tap to click, long press = right button, two fingers = scroll",
                 );
@@ -2412,6 +2527,7 @@ impl eframe::App for App {
                 }
                 ui.toggle_value(&mut self.keybar, "Keys")
                     .on_hover_text("Bar with Ctrl, Alt, Win, Tab, Esc, arrows and F1 to F12");
+                ui.separator();
                 let mut fast = remote.fast;
                 ui.toggle_value(&mut fast, "Ultra fast")
                     .on_hover_text("256 colors: uglier image, but much lighter and faster (games, slow networks)");
@@ -2456,15 +2572,22 @@ impl eframe::App for App {
                     }
                     ui.separator();
                 }
-                ui.label(&remote.title);
-                ui.label(&remote.status);
-                if remote.encrypted {
-                    ui.colored_label(egui::Color32::from_rgb(80, 180, 80), "TLS");
+                ui.label(egui::RichText::new(&remote.title).strong());
+                if !remote.connected {
+                    theme::pill(ui, &remote.status, theme::AMBER);
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "unencrypted");
+                    ui.label(egui::RichText::new(&remote.status).weak());
+                    if remote.encrypted {
+                        theme::pill(ui, "Encrypted", theme::GREEN)
+                            .on_hover_text("The connection is protected with TLS");
+                    } else {
+                        theme::pill(ui, "Not encrypted", theme::AMBER).on_hover_text(
+                            "Anyone on the network can see this session. Use a TLS security option.",
+                        );
+                    }
                 }
                 if remote.legacy_auth {
-                    ui.colored_label(egui::Color32::from_rgb(220, 160, 0), "weak VNC Auth (DES)");
+                    theme::pill(ui, "Weak VNC password (DES)", theme::AMBER);
                 }
             });
         });
@@ -2476,7 +2599,10 @@ impl eframe::App for App {
                     .filter_map(|f| f.path.clone())
                     .collect()
             });
-            if !dropped.is_empty() {
+            // drops on the explorer window are handled by the explorer
+            let claimed = explorer::claims_drop(ctx, &remote.explorer, remote.show_explorer)
+                || self.netfs.claims_drop(ctx);
+            if !dropped.is_empty() && !claimed {
                 remote.show_files = true;
                 for p in dropped {
                     link.offer(p);
@@ -2507,7 +2633,20 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
                 let Some(tex) = remote.texture.clone() else {
-                    ui.centered_and_justified(|ui| ui.label(&remote.status));
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() / 2.0 - 60.0).max(0.0));
+                        let white = egui::Color32::from_gray(230);
+                        if !remote.connected {
+                            ui.add(egui::Spinner::new().size(32.0).color(white));
+                            ui.add_space(10.0);
+                        }
+                        ui.label(egui::RichText::new(&remote.title).size(18.0).strong().color(white));
+                        ui.label(egui::RichText::new(&remote.status).color(egui::Color32::from_gray(170)));
+                        ui.add_space(14.0);
+                        if ui.add(theme::danger("Cancel")).clicked() {
+                            disconnect = true;
+                        }
+                    });
                     return;
                 };
                 let size = tex.size_vec2();

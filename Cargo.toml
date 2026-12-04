@@ -21,6 +21,7 @@ openvnc-security = { path = "core/crates/openvnc-security", version = "1.0.0" }
 openvnc-transport = { path = "core/crates/openvnc-transport", version = "1.0.0" }
 openvnc-platform = { path = "core/crates/openvnc-platform", version = "1.0.0" }
 openvnc-client = { path = "core/crates/openvnc-client", version = "1.0.0" }
+openvnc-netfs = { path = "core/crates/openvnc-netfs", version = "1.0.0" }
 openvnc-protocol = { path = "core/crates/openvnc-protocol", version = "1.0.0" }
 flate2 = "1"
 des = "0.8"
@@ -45,3 +46,5 @@ missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# every unsafe block states why it is sound (// SAFETY: ...)
+undocumented_unsafe_blocks = "warn"

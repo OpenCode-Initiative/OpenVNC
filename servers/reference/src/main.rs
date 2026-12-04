@@ -452,8 +452,12 @@ fn single_instance() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     let name: Vec<u16> = "Local\\OpenVNC.Server.Tray\0".encode_utf16().collect();
+    // SAFETY: name is zero-terminated and outlives the call; null attributes
+    // mean the default security. The handle is kept open on purpose until exit.
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+    // SAFETY: reads the calling thread's last error, set by CreateMutexW above.
+    let last = unsafe { GetLastError() };
+    !h.is_null() && last != ERROR_ALREADY_EXISTS
 }
 
 #[cfg(not(windows))]

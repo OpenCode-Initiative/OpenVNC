@@ -155,6 +155,7 @@ mod win {
                 return Ok(());
             }
             let (tx, rx) = mpsc::channel::<Result<isize, String>>();
+            // SAFETY: the hooks, window and message loop all live on this new thread, which removes the hooks and destroys the window before it returns; the strings outlive the calls.
             let th = std::thread::spawn(move || unsafe {
                 let hk = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), std::ptr::null_mut(), 0);
                 let hm = SetWindowsHookExW(WH_MOUSE_LL, Some(ms), std::ptr::null_mut(), 0);
@@ -218,14 +219,17 @@ mod win {
 
         fn release(&mut self) {
             if let Some((h, th)) = self.th.take() {
+                // SAFETY: h is the window created by the lock thread; a stale handle only makes the call return 0.
                 let tid = unsafe { GetWindowThreadProcessId(h as HWND, std::ptr::null_mut()) };
                 // with no window, the id is 0: use the thread id from the handle
                 let tid = if tid != 0 {
                     tid
                 } else {
                     use std::os::windows::io::AsRawHandle;
+                    // SAFETY: the raw handle belongs to th, which is still alive here.
                     unsafe { thread_id(th.as_raw_handle()) }
                 };
+                // SAFETY: posting a message to a thread id has no memory effects; an invalid id only fails.
                 unsafe {
                     PostThreadMessageW(tid, WM_APP, 0, 0);
                 }

@@ -45,7 +45,7 @@ $bin = "`"$server`" --config `"$Config`" service"
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $bin
 } else {
-    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Server' -StartupType Automatic | Out-Null
+    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Central Server' -StartupType Automatic | Out-Null
 }
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
 # firewall: only when the server listens beyond this computer
