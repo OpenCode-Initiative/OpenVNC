@@ -1,5 +1,7 @@
 # OpenVNC
 
+<a href="https://play.google.com/store/apps/details?id=org.opencode.openvnc"><img alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80"></a>
+
 Open-source, modern remote access, compatible with the whole VNC ecosystem
 (RFB 3.3/3.7/3.8, RFC 6143) and with a secure native protocol (TLS 1.3 over
 QUIC, with TCP fallback). It runs 100% on your own network: no cloud, no
@@ -135,7 +137,9 @@ macOS asks (System Settings, Privacy and Security).
 
 ### Android
 
-Install `OpenVNC-X-android.apk` (allow installation from this source when
+Get it on
+[Google Play](https://play.google.com/store/apps/details?id=org.opencode.openvnc),
+or install `OpenVNC-X-android.apk` (allow installation from this source when
 asked). The app is the same client as the desktop version, with a virtual
 mouse and the system keyboard.
 
