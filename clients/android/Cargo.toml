@@ -53,7 +53,7 @@ build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
-target_sdk_version = 34
+target_sdk_version = 36
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"

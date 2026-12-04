@@ -170,7 +170,7 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses >/dev/null || true
-          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" "ndk;$NDK_VERSION" >/dev/null
+          "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: cargo install cargo-apk --version 0.10.0 --locked
@@ -196,6 +196,23 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 1
+      - name: .aab for Google Play (needs the upload key)
+        if: env.CARGO_APK_RELEASE_KEYSTORE != ''
+        env:
+          BT_URL: https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          BT_SHA256: 675786493983787ffa11550bdb7c0715679a44e1643f3ff980a529e9c822595c
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/bundletool.jar" "$BT_URL"
+          echo "$BT_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          BUNDLETOOL="$RUNNER_TEMP/bundletool.jar" \
+            bash packaging/android/build-aab.sh "${{ needs.version.outputs.version }}" dist-play
+      - uses: actions/upload-artifact@v4
+        if: env.CARGO_APK_RELEASE_KEYSTORE != ''
+        with:
+          name: play-android
+          path: dist-play/*.aab
+          if-no-files-found: error
+          retention-days: 7
 
   ios:
     # Only runs once the iOS client and the Apple signing secrets exist.
@@ -285,3 +302,33 @@ jobs:
             gh release create "v$VER" dist/* --target "$SHA" \
               --title "OpenVNC $VER" --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
+
+  play:
+    # Sends the .aab to Google Play once the GitHub release exists. Needs the
+    # PLAY_SERVICE_ACCOUNT_JSON secret (service account invited in the Play
+    # Console with release rights); without it the step only warns.
+    needs: [version, android, publish]
+    runs-on: ubuntu-latest
+    env:
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - name: Check prerequisites
+        id: pre
+        run: |
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::warning::PLAY_SERVICE_ACCOUNT_JSON not configured: the .aab was not sent to Google Play"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.pre.outputs.ok == 'true'
+        with:
+          name: play-android
+          path: dist-play
+      - name: Upload to Google Play
+        if: steps.pre.outputs.ok == 'true'
+        run: bash ci/release/play-upload.sh dist-play/*.aab "${{ needs.version.outputs.version }}" production

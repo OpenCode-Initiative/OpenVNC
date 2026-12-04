@@ -1,0 +1,31 @@
+OpenVNC is secure, modern, open source remote access. See and control your computers from your phone, at home or at work, without relying on anyone's cloud.
+
+A NEW VNC, BUILT FOR TODAY
+• Native protocol over QUIC with TLS 1.3, falling back to TCP+TLS automatically when the network blocks UDP.
+• H.264 video when the server offers it: far less bandwidth on screens with motion.
+• Several sessions at once, in tabs.
+• Remote file explorer and file transfer.
+• Automatic reconnect when the network drops.
+
+WORKS WITH THE VNC YOU ALREADY USE
+• Connects to standard VNC servers (RFB 3.3, 3.7 and 3.8, RFC 6143), with VNC Auth and VeNCrypt.
+• Raw, CopyRect, Hextile, ZRLE and Tight (with JPEG) encodings.
+• Finds the computers on your local network.
+
+REAL SECURITY
+• TLS 1.3 with trust on first use, certificate pinning or your company's own CA.
+• Paired devices, each with its own token that can be revoked at any time.
+• Passwords kept in the Android Keystore.
+• No data collected or shared. No account, no ads, no tracking: the app only talks to the computers you choose.
+
+PERSONAL OR BUSINESS
+• Personal use: connect directly by address, IP or ID, with a password.
+• Business: sign in to a central server hosted by your company, with users, groups and per-machine permissions (view, control, files).
+• Single sign-on with OpenID Connect: Entra ID, Okta, Keycloak, Google Workspace and others. Active Directory integration.
+• Shared session with other viewers, or exclusive.
+
+BUILT FOR TOUCH
+• Virtual mouse, pinch to zoom, landscape and portrait without dropping the session.
+• Extra key bar: Ctrl, Alt, Esc, Tab, function keys and arrows.
+
+The OpenVNC server runs on Windows, Linux and macOS. Source code, servers and documentation: github.com/OpenCode-Initiative/OpenVNC (Apache 2.0 license).

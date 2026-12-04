@@ -1,0 +1,1 @@
+Improvements and fixes. What is new in each version: https://github.com/OpenCode-Initiative/OpenVNC/releases

@@ -21,6 +21,8 @@ if [ -z "${CARGO_APK_RELEASE_KEYSTORE:-}" ]; then
   echo "WARNING android: signing with the debug key ($KS)."
   export CARGO_APK_RELEASE_KEYSTORE="$KS" CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android
 fi
+# 16 KB memory pages (required by Google Play for apps targeting Android 15+)
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 cd "$ROOT/clients/android"
 cargo apk build --release
 mkdir -p "$DIST"
