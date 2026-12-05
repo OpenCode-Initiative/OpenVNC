@@ -856,6 +856,9 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// How often the capture thread checks for a viewer while nobody is connected.
+const IDLE_POLL: Duration = Duration::from_millis(100);
+
 /// Capture thread with adaptive FPS: at most `max_fps`; on each frame
 /// identical to the previous one the interval doubles (up to 250 ms), and it
 /// goes back to the minimum on the first change.
@@ -891,6 +894,14 @@ fn spawn_capture(
             let mut gen = 0u64;
             let mut interval = min;
             loop {
+                // nobody watching (only the receiver kept in Shared): do not
+                // capture, an idle host must not cost CPU. The first capture
+                // after a viewer arrives sends the current screen.
+                if tx.receiver_count() <= 1 {
+                    interval = min;
+                    std::thread::sleep(IDLE_POLL);
+                    continue;
+                }
                 let t0 = Instant::now();
                 let want = req.swap(NO_REQUEST, Ordering::Relaxed);
                 if want != NO_REQUEST {

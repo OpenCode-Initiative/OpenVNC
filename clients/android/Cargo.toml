@@ -1,8 +1,8 @@
 [package]
 name = "openvnc-android"
 description = "OpenVNC client for Android (same GUI as the desktop, with a virtual mouse)."
-# APK version (the root Cargo.toml still says 0.0.1); tracks VERSION
-version = "0.11.0"
+# APK version; tracks VERSION (the release sets it again)
+version = "1.0.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

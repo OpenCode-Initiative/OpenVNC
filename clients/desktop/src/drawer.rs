@@ -147,6 +147,21 @@ impl App {
     }
 
     fn drawer_content(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        // client version pinned to the bottom, the sections scroll above it
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.label(
+                egui::RichText::new(concat!("OpenVNC ", env!("CARGO_PKG_VERSION")))
+                    .weak()
+                    .small(),
+            );
+            ui.separator();
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                self.drawer_sections(ui, action);
+            });
+        });
+    }
+
+    fn drawer_sections(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         egui::ScrollArea::vertical()
             .id_salt("drawer_scroll")
             .auto_shrink(false)

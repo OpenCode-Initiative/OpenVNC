@@ -8,6 +8,7 @@ connection uses one.
 |---|---|
 | [OVSA-0001](OVSA-0001.md) | Legacy VNC Authentication (DES) |
 | [OVSA-0002](OVSA-0002.md) | Connection without encryption |
+| [OVSA-0003](OVSA-0003.md) | Host before 1.0.1 captures the screen while idle (deprecated) |
 
 ## Adding an advisory
 

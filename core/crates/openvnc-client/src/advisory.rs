@@ -34,6 +34,11 @@ advisory!(
     "Legacy VNC Authentication (DES)"
 );
 advisory!(UNENCRYPTED, "OVSA-0002", "Connection without encryption");
+advisory!(
+    IDLE_CAPTURE,
+    "OVSA-0003",
+    "Host before 1.0.1 captures the screen while idle"
+);
 
 /// What applies to an established connection.
 pub fn for_connection(encrypted: bool, legacy_auth: bool) -> Vec<Advisory> {
@@ -57,7 +62,7 @@ mod tests {
         assert_eq!(for_connection(false, true), [LEGACY_VNC_AUTH, UNENCRYPTED]);
         let docs =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/advisories");
-        for a in [LEGACY_VNC_AUTH, UNENCRYPTED] {
+        for a in [LEGACY_VNC_AUTH, UNENCRYPTED, IDLE_CAPTURE] {
             assert!(docs.join(format!("{}.md", a.id)).is_file(), "{}", a.id);
             assert!(a.url.ends_with(&format!("{}.md", a.id)));
         }
