@@ -21,7 +21,7 @@ RELEASE="${2:-}"
 : "${MAC_HOST:?set MAC_HOST}" "${MAC_SRC:?set MAC_SRC}" "${MAC_SCRIPT:?set MAC_SCRIPT}" "${MAC_OUT:?set MAC_OUT}"
 MAC_KEY="${MAC_KEY:-$HOME/.ssh/openvnc_mac}"
 SSH=(ssh -i "$MAC_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$MAC_HOST")
-DMG="OpenVNC-$VER-macos-x86_64.dmg"
+DMG="OpenVNC-Host-and-Viewer-$VER-macos-x86_64.dmg"
 DEST="${DEST:-$HOME/Downloads}"
 
 echo "==> sending source to $MAC_HOST:$MAC_SRC"

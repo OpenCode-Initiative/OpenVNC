@@ -364,6 +364,7 @@ mod tests {
 
     #[test]
     fn roundtrip_through_abi() {
+        // SAFETY: test of the C ABI contract: every pointer passed comes from this test or from the library and is freed once.
         unsafe {
             let mut buf = OpenvncBuffer {
                 data: std::ptr::null_mut(),

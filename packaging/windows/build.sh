@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows installer (Inno Setup). Usage: build.sh VERSION DIST
+# OpenVNC Host and Viewer installer for Windows (Inno Setup). Usage: build.sh VERSION DIST
 set -euo pipefail
 VER="$1"; DIST="$(mkdir -p "$2" && cd "$2" && pwd)"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
@@ -11,4 +11,4 @@ cargo build --release --locked -p openvnc-config -p openvnc-host -p openvnc-desk
 TGT="${CARGO_TARGET_DIR:-$ROOT/target}"
 MSYS2_ARG_CONV_EXCL="*" MSYS_NO_PATHCONV=1 "$ISCC" -Q "/DAppVersion=$VER" "/DBinDir=$(cygpath -w "$TGT/release")" "/O$(cygpath -w "$DIST")" \
   packaging/windows/openvnc.iss
-ls -la "$DIST/OpenVNC-Setup-$VER.exe"
+ls -la "$DIST/OpenVNC-Host-and-Viewer-$VER-windows-x64.exe"

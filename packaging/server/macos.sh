@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenVNC Server for macOS: universal binary and launchd service in a .dmg.
+# OpenVNC Central Server for macOS: universal binary and launchd service in a .dmg.
 # Usage: macos.sh VERSION   (SRC, OUT and ST as in packaging/macos/build-dmg.sh)
 set -euo pipefail
 V="${1:?usage: macos.sh VERSION}"
@@ -47,7 +47,7 @@ cat > "$ST/org.opencode-initiative.openvnc-server.plist" <<'P'
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 P
-D="$OUT/OpenVNC-Server-$V-macos-universal.dmg"; rm -f "$D"
-hdiutil create -volname "OpenVNC Server $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
+D="$OUT/OpenVNC-Central-Server-$V-macos-universal.dmg"; rm -f "$D"
+hdiutil create -volname "OpenVNC Central Server $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
 hdiutil verify "$D" >/dev/null
 echo "$D"

@@ -480,11 +480,13 @@ mod imp {
             }
         }
         // icon embedded in the .exe (resource 1, see build.rs)
+        // SAFETY: GetModuleHandleW(null) returns this executable's module; LoadIconW only reads the resource id.
         let res = unsafe { LoadIconW(GetModuleHandleW(null()), 1 as _) };
         if !res.is_null() {
             ICON.store(res as usize, Ordering::Relaxed);
             return res;
         }
+        // SAFETY: mask and px live for the whole call and hold N*N/8 and N*N*4 bytes, as the 1 bpp mask and 32 bpp color planes require.
         let h = unsafe {
             CreateIcon(
                 GetModuleHandleW(null()),
@@ -497,13 +499,16 @@ mod imp {
             )
         };
         if h.is_null() {
+            // SAFETY: a null instance with IDI_APPLICATION loads a stock system icon.
             return unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
         }
         ICON.store(h as usize, Ordering::Relaxed);
         h
     }
 
-    fn notify(hwnd: HWND, op: u32) {
+    /// Adds, updates or removes the icon; false if the shell refused.
+    fn notify(hwnd: HWND, op: u32) -> bool {
+        // SAFETY: NOTIFYICONDATAW is plain data, valid when zeroed; cbSize is set and tip is truncated to fit szTip (128 units, zero kept).
         unsafe {
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -514,7 +519,7 @@ mod imp {
             nid.hIcon = tray_icon();
             let tip: Vec<u16> = tooltip().encode_utf16().take(127).collect();
             nid.szTip[..tip.len()].copy_from_slice(&tip);
-            Shell_NotifyIconW(op, &nid);
+            Shell_NotifyIconW(op, &nid) != 0
         }
     }
 
@@ -522,6 +527,7 @@ mod imp {
         let f = w(&file.to_string_lossy());
         let a = w(args);
         let verb = w("open");
+        // SAFETY: every string is zero-terminated and outlives the call; null args means no parameters.
         unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -542,6 +548,7 @@ mod imp {
     fn pick_file(hwnd: HWND) -> Option<std::path::PathBuf> {
         let mut buf = vec![0u16; 32 * 1024];
         let title = w("Send file to connected clients");
+        // SAFETY: OPENFILENAMEW is plain data, valid when zeroed; lpstrFile points to buf with nMaxFile units, and buf and title outlive the call.
         unsafe {
             let mut ofn: OPENFILENAMEW = std::mem::zeroed();
             ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -561,6 +568,7 @@ mod imp {
     fn info(hwnd: HWND, text: &str) {
         let t = w(text);
         let c = w("OpenVNC");
+        // SAFETY: t and c are zero-terminated and outlive the call.
         unsafe {
             MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION);
         }
@@ -570,6 +578,7 @@ mod imp {
     pub fn notice(text: &str) {
         let t = w(text);
         let c = w("OpenVNC: notice");
+        // SAFETY: t and c are zero-terminated and outlive the call; a null owner is allowed.
         unsafe {
             MessageBoxW(
                 null_mut(),
@@ -665,12 +674,16 @@ mod imp {
                 0
             }
             WM_TIMER => {
-                notify(hwnd, NIM_MODIFY);
+                // the first NIM_ADD fails when the tray starts before the
+                // taskbar exists (logon, session switch): keep adding it
+                if !notify(hwnd, NIM_MODIFY) {
+                    notify(hwnd, NIM_ADD);
+                }
                 0
             }
             // Explorer restarted: the icon must be recreated
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-                notify(hwnd, NIM_ADD);
+                let _ = notify(hwnd, NIM_ADD);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -691,6 +704,7 @@ mod imp {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             let h = std::thread::spawn(move || {
                 if rx.recv_timeout(timeout).is_err() {
+                    // SAFETY: cap_w is zero-terminated and owned by this thread; posting to a window that already closed is harmless.
                     unsafe {
                         let wnd = FindWindowW(null(), cap_w.as_ptr());
                         if !wnd.is_null() {
@@ -704,6 +718,7 @@ mod imp {
             (tx, h)
         };
         let t = w(&text);
+        // SAFETY: t and cap_w are zero-terminated and outlive the call.
         let r = unsafe {
             MessageBoxW(
                 null_mut(),
@@ -723,6 +738,7 @@ mod imp {
     }
 
     pub fn run() -> Result<(), String> {
+        // SAFETY: Win32 window setup on this thread; WNDCLASSW is plain data, valid when zeroed, and the strings outlive the calls that use them.
         unsafe {
             let inst = GetModuleHandleW(null());
             let class = w("OpenVNCServerTray");
@@ -754,7 +770,7 @@ mod imp {
             if hwnd.is_null() {
                 return Err("CreateWindowExW failed".into());
             }
-            notify(hwnd, NIM_ADD);
+            let _ = notify(hwnd, NIM_ADD);
             SetTimer(hwnd, 1, 2000, None);
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

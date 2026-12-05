@@ -25,8 +25,11 @@
 
 use crate::config::FilesAccess;
 use crate::fsexplorer::Scope;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The process is the service's SYSTEM helper.
 static SESSION_HELPER: AtomicBool = AtomicBool::new(false);
@@ -130,21 +133,113 @@ pub fn inbound_dir(files_dir: Option<&Path>, profile: Option<&Path>, default: Pa
     }
 }
 
+/// Minimum interval between two windows opened for the same folder: a
+/// burst of dropped files opens it once.
+const REVEAL_WINDOW: Duration = Duration::from_secs(10);
+
+/// Last time each receiving folder was opened.
+static REVEALED: Mutex<Option<HashMap<PathBuf, Instant>>> = Mutex::new(None);
+
+/// Should the folder be opened now? Records the time when it says yes.
+fn reveal_due(last: &mut HashMap<PathBuf, Instant>, dir: &Path, now: Instant) -> bool {
+    last.retain(|_, t| now.duration_since(*t) < REVEAL_WINDOW);
+    if last.contains_key(dir) {
+        return false;
+    }
+    last.insert(dir.to_path_buf(), now);
+    true
+}
+
+/// Opens the folder of a received file in the logged-on user's file
+/// manager, selecting the file where the platform allows it. Debounced per
+/// folder; failures are only logged.
+pub fn reveal_received(fu: &FileUser, file: &Path) {
+    let Some(dir) = file.parent() else { return };
+    {
+        let mut g = REVEALED.lock().unwrap_or_else(|e| e.into_inner());
+        if !reveal_due(g.get_or_insert_with(HashMap::new), dir, Instant::now()) {
+            return;
+        }
+    }
+    if let Err(e) = open_file_manager(fu, file, dir) {
+        tracing::warn!("could not open the receiving folder: {e}");
+    }
+}
+
+#[cfg(windows)]
+fn open_file_manager(fu: &FileUser, file: &Path, _dir: &Path) -> Result<(), String> {
+    // explorer does not understand the `\\?\` prefix
+    let shown = file.display().to_string();
+    let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown);
+    let explorer = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("explorer.exe"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"));
+    let select = format!("/select,\"{shown}\"");
+    match fu {
+        FileUser::Process => {
+            use std::os::windows::process::CommandExt;
+            let mut child = std::process::Command::new(&explorer)
+                .raw_arg(&select)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            // reap it without blocking the connection
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+        // the helper is SYSTEM: start it on the user's desktop with the
+        // user's token
+        FileUser::Session(u) => u.spawn(&format!("\"{}\" {select}", explorer.display())),
+        FileUser::Unavailable(e) => Err(format!("files unavailable: {e}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn open_file_manager(fu: &FileUser, file: &Path, dir: &Path) -> Result<(), String> {
+    if !fu.available() {
+        return Err("files unavailable".into());
+    }
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(file);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // reap it without blocking the connection
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win {
-    use std::ffi::OsString;
+    use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use std::ptr::null_mut;
 
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
     use windows_sys::Win32::Security::{
-        DuplicateTokenEx, RevertToSelf, SecurityImpersonation, TokenImpersonation, TOKEN_DUPLICATE,
+        DuplicateTokenEx, RevertToSelf, SecurityImpersonation, TokenImpersonation, TokenPrimary,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
         TOKEN_IMPERSONATE, TOKEN_QUERY,
     };
+    use windows_sys::Win32::System::Environment::{
+        CreateEnvironmentBlock, DestroyEnvironmentBlock,
+    };
     use windows_sys::Win32::System::RemoteDesktop::WTSQueryUserToken;
-    use windows_sys::Win32::System::Threading::SetThreadToken;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessAsUserW, SetThreadToken, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
+        STARTUPINFOW,
+    };
     use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
     use crate::trayipc::{current_session, session_user_sid, token_sid};
@@ -230,6 +325,88 @@ mod win {
             }
             let _revert = Revert;
             Ok(f())
+        }
+
+        /// Starts `cmdline` as the user on `winsta0\default` of their
+        /// session, without waiting for it.
+        pub fn spawn(&self, cmdline: &str) -> Result<(), String> {
+            if session_user_sid(self.session).as_deref() != Some(self.sid.as_str()) {
+                return Err("the session user changed".into());
+            }
+            let mut primary: HANDLE = null_mut();
+            // SAFETY: valid token (opened with TOKEN_DUPLICATE); valid
+            // output; closed by Owned.
+            if unsafe {
+                DuplicateTokenEx(
+                    self.token.0,
+                    TOKEN_ASSIGN_PRIMARY
+                        | TOKEN_DUPLICATE
+                        | TOKEN_QUERY
+                        | TOKEN_IMPERSONATE
+                        | TOKEN_ADJUST_DEFAULT
+                        | TOKEN_ADJUST_SESSIONID,
+                    std::ptr::null(),
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    &mut primary,
+                )
+            } == 0
+            {
+                // SAFETY: no preconditions.
+                let e = unsafe { GetLastError() };
+                return Err(format!("DuplicateTokenEx (primary) failed (error {e})"));
+            }
+            let primary = Owned(primary);
+            let mut env: *mut c_void = null_mut();
+            // SAFETY: valid token; valid output; freed below.
+            let has_env = unsafe { CreateEnvironmentBlock(&mut env, primary.0, 0) } != 0;
+            let mut cmd: Vec<u16> = cmdline.encode_utf16().chain(Some(0)).collect();
+            let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain(Some(0)).collect();
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: desktop.as_mut_ptr(),
+                // SAFETY: STARTUPINFOW is POD; zero is valid for the other fields.
+                ..unsafe { std::mem::zeroed() }
+            };
+            // SAFETY: POD struct filled in by the API.
+            let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the user's primary token; `cmd`, `desktop` and `env`
+            // live until the return; no handle inheritance.
+            let ok = unsafe {
+                CreateProcessAsUserW(
+                    primary.0,
+                    std::ptr::null(),
+                    cmd.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    if has_env {
+                        CREATE_UNICODE_ENVIRONMENT
+                    } else {
+                        0
+                    },
+                    if has_env {
+                        env as *const c_void
+                    } else {
+                        std::ptr::null()
+                    },
+                    std::ptr::null(),
+                    &si,
+                    &mut pi,
+                )
+            };
+            // SAFETY: no preconditions.
+            let e = unsafe { GetLastError() };
+            if has_env {
+                // SAFETY: block created by CreateEnvironmentBlock; once.
+                unsafe { DestroyEnvironmentBlock(env) };
+            }
+            if ok == 0 {
+                return Err(format!("CreateProcessAsUserW failed (error {e})"));
+            }
+            drop(Owned(pi.hThread));
+            drop(Owned(pi.hProcess));
+            Ok(())
         }
     }
 
@@ -344,5 +521,23 @@ mod tests {
         let custom = Path::new(r"E:\Received");
         assert_eq!(inbound_dir(Some(custom), Some(prof), def.clone()), custom);
         assert_eq!(inbound_dir(None, None, def.clone()), def);
+    }
+
+    #[test]
+    fn a_burst_opens_the_folder_once() {
+        let mut last = HashMap::new();
+        let t0 = Instant::now();
+        let a = Path::new("/home/ana/Downloads/OpenVNC");
+        let b = Path::new("/srv/inbox");
+        assert!(reveal_due(&mut last, a, t0));
+        assert!(!reveal_due(&mut last, a, t0 + Duration::from_secs(2)));
+        // another folder is independent
+        assert!(reveal_due(&mut last, b, t0 + Duration::from_secs(3)));
+        // after the window, it opens again
+        assert!(reveal_due(
+            &mut last,
+            a,
+            t0 + REVEAL_WINDOW + Duration::from_secs(1)
+        ));
     }
 }

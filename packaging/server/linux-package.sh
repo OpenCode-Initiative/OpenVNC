@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs inside the build container: OpenVNC Server .tar.gz and .deb in /out.
+# Runs inside the build container: OpenVNC Central Server .tar.gz and .deb in /out.
 set -euo pipefail
 : "${VER:?}"
 mkdir -p /out
@@ -7,7 +7,7 @@ cd /work
 cargo build --release --locked -p openvnc-server
 BIN="$CARGO_TARGET_DIR/release/openvnc-server"
 
-T="openvnc-server-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
+T="OpenVNC-Central-Server-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
 install -m755 "$BIN" "/tmp/$T/"
 cp LICENSE* packaging/server/openvnc-server.service "/tmp/$T/"
 tar -C /tmp -czf "/out/$T.tar.gz" "$T"
@@ -55,4 +55,4 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
 fi
 C
 chmod 755 "$P/DEBIAN/postinst" "$P/DEBIAN/prerm"
-dpkg-deb --root-owner-group --build "$P" "/out/openvnc-server_${VER}_amd64.deb"
+dpkg-deb --root-owner-group --build "$P" "/out/OpenVNC-Central-Server-${VER}-linux-amd64.deb"

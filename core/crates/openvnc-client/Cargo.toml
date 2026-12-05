@@ -20,11 +20,22 @@ tracing.workspace = true
 sha2.workspace = true
 openvnc-security.workspace = true
 openvnc-codecs = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+ironrdp-connector = { version = "0.12", optional = true }
+ironrdp-session = { version = "0.13", optional = true }
+ironrdp-input = { version = "0.9", optional = true }
+ironrdp-pdu = { version = "0.11", optional = true }
+ironrdp-graphics = { version = "0.11", optional = true }
+ironrdp-tokio = { version = "0.12", optional = true, features = ["reqwest", "reqwest-rustls-ring"] }
+x509-cert = { version = "0.2", optional = true, default-features = false, features = ["std"] }
 
 [features]
 default = ["h264"]
 # H.264 video decoding in the native protocol (builds Cisco's openh264)
 h264 = ["dep:openvnc-codecs", "openvnc-codecs/h264"]
+# RDP client (IronRDP). Off by default: it needs Rust 1.94 or newer (ADR 0002).
+rdp = ["dep:ironrdp-connector", "dep:ironrdp-session", "dep:ironrdp-input", "dep:ironrdp-pdu", "dep:ironrdp-graphics", "dep:ironrdp-tokio", "dep:x509-cert", "dep:rustls", "dep:tokio-rustls"]
 
 [lints]
 workspace = true

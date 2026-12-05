@@ -53,6 +53,20 @@ Current version: see [VERSION](VERSION) and the
 - SSO with OpenID Connect (device code flow) and tickets from the central
   server.
 
+**Other protocols (preview)** ([ADR 0002](docs/adr/0002-multiprotocol-client.md))
+
+OpenVNC is growing into a single viewer for every kind of remote connection.
+
+- RDP (Windows Remote Desktop) in the desktop viewer: tick "Remote Desktop
+  (RDP)" on the connection screen (or use port 3389), then type the Windows
+  user (`user` or `DOMAIN\user`) and password. Pure Rust (IronRDP), always
+  with NLA, and the server certificate goes through the same pin and
+  `known_hosts` trust as the rest of OpenVNC. Screen, keyboard and mouse
+  only for now (no clipboard, sound or resize yet); not yet on Android.
+  Building it needs Rust 1.94 (`rdp` feature of `openvnc-client`).
+- Planned: SFTP/SCP, FTP/FTPS and SMB file sessions (see
+  [docs/ROADMAP.md](docs/ROADMAP.md)).
+
 **Security**
 
 - TLS 1.3 everywhere it is enabled, with certificate pinning (`--pin`), trust
@@ -104,7 +118,7 @@ Download the package for your platform from the
 
 ### Windows
 
-Run `OpenVNC-Setup-X.exe` (requires administrator rights). The installer:
+Run `OpenVNC-Host-and-Viewer-X-windows-x64.exe` (requires administrator rights). The installer:
 
 - copies `openvnc-desktop.exe`, `openvnc.exe`, `openvnc-host.exe` and
   `openvnc-config.exe` to `C:\Program Files\OpenVNC`;
@@ -119,19 +133,22 @@ Uninstalling stops and removes the service and the firewall rules.
 
 ### Linux
 
-- Debian and Ubuntu: `sudo apt install ./openvnc_X_amd64.deb`
-- Any distribution: extract `openvnc-X-linux-x86_64.tar.gz`, or run the
+- Debian and Ubuntu: `sudo apt install ./OpenVNC-Host-and-Viewer-X-linux-amd64.deb`
+- Any distribution: extract `OpenVNC-Host-and-Viewer-X-linux-x86_64.tar.gz`, or run the
   AppImage.
 
 The packages install `openvnc-desktop`, `openvnc-host` and `openvnc-config`
 in `/usr/bin` with desktop entries. The server is not started automatically on
 Linux: run it from your session or from a service manager (see
 [Running the server](#running-the-server)). Screen capture supports X11 (with
-MIT-SHM) and Wayland (through the desktop portal and PipeWire).
+MIT-SHM) and Wayland (through the desktop portal and PipeWire). Wayland
+capture and input through the portal on GNOME and KDE have not been verified
+on a real desktop yet (see
+[TD-003](docs/technical-debt/platform/TD-003-wayland-portal-real-frames.md)).
 
 ### macOS
 
-Open `OpenVNC-X-macos-x86_64.dmg` and drag the apps to Applications. Grant
+Open `OpenVNC-Host-and-Viewer-X-macos-x86_64.dmg` and drag the apps to Applications. Grant
 **Screen Recording** and **Accessibility** permissions to the server when
 macOS asks (System Settings, Privacy and Security).
 
@@ -148,7 +165,7 @@ mouse and the system keyboard.
 1. On the machine to be accessed, open **OpenVNC Config** and finish the
    wizard: set a remote access password, an administration password, the
    allowed networks and whether the local user must approve each connection.
-2. On the other machine, open **OpenVNC Client**, type the address (for
+2. On the other machine, open **OpenVNC Viewer Client**, type the address (for
    example `10.0.0.5`) and the password, and click **Connect**.
 3. On the first TLS connection the client shows the server certificate
    fingerprint. Compare it with the one shown on the server
@@ -401,6 +418,7 @@ Fuzzing: `cd fuzz && cargo +nightly fuzz run rfb_feed` (targets `rfb_feed`,
 | [docs/compatibility.md](docs/compatibility.md) | Tested VNC servers and viewers |
 | [docs/architecture.md](docs/architecture.md), [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture |
 | [docs/protocol-rfb.md](docs/protocol-rfb.md), [docs/protocol-native.md](docs/protocol-native.md), [PROTOCOL.md](PROTOCOL.md) | Protocols |
+| [docs/adr/](docs/adr/) | Architecture decisions, including multiprotocol support (ADR 0002) |
 | [docs/abi/c-api.md](docs/abi/c-api.md) | C ABI for other languages |
 | [docs/ROADMAP.md](docs/ROADMAP.md), [PLAN.md](PLAN.md) | Roadmap |
 

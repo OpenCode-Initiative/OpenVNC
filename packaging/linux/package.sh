@@ -9,7 +9,7 @@ R="$CARGO_TARGET_DIR/release"
 BINS="openvnc-desktop openvnc-host openvnc-config"
 
 # .tar.gz
-T="openvnc-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
+T="OpenVNC-Host-and-Viewer-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
 for b in $BINS; do install -m755 "$R/$b" "/tmp/$T/"; done
 cp LICENSE* README* "/tmp/$T/" 2>/dev/null || true
 tar -C /tmp -czf "/out/$T.tar.gz" "$T"
@@ -27,7 +27,7 @@ Icon=openvnc
 Categories=Network;RemoteAccess;
 D
 }
-desk openvnc-desktop "OpenVNC"
+desk openvnc-desktop "OpenVNC Viewer Client"
 desk openvnc-config "OpenVNC Config"
 cat > "$P/DEBIAN/control" <<C
 Package: openvnc
@@ -38,10 +38,10 @@ Architecture: amd64
 Maintainer: OpenCode Initiative
 Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, debconf | debconf-2.0
 Description: OpenVNC, VNC-compatible remote access
- OpenVNC client, server and configuration tool.
+ OpenVNC Host and Viewer: the viewer, the host and the configuration tool.
 C
 cp packaging/linux/deb/templates packaging/linux/deb/config packaging/linux/deb/postinst \
   packaging/linux/deb/postrm "$P/DEBIAN/"
 chmod 644 "$P/DEBIAN/templates"
 chmod 755 "$P/DEBIAN/config" "$P/DEBIAN/postinst" "$P/DEBIAN/postrm"
-dpkg-deb --root-owner-group --build "$P" "/out/openvnc_${VER}_amd64.deb"
+dpkg-deb --root-owner-group --build "$P" "/out/OpenVNC-Host-and-Viewer-${VER}-linux-amd64.deb"

@@ -452,6 +452,8 @@ struct App {
     game_page: bool,
     // files
     f_recv: bool,
+    /// Open the receive folder when files arrive.
+    f_open: bool,
     f_send: bool,
     f_dir: String,
     /// Explorer scope: "home", "folders" or "all".
@@ -544,6 +546,7 @@ impl App {
             confirm_game: false,
             game_page: false,
             f_recv: get_bool(&table, "files_receive", true),
+            f_open: get_bool(&table, "open_received_folder", true),
             f_send: get_bool(&table, "files_send", true),
             f_dir: get_str(&table, "files_dir").unwrap_or_default(),
             f_roots: load_roots(&table),
@@ -740,6 +743,7 @@ impl App {
         t.remove("ask_before_accept");
         t.insert("allow_attended".into(), self.ask.into());
         t.insert("files_receive".into(), self.f_recv.into());
+        t.insert("open_received_folder".into(), self.f_open.into());
         t.insert("files_send".into(), self.f_send.into());
         let name: String = self
             .computer_name
@@ -1344,6 +1348,20 @@ impl App {
                      Each one is saved only after someone here accepts it, arrives in the folder \
                      below with its integrity verified, and nothing runs on its own.",
                     |ui| ui.checkbox(&mut self.f_recv, "Receive files sent by clients"),
+                );
+                with_tip(
+                    ui,
+                    "When a file arrives, opens the receive folder in Explorer with the \
+                     file selected. Several files at once open it only once.",
+                    |ui| {
+                        ui.add_enabled(
+                            self.f_recv,
+                            egui::Checkbox::new(
+                                &mut self.f_open,
+                                "Open the folder when files arrive",
+                            ),
+                        )
+                    },
                 );
                 with_tip(
                     ui,
@@ -2104,6 +2122,7 @@ mod tests {
             ask: false,
             autostart: true,
             f_recv: true,
+            f_open: true,
             f_send: true,
             f_dir: String::new(),
             f_access: "home".into(),

@@ -22,6 +22,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod advisory;
 pub mod files;
 pub mod native;
+#[cfg(feature = "rdp")]
+pub mod rdp;
 
 /// Connection options.
 #[derive(Debug, Clone)]
@@ -218,6 +220,39 @@ impl Session {
             frame: frame.clone(),
         };
         rt.spawn(run(opts, cmd_rx, ctx));
+        Session {
+            cmd: cmd_tx,
+            events: ev_rx,
+            frame,
+        }
+    }
+
+    /// Session over RDP (IronRDP), with the same events and shared frame.
+    /// Does not reconnect. Needs the `rdp` feature (ADR 0002).
+    #[cfg(feature = "rdp")]
+    pub fn spawn_rdp(
+        rt: &tokio::runtime::Handle,
+        opts: rdp::RdpOptions,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Session {
+        let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let frame = Arc::new(Mutex::new(SharedFrame::default()));
+        let ctx = Ctx {
+            ev: ev_tx,
+            notify,
+            frame: frame.clone(),
+        };
+        rt.spawn(async move {
+            let reason = match rdp::run_rdp(opts, cmd_rx, &ctx).await {
+                Ok(()) => "closed".to_string(),
+                Err(e) => e.to_string(),
+            };
+            ctx.emit(SessionEvent::Disconnected {
+                reason,
+                retrying: false,
+            });
+        });
         Session {
             cmd: cmd_tx,
             events: ev_rx,

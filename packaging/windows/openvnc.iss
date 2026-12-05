@@ -1,4 +1,4 @@
-; OpenVNC installer for Windows (Inno Setup 6).
+; OpenVNC Host and Viewer installer for Windows (Inno Setup 6).
 ;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.11.0 openvnc.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
@@ -9,7 +9,7 @@
 
 [Setup]
 AppId={{6F1D2C3B-8A4E-4C5D-9B7A-0E1F2A3B4C5D}
-AppName=OpenVNC
+AppName=OpenVNC Host and Viewer
 AppVersion={#AppVersion}
 AppPublisher=OpenCode Initiative
 DefaultDirName={autopf}\OpenVNC
@@ -17,7 +17,7 @@ DefaultGroupName=OpenVNC
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=OpenVNC-Setup-{#AppVersion}
+OutputBaseFilename=OpenVNC-Host-and-Viewer-{#AppVersion}-windows-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -31,6 +31,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; the host was called openvnc-server.exe up to 0.x
 Type: files; Name: "{app}\openvnc-server.exe"
+; the viewer shortcut was "OpenVNC Client" up to 1.1
+Type: files; Name: "{group}\OpenVNC Client.lnk"
+Type: files; Name: "{autodesktop}\OpenVNC Client.lnk"
 
 [Files]
 Source: "{#BinDir}\openvnc-host.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -40,10 +43,10 @@ Source: "{#BinDir}\openvnc-config.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"
+Name: "{group}\OpenVNC Viewer Client"; Filename: "{app}\openvnc-desktop.exe"
 Name: "{group}\OpenVNC Config"; Filename: "{app}\openvnc-config.exe"
 Name: "{group}\Uninstall OpenVNC"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\OpenVNC Client"; Filename: "{app}\openvnc-desktop.exe"; Tasks: desktopicon
+Name: "{autodesktop}\OpenVNC Viewer Client"; Filename: "{app}\openvnc-desktop.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

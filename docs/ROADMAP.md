@@ -153,6 +153,94 @@ group is rejected.
 - [ ] **P2** LGPD documentation: notice to the machine's user, audit retention, legal basis.
 - [ ] **P2** Step-by-step deployment guide (AD, SPN, internal CA, VPN, GPO) with an automated test lab (Samba AD in a container in CI).
 
+## Phase 8: code health and hardening
+
+Findings from the codebase review of 2026-12-02 (about 49k lines of Rust).
+
+### Unsafe code audit
+
+About 275 `unsafe` occurrences, concentrated in Windows integration code.
+
+- [x] **P1** Audit `servers/central/src/negotiate.rs` (47 occurrences, SSPI/Kerberos), starting with the manual `unsafe impl Send` and `unsafe impl Sync for Acceptor`: document why they are sound or remove them. (already documented: SSPI credential handles are safe to share between threads)
+- [x] **P1** Audit `core/crates/openvnc-security/src/negotiate.rs` (32), `servers/reference/src/trayipc.rs` (39) and `servers/reference/src/winsvc.rs` (30). (every block already had a `SAFETY` comment)
+- [x] **P2** Audit the capture code in `core/crates/openvnc-platform` (`windesk.rs`, `dxgi.rs`, `windows.rs`) and `servers/reference/src/userctx.rs`. (already documented; the 18 undocumented blocks were in `tray.rs`, `inputlock.rs`, `main.rs` of the host and an FFI test, now documented)
+- [x] **P2** Every `unsafe` block carries a `// SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks` (workspace lint).
+
+### Panics on untrusted input
+
+- [x] **P1** Check `unwrap()` outside tests on paths that handle network or external data in `core/crates/openvnc-security/src/oidc.rs` and `core/crates/openvnc-rfb/src/server.rs`. (no risk found: every `unwrap()` in `server.rs` is in tests; in `oidc.rs` they are `Some(..).unwrap()`, mutex locks and one guarded `expect`)
+- [ ] **P2** Enable `clippy::unwrap_used` for non-test code in the core crates.
+
+### Large files
+
+These files are hard to review and cause merge conflicts when several people work in parallel. Split them by responsibility, without behavior changes.
+
+- [ ] **P2** `clients/desktop/src/main.rs` (about 3100 lines).
+- [ ] **P2** `servers/reference/src/main.rs` (about 2450 lines).
+- [ ] **P2** `servers/config-app/src/main.rs` (about 2050 lines).
+- [ ] **P2** `servers/central/src/api.rs` (about 1600 lines).
+
+### Fuzzing and protocol freeze
+
+- [ ] **P1** Native protocol 1.0 is frozen (`e630563`): confirm that frozen vector tests cover every message and capability before a public release, since any mistake is now permanent (ADR 0001).
+- [ ] **P2** New `cargo-fuzz` targets for the security negotiation (VeNCrypt, SPNEGO) and for the central server API parsers.
+
+### Documentation consistency
+
+- [x] **P2** While TD-003 (Wayland) and TD-009 (TightVNC black image) are open, state these limitations in the README and in `docs/compatibility.md`. (TightVNC was already in `docs/compatibility.md`; Wayland caveat added to the README)
+
+## Phase 9: multiprotocol client (single viewer)
+
+Goal: the client becomes the single place for all of a user's remote
+connections: remote screens (VNC, native, RDP), files (native, SFTP/SCP, FTP,
+SMB) and, later, terminals (SSH). The host and the native protocol do not
+change; for third-party protocols we are only a client, so ADR 0001 is not
+affected.
+
+### Architecture
+
+- [x] **P1** ADR `docs/adr/0002-multiprotocol-client.md`: protocol families, interfaces, credential storage and naming. (Naming is still open.)
+- [ ] **P1** Extract a protocol-agnostic `DisplaySession` interface from `openvnc-client` (`Session`, `Command`, `SessionEvent` in `core/crates/openvnc-client/src/lib.rs`): frame, input, clipboard, audio, resize. Refactor only, no new feature.
+- [ ] **P1** Promote the desktop explorer's `FsClient` (`clients/desktop/src/explorer.rs`) to a shared `FileSession` interface, so the same explorer works for every file protocol.
+- [ ] **P2** Connection catalog with a protocol field (protocol, host, credential, initial folder) and a shared credential vault backed by the system keychain.
+- [ ] **P2** Extend `advisory.rs` with per-protocol warnings (FTP and Telnet without encryption, RDP without NLA, SMB1).
+
+### Remote screen
+
+- [x] **P1** RDP through [IronRDP](https://github.com/Devolutions/IronRDP) (Rust, MIT/Apache-2.0, tokio and rustls): `Session::spawn_rdp` in `openvnc-client` behind the `rdp` feature (`core/crates/openvnc-client/src/rdp.rs`), with NLA/CredSSP, certificate pin/TOFU, screen, keyboard and mouse. Not yet tested against a real server.
+- [x] **P1** RDP in the desktop viewer: "Remote Desktop (RDP)" option (also chosen by port 3389) and a Windows user field (`DOMAIN\user`), calling `Session::spawn_rdp`; `rdp` feature on by default in `openvnc-desktop`, off in `openvnc-android`. Not yet tested against a real server.
+- [ ] **P2** RDP clipboard (cliprdr), audio (rdpsnd), dynamic resize (displaycontrol), Kerberos with the session account (reusing Phase 2).
+- [ ] **P2** Evaluate IronRDP maturity for H.264 (AVC444), RemoteApp and RD Gateway before promising them.
+- [ ] **P3** Do not use FreeRDP (C, needs FFI and more unsafe code) unless IronRDP proves insufficient.
+
+### Files
+
+- [ ] **P2** SFTP and SCP with `russh` and `russh-sftp`.
+- [ ] **P2** FTP and FTPS with `suppaftp` (plain FTP flagged as insecure).
+- [ ] **P3** SMB: no mature pure Rust client yet; evaluate newer crates (`smb`/`smb-rs`). Do not link `libsmbclient` (GPL) into the Apache-2.0 code.
+
+### Terminal
+
+- [ ] **P3** `TerminalSession` interface with SSH (`russh`), reusing credentials and the catalog.
+
+### Risks
+
+- The name "OpenVNC" for a client that also speaks RDP, SFTP and SMB: decide early whether the client gets its own product name.
+- Each protocol brings its own security surface and dependencies: every new protocol needs fuzzing of its parsers and a `cargo deny` license check.
+
+## Phase 10: game controllers over the network (game mode)
+
+Goal: someone plays on a friend's computer with their own Xbox or PlayStation
+controller, and the game sees a real controller on the remote machine.
+
+- [ ] **P1** ADR: new native protocol capability `gamepad` (announced by both sides, ADR 0001): messages for connect/disconnect of a pad, a full state report (buttons as a bitmask, sticks and triggers) and rumble back from the host. Frozen vector tests. Never over RFB.
+- [ ] **P1** Client: read controllers with [`gilrs`](https://crates.io/crates/gilrs) (Rust, MIT/Apache-2.0; XInput, DualShock/DualSense, SDL mappings) and send state only on change, at up to 250 Hz, on an unreliable QUIC datagram (falls back to the stream on TCP).
+- [ ] **P1** Host on Windows: virtual Xbox 360 or DualShock 4 pad through ViGEmBus (the driver is retired upstream; evaluate a maintained fork or a signed driver of our own before shipping). Host on Linux: `uinput` virtual pad.
+- [ ] **P2** Up to 4 pads per session (couch co-op), per-pad slot shown in the HUD; rumble and DualSense lights back to the client.
+- [ ] **P2** Permission: controllers count as `control`; the host can turn them off in OpenVNC Config next to "Game mode (beta)".
+- [ ] **P2** Android client: Bluetooth controllers through the same `gilrs` path.
+- [ ] **P3** Latency budget for play: low-latency capture/encode profile in game mode (H.264/HEVC hardware encode is a separate item).
+
 ## Suggested order
 
 1. Phase 0 (stabilize and release v0.8.2).
@@ -160,6 +248,8 @@ group is rejected.
 3. Phase 2 (Kerberos on the central server, then the Windows client, then Linux and macOS).
 4. Web panel and central server package (Phases 4 and 5), which unblock the pilot at a company.
 5. The rest of Phases 4 to 7 according to feedback from the pilot.
+6. Phase 8 P1 items (unsafe audit, panics on untrusted input, native protocol vector coverage) before the enterprise v1.0; the rest of Phase 8 opportunistically.
+7. Phase 9: ADR and interface extraction first, then RDP, then SFTP/SCP and FTP, SMB last.
 
 "Enterprise pilot" milestone: Phases 0, 1 and 2 (Windows) complete, plus the
 Windows service, `require_central`, the installer firewall rule and the central server package.

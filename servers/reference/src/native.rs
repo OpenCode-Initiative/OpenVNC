@@ -880,6 +880,9 @@ async fn session(
                             let path = f.path.display().to_string();
                             tracing::info!(%peer, "file received: {path}");
                             sh.audit.record("file_received", &[("peer", peer), ("path", &path), ("size", &f.size.to_string())]);
+                            if sh.cfg.open_received_folder {
+                                crate::userctx::reveal_received(&file_user, &f.path);
+                            }
                         }
                         Err(e) => tracing::warn!(%peer, "file {id} discarded: {e}"),
                     }

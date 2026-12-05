@@ -246,7 +246,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.heading("Activity log");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button("Close").clicked();
+                    close = super::theme::close_button(ui, "Back to the connection screen");
                 });
             });
             settings_ui(ui, &mut self.logs);

@@ -1,0 +1,30 @@
+[package]
+name = "openvnc-netfs"
+description = "File transfer over other protocols (FTP/FTPS, SCP/SFTP, SMB3) and mapping network drives."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+# --- ftp (owned by the ftp backend) ---
+suppaftp = { version = "13.1", default-features = false, features = ["rustls-ring"] }
+webpki-roots.workspace = true
+# --- ssh (owned by the ssh backend) ---
+russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
+russh-sftp = "4.0"
+tokio = { workspace = true }
+# --- smb (owned by the smb backend) ---
+# Unconditional on purpose: a `[target.'cfg(windows)'.dependencies]` header here
+# would capture the sections below. windows-sys builds (empty) on other targets.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_WNet"] }
+# --- mount (owned by the mount module) ---
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_WNet", "Win32_Storage_FileSystem"] }
+
+[lints]
+workspace = true

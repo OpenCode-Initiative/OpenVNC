@@ -5,8 +5,8 @@ distribution tool. Two programs can be configured:
 
 | Program | What it is | Installer | Command |
 |---|---|---|---|
-| OpenVNC Host | shares this computer's screen | `OpenVNC-Setup-<version>.exe` | `openvnc-host setup` |
-| OpenVNC Server | management: users, machines, permissions | `OpenVNC-Server-Setup-<version>.exe` | `openvnc-server setup` |
+| OpenVNC Host and Viewer | shares this computer's screen | `OpenVNC-Host-and-Viewer-<version>-windows-x64.exe` | `openvnc-host setup` |
+| OpenVNC Central Server | management: users, machines, permissions | `OpenVNC-Central-Server-<version>-windows-x64.exe` | `openvnc-server setup` |
 
 `setup` only changes what you pass, so it can be run again. It validates the
 whole configuration before writing it.
@@ -38,11 +38,11 @@ Values cannot contain `"` or end with `\`. A `-q` switch does not exist in the
 installers; use `/VERYSILENT`.
 
 ```bat
-OpenVNC-Setup-0.11.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+OpenVNC-Host-and-Viewer-1.0.0-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
   /RCNETWORKS=192.168.1.0/24,10.2.0.0/24 /PASSWORDFILE=C:\deploy\remote.txt ^
   /ADMINPASSWORDFILE=C:\deploy\admin.txt /LOGDAYS=30
 
-OpenVNC-Server-Setup-0.11.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+OpenVNC-Central-Server-1.0.0-windows-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
   /LISTEN=0.0.0.0:5899 /URL=https://vnc.corp.local:5899 /RCNETWORKS=10.0.0.0/8 ^
   /ADMINUSER=root /ADMINPASSWORDFILE=C:\deploy\server-admin.txt
 ```

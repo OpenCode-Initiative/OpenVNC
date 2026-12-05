@@ -4,6 +4,13 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # rsa (Marvin attack, no fixed release yet): pulled in by IronRDP
+    # (picky/sspi) for CredSSP. The client only encrypts and verifies with
+    # the server's public key there; the timing leak needs repeated private
+    # key decryptions observed by an attacker. Remove once rsa ships a fix.
+    { id = "RUSTSEC-2023-0071", reason = "rsa: no fix released; client side public key use only (IronRDP CredSSP)" },
+]
 
 [licenses]
 version = 2

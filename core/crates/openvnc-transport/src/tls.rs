@@ -191,9 +191,21 @@ impl ClientTls {
         host_key: &str,
         alpn: &[&[u8]],
     ) -> Result<(Arc<rustls::ClientConfig>, Observed)> {
+        self.rustls_config_with_versions(host_key, alpn, &[&rustls::version::TLS13])
+    }
+
+    /// Same as [`Self::rustls_config`], with the TLS versions given by the
+    /// caller. Only for foreign protocols whose servers may not speak TLS 1.3
+    /// (RDP); the native protocol and VeNCrypt always use TLS 1.3 only.
+    pub fn rustls_config_with_versions(
+        &self,
+        host_key: &str,
+        alpn: &[&[u8]],
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> Result<(Arc<rustls::ClientConfig>, Observed)> {
         let observed = Observed::default();
         let builder = rustls::ClientConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
+            .with_protocol_versions(versions)
             .map_err(tls_err)?;
         let mut cfg = match &self.trust {
             Trust::WebPki { extra_roots } => {
