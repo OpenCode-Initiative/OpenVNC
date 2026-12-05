@@ -13,6 +13,10 @@ O="${OLD//./\.}"
 sed -E -e "s/^version = \"$O\"/version = \"$NEW\"/" \
   -e "/path = \"core\/crates\//s/version = \"$O\"/version = \"$NEW\"/" Cargo.toml > Cargo.toml.new
 mv Cargo.toml.new Cargo.toml
+# the APK crate keeps a literal version (cargo-apk reads it for versionName)
+A=clients/android/Cargo.toml
+sed -E "s/^version = \"$O\"/version = \"$NEW\"/" "$A" > "$A.new"
+mv "$A.new" "$A"
 # lock entries of the crates that follow the workspace version
 awk -v old="version = \"$OLD\"" -v new="version = \"$NEW\"" '
   /^name = / { ours = ($0 ~ /^name = "openvnc-/) }
