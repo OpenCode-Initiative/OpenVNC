@@ -477,7 +477,12 @@ impl NetFiles {
             save = ui.button("Save").clicked();
         });
         if !self.msg.is_empty() {
-            ui.label(egui::RichText::new(&self.msg).weak());
+            // Only "Saved as" is good news; everything else needs action.
+            if self.msg.starts_with("Saved as ") {
+                ui.label(egui::RichText::new(&self.msg).weak());
+            } else {
+                ui.colored_label(ORANGE, &self.msg);
+            }
         }
         if !(connect || map || save) {
             return;
@@ -1184,7 +1189,12 @@ impl Browser {
             acts.push((remote, Act::Go(p.edit.trim().to_string())));
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New folder").clicked() {
+            // Nothing to create a folder in until the server listed one.
+            let can_mkdir = !remote || !p.path.is_empty();
+            if ui
+                .add_enabled(can_mkdir, egui::Button::new("New folder"))
+                .clicked()
+            {
                 acts.push((remote, Act::Mkdir));
             }
             let sel = p.selected.clone();

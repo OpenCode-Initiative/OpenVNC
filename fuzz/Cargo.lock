@@ -453,7 +453,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openvnc-codecs"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "jpeg-decoder",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "thiserror",
  "tracing",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-framebuffer"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "openvnc-core",
 ]
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-protocol"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "openvnc-core",
  "tokio",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-rfb"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "openvnc-codecs",
  "openvnc-core",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-security"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "base64",
