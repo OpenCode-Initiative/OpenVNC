@@ -1,4 +1,4 @@
-# Post-install configuration of OpenVNC Server (management) on Windows.
+# Post-install configuration of OpenVNC CentralServer (corporate gateway) on Windows.
 #   windows-setup.ps1 -Install -Dir <install folder>
 #   windows-setup.ps1 -Uninstall
 param(
@@ -31,7 +31,7 @@ icacls $Data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(C
 $server = Join-Path $Dir 'openvnc-server.exe'
 if (-not (Test-Path $Config)) {
     $text = @"
-# OpenVNC Server. Only this computer can reach it by default.
+# OpenVNC CentralServer. Only this computer can reach it by default.
 listen = "127.0.0.1:5899"
 issuer = "https://127.0.0.1:5899"
 state_dir = 'state'
@@ -45,7 +45,7 @@ $bin = "`"$server`" --config `"$Config`" service"
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
     Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$Svc" -Name ImagePath -Value $bin
 } else {
-    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC Central Server' -StartupType Automatic | Out-Null
+    New-Service -Name $Svc -BinaryPathName $bin -DisplayName 'OpenVNC CentralServer' -StartupType Automatic | Out-Null
 }
 sc.exe failure $Svc reset= 86400 actions= restart/5000/restart/30000/restart/60000 | Out-Null
 # firewall: only when the server listens beyond this computer

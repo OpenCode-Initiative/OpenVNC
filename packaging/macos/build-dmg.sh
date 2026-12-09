@@ -23,7 +23,7 @@ if [ "${UNIVERSAL:-}" = 1 ]; then
     lipo -create "$TGT/aarch64-apple-darwin/release/$b" "$TGT/x86_64-apple-darwin/release/$b" -output "$R/$b"
   done
 else
-  ARCH=x86_64
+  source "$SRC/packaging/arch.sh"; ARCH="$(pkg_arch)"
   cargo build --release "${PKGS[@]}"
   R="$TGT/release"
 fi
@@ -45,7 +45,7 @@ mk() { # app_name binary id
 <key>CFBundleIconFile</key><string>openvnc</string><key>CFBundleName</key><string>$1</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$V</string><key>CFBundleVersion</key><string>$V</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string><key>NSHighResolutionCapable</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>OpenVNC Server needs to capture the screen in order to share it.</string>
+<key>NSScreenCaptureUsageDescription</key><string>OpenVNC Host needs to capture the screen in order to share it.</string>
 <key>NSLocalNetworkUsageDescription</key><string>OpenVNC uses the local network to find computers and to connect to them.</string>
 <key>NSAppleEventsUsageDescription</key><string>OpenVNC needs to control the keyboard and mouse remotely.</string>
 </dict></plist>
@@ -57,7 +57,7 @@ mk "OpenVNC Host" openvnc-host host
 mk "OpenVNC Config" openvnc-config config
 rm -f "$ST/openvnc.icns"
 ln -s /Applications "$ST/Applications"
-D="$OUT/OpenVNC-Host-and-Viewer-$V-macos-$ARCH.dmg"; rm -f "$D"
-hdiutil create -volname "OpenVNC Host and Viewer $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
+D="$OUT/OpenVNC-$V-macos-$ARCH.dmg"; rm -f "$D"
+hdiutil create -volname "OpenVNC $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
 hdiutil verify "$D" >/dev/null
 echo "$D"
