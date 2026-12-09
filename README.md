@@ -333,6 +333,8 @@ max_clients = 2
 | `auth_command`, `auth_timeout_secs` | none, 10 | external authentication program |
 | `oidc_*` | none | OIDC SSO (see the enterprise manual) |
 | `central_*`, `require_central` | none | central server integration |
+| `central_manage` | `false` | settings and "Stop the server" need a central sign-in with a manage grant |
+| `central_policy` | `false` | take settings set on the central server (fixed list of keys) |
 
 The full reference, with every key, is in
 [servers/reference/src/config.rs](servers/reference/src/config.rs).

@@ -4337,6 +4337,7 @@ dependencies = [
  "embed-resource",
  "jiff 0.2.46",
  "openvnc-security",
+ "serde_json",
  "toml 0.8.23",
 ]
 
@@ -4409,6 +4410,7 @@ dependencies = [
  "openvnc-transport",
  "quinn",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",

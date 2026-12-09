@@ -154,6 +154,18 @@ const pages = {
     ]),
     form("Grant access", "grant_add", [["subject", "user:name or group:name"], ["machine", "Machine id"], ["perms", "Permissions (view,control,...)"]], "Grant"),
   ],
+  Management: () => [
+    el("section", {}, el("p", { textContent: "Machines with central_manage = true ask for a sign-in here before opening their settings or stopping their server; only these people pass. Managing does not give access to the screen. Machine \u201c*\u201d means every machine." })),
+    table("Who can manage what", ["subject", "machine"], state.managers || [], (g) => [
+      ["Remove", "manage_del", { subject: g.subject, machine: g.machine }, "Remove this management grant?"],
+    ]),
+    form("Allow managing", "manage_add", [["subject", "user:name or group:name"], ["machine", "Machine id or *"]], "Allow"),
+    el("section", {}, el("p", { textContent: "Machines with central_policy = true apply these settings over their own file within a minute (the service restarts its helper when no one is connected). A machine\u2019s own value wins over \u201c*\u201d." })),
+    table("Central settings", ["machine", "key", "value"], state.policies || [], (p) => [
+      ["Remove", "policy_unset", { machine: p.machine, key: p.key }, "Remove " + p.key + " from " + p.machine + "?"],
+    ]),
+    form("Set a setting", "policy_set", [["machine", "Machine id or *"], ["key", "Setting (view_only, lan_only, idle_timeout_secs, ...)"], ["value", "Value (true, 600, 10.0.0.0/8,...)"]], "Set"),
+  ],
   Clients: () => [
     table("Clients", ["login", "name", "document", "id", "mail", "telephone", "blocked"], state.clients, (c) => [
       c.blocked

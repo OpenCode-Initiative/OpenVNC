@@ -39,6 +39,11 @@ pub fn set_session_helper() {
     SESSION_HELPER.store(true, Ordering::Relaxed);
 }
 
+/// Whether this process is the service helper.
+pub fn is_session_helper() -> bool {
+    SESSION_HELPER.load(Ordering::Relaxed)
+}
+
 /// File access context of a connection.
 pub enum FileUser {
     /// Uses the process's own token (server running as the user).

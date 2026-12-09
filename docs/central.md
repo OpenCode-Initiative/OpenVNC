@@ -25,7 +25,8 @@ Open the server URL in a browser (by default `https://127.0.0.1:5899`) and sign
 in with an administrator account. The browser warns about the certificate until
 the CA from `openvnc-server export-ca` is trusted on that computer.
 
-The console manages machines, users, groups, access grants and clients,
+The console manages machines, users, groups, access grants, management grants
+and central settings (page **Management**, see below) and clients,
 disconnects or renews everyone, and shows the server settings and the last 200
 log events. It is read-only for server settings: change those with
 `openvnc-server setup` (see [deployment.md](deployment.md)) and restart the
@@ -75,6 +76,15 @@ openvnc-server -c central.toml grant --group support --machine pc-01 --perms vie
 openvnc-server -c central.toml grant --user carol --machine pc-01 --perms view --ask true
 openvnc-server -c central.toml revoke --user carol --machine pc-01
 openvnc-server -c central.toml grants
+openvnc-server -c central.toml manage-grant --group support --machine '*'
+openvnc-server -c central.toml manage-grant --user maria@corp.local --machine pc-01
+openvnc-server -c central.toml manage-revoke --user maria@corp.local --machine pc-01
+openvnc-server -c central.toml manage-grants
+openvnc-server -c central.toml policy set --machine '*' view_only true
+openvnc-server -c central.toml policy set --machine pc-01 allowed_networks 10.0.0.0/8,192.168.0.0/16
+openvnc-server -c central.toml policy unset --machine pc-01 allowed_networks
+openvnc-server -c central.toml policy show [--machine pc-01]
+openvnc-server -c central.toml policy keys
 openvnc-server -c central.toml scan     # servers on the local network
 openvnc-server -c central.toml client set alice --name "Alice" --document 123 \
   --id C-001 --mail alice@example.com --telephone "+1 555 0100"
@@ -92,6 +102,38 @@ mouse), `files` (file transfer), `clipboard` (reserved).
 `--ask true|false` overrides the local approval by whoever is at the machine.
 `--fingerprint` is the output of `openvnc-host -c s.toml fingerprint`; the
 client pins TLS to it.
+
+## Managing machines from the central server
+
+Two optional features, off by default on each machine (see
+[ADR 0003](adr/0003-central-management-and-policy.md)).
+
+**Who may manage a machine** (`central_manage = true` on the machine).
+Opening OpenVNC Config and "Stop the server" in the tray ask for a sign-in to
+the central server instead of the admin password: username and password, or
+**Use my Windows account** (Kerberos). Only accounts in `manage-grant` for that
+machine (or `*`) pass; AD groups work through the `[ldap]` group mapping. If the
+machine also has an admin password, either one opens it: keep one as the
+emergency route when the central server cannot be reached. Every attempt is
+audited on the central server (`central_manage`, with the account, machine,
+action and result). Managing gives no access to the screen, and access grants
+do not let anyone manage.
+
+**Settings imposed by the central server** (`central_policy = true` on the
+machine). The machine asks for its settings at start and every minute, lays
+them over its own file and keeps the last copy in
+`<state_dir>/central-policy.json` for when the central server is down. A value
+for `*` applies to every machine; a machine's own value wins. Only these keys
+can be set (`policy keys`): `allow_attended`, `allowed_networks`,
+`ask_before_accept`, `audio`, `discovery`, `files_access`, `files_max_mb`,
+`files_receive`, `files_send`, `game_mode`, `idle_timeout_secs`, `lan_only`,
+`log_keep_days`, `max_clients`, `max_fps`, `name`, `open_received_folder`,
+`quality`, `require_central`, `require_tls`, `view_only`. Addresses, passwords,
+programs and paths stay local. If the result is not a valid configuration, the
+machine ignores the central settings and logs it. A change is audited on the
+machine (`central_policy`); the Windows service applies it by restarting its
+helper when no one is connected, other installations at the next restart.
+OpenVNC Config shows which settings are managed by the central server.
 
 ## Connection sheet (QR code)
 
@@ -129,6 +171,8 @@ oidc_ca = "ca.pem"
 central_machine_id = "pc-01"      # rejects tickets for other machines and applies perms
 central_url = "https://central.corp.local:8443"   # optional: sends audit events
 central_secret_env = "OPENVNC_CENTRAL_SECRET"      # or central_secret = "..."
+# central_manage = true   # settings and "Stop" need a central sign-in (manage-grant)
+# central_policy = true   # take the settings set with `openvnc-server policy`
 ```
 
 With `central_machine_id`, a ticket without `openvnc_perms` is rejected. Without
@@ -180,8 +224,13 @@ and password.
 | GET | `/api/machines` | catalog (Bearer session) |
 | POST | `/api/ticket` | `{"machine"}` returns `ticket` (403 without a grant) |
 | POST | `/api/audit` | ndjson, `Authorization: Machine <id> <secret>` |
+| POST | `/api/manage` | `{"machine","action":"settings"\|"stop"}` (Bearer session) returns `{"allowed":true,"user","display"}` or 403 |
+| GET | `/api/policy` | `{"settings":{...}}` for the machine, `Authorization: Machine <id> <secret>` |
 | GET | `/api/audit?limit=N` | audit log, administrators only |
 | POST | `/oauth/device`, `/oauth/token`; GET/POST `/device` | device code flow |
+
+The discovery document lists the optional features in `openvnc_features`
+(`manage`, `policy`); a central server without the field has neither.
 
 Consecutive login failures trigger progressive lockout on three keys:
 

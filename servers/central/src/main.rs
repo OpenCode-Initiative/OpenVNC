@@ -107,6 +107,17 @@ enum Cmd {
     Revoke(SubjectArgs),
     /// Lists grants.
     Grants,
+    /// Lets a user or group manage a machine (`--machine '*'`: every one):
+    /// open its settings and stop its server. Gives no screen access.
+    ManageGrant(SubjectArgs),
+    /// Removes a management grant.
+    ManageRevoke(SubjectArgs),
+    /// Lists management grants.
+    ManageGrants,
+    /// Settings the central server imposes on machines with
+    /// `central_policy = true`.
+    #[command(subcommand)]
+    Policy(PolicyCmd),
     /// Shows the tail of the audit log.
     Audit {
         /// Lines.
@@ -279,6 +290,36 @@ impl SubjectArgs {
     }
 }
 
+#[derive(Subcommand)]
+enum PolicyCmd {
+    /// Sets a setting (`--machine '*'`: every machine; a machine's own value wins).
+    Set {
+        /// Machine id or `*`.
+        #[arg(long)]
+        machine: String,
+        /// Setting, as in the machine's configuration file.
+        key: String,
+        /// Value: `true`, `600`, `10.0.0.0/8,192.168.0.0/16`, ...
+        value: String,
+    },
+    /// Removes a setting.
+    Unset {
+        /// Machine id or `*`.
+        #[arg(long)]
+        machine: String,
+        /// Setting.
+        key: String,
+    },
+    /// Shows the stored settings, or what a machine receives.
+    Show {
+        /// Machine id: shows the merged result it receives.
+        #[arg(long)]
+        machine: Option<String>,
+    },
+    /// Lists the settings the central server may impose.
+    Keys,
+}
+
 #[derive(Args)]
 struct GrantArgs {
     #[command(flatten)]
@@ -421,6 +462,39 @@ fn main() -> Result<()> {
             );
             println!("revoked: {subj} -> {}", s.machine);
         }
+        Cmd::ManageGrant(s) => {
+            let mut st = Store::load(&sp)?;
+            let subj = s.subject();
+            st.grant_manage(&subj, &s.machine)?;
+            st.save(&sp)?;
+            audit(&cfg).record(
+                "admin_manage_grant",
+                &[("subject", &subj), ("machine", &s.machine)],
+            );
+            println!("may manage: {subj} -> {}", s.machine);
+        }
+        Cmd::ManageRevoke(s) => {
+            let mut st = Store::load(&sp)?;
+            let subj = s.subject();
+            let n = st.managers.len();
+            st.managers
+                .retain(|g| !(g.subject == subj && g.machine == s.machine));
+            if st.managers.len() == n {
+                bail!("management grant not found");
+            }
+            st.save(&sp)?;
+            audit(&cfg).record(
+                "admin_manage_revoke",
+                &[("subject", &subj), ("machine", &s.machine)],
+            );
+            println!("may no longer manage: {subj} -> {}", s.machine);
+        }
+        Cmd::ManageGrants => {
+            for g in Store::load(&sp)?.managers {
+                println!("{} -> {}", g.subject, g.machine);
+            }
+        }
+        Cmd::Policy(p) => policy_cmd(&cfg, &sp, p)?,
         Cmd::Scan => scan(&Store::load(&sp)?)?,
         #[cfg(windows)]
         Cmd::Service => service::run(cli.config.clone())?,
@@ -461,6 +535,69 @@ fn main() -> Result<()> {
             let l: Vec<&str> = t.lines().collect();
             for x in &l[l.len().saturating_sub(limit)..] {
                 println!("{x}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn policy_cmd(cfg: &Config, sp: &Path, p: PolicyCmd) -> Result<()> {
+    use openvnc_security::policy;
+    match p {
+        PolicyCmd::Set {
+            machine,
+            key,
+            value,
+        } => {
+            let mut st = Store::load(sp)?;
+            let v = policy::parse_text(&key, &value).map_err(anyhow::Error::msg)?;
+            st.set_policy(&machine, &key, v.clone())?;
+            st.save(sp)?;
+            audit(cfg).record(
+                "admin_policy_set",
+                &[
+                    ("machine", &machine),
+                    ("key", &key),
+                    ("value", &v.to_string()),
+                ],
+            );
+            println!("{machine}: {key} = {v}");
+        }
+        PolicyCmd::Unset { machine, key } => {
+            let mut st = Store::load(sp)?;
+            if !st.unset_policy(&machine, &key) {
+                bail!("setting not found");
+            }
+            st.save(sp)?;
+            audit(cfg).record(
+                "admin_policy_unset",
+                &[("machine", &machine), ("key", &key)],
+            );
+            println!("{machine}: {key} removed");
+        }
+        PolicyCmd::Show { machine } => {
+            let st = Store::load(sp)?;
+            match machine {
+                Some(m) => {
+                    if !st.machines.contains_key(&m) {
+                        bail!("machine does not exist: {m}");
+                    }
+                    for (k, v) in st.policy_for(&m) {
+                        println!("{k} = {v}");
+                    }
+                }
+                None => {
+                    for (target, p) in &st.policies {
+                        for (k, v) in p {
+                            println!("{target}\t{k} = {v}");
+                        }
+                    }
+                }
+            }
+        }
+        PolicyCmd::Keys => {
+            for (k, _) in policy::KEYS {
+                println!("{k}");
             }
         }
     }
@@ -601,7 +738,7 @@ fn user_cmd(cfg: &Config, sp: &Path, c: UserCmd) -> Result<()> {
         UserCmd::Del { name } => {
             st.users.remove(&name).context("user not found")?;
             let s = format!("user:{name}");
-            st.grants.retain(|g| g.subject != s);
+            st.forget_subject(&s);
             st.save(sp)?;
             log.record("admin_user_del", &[("user", &name)]);
             println!("user removed: {name}");
@@ -642,7 +779,7 @@ fn group_cmd(cfg: &Config, sp: &Path, c: GroupCmd) -> Result<()> {
                 u.groups.remove(&name);
             }
             let s = format!("group:{name}");
-            st.grants.retain(|g| g.subject != s);
+            st.forget_subject(&s);
             st.save(sp)?;
             log.record("admin_group_del", &[("group", &name)]);
             println!("group removed: {name}");
@@ -746,7 +883,7 @@ fn machine_cmd(cfg: &Config, sp: &Path, c: MachineCmd) -> Result<()> {
         }
         MachineCmd::Del { id } => {
             st.machines.remove(&id).context("machine not found")?;
-            st.grants.retain(|g| g.machine != id);
+            st.forget_machine(&id);
             st.save(sp)?;
             log.record("admin_machine_del", &[("machine", &id)]);
             println!("machine removed: {id}");

@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::{unix_now, App, Auth, Request, Response, Who};
-use crate::store::{parse_perms, sha256_hex, valid_name, Machine, Store, User};
+use crate::store::{parse_perms, sha256_hex, valid_name, Machine, Store, User, ALL_MACHINES};
 
 const HTML: &str = include_str!("console/index.html");
 const CSS: &str = include_str!("console/console.css");
@@ -123,7 +123,7 @@ fn apply(st: &mut Store, me: &Who, action: &str, v: &Value) -> Outcome {
             not_me(user)?;
             st.users.remove(user).ok_or("user not found")?;
             let subject = format!("user:{user}");
-            st.grants.retain(|g| g.subject != subject);
+            st.forget_subject(&subject);
             done(user)
         }
         "group_add" => {
@@ -142,7 +142,7 @@ fn apply(st: &mut Store, me: &Who, action: &str, v: &Value) -> Outcome {
                 u.groups.remove(group);
             }
             let subject = format!("group:{group}");
-            st.grants.retain(|g| g.subject != subject);
+            st.forget_subject(&subject);
             done(group)
         }
         "machine_add" => {
@@ -195,7 +195,7 @@ fn apply(st: &mut Store, me: &Who, action: &str, v: &Value) -> Outcome {
         "machine_del" => {
             let id = name(v, "machine")?;
             st.machines.remove(id).ok_or("machine not found")?;
-            st.grants.retain(|g| g.machine != id);
+            st.forget_machine(id);
             done(id)
         }
         "grant_add" => {
@@ -223,6 +223,45 @@ fn apply(st: &mut Store, me: &Who, action: &str, v: &Value) -> Outcome {
                 return Err("grant not found");
             }
             done(subject)
+        }
+        "manage_add" => {
+            let subject = text(v, "subject");
+            let machine = text(v, "machine");
+            if machine != ALL_MACHINES {
+                name(v, "machine")?;
+            }
+            st.grant_manage(subject, machine)
+                .map_err(|_| "unknown user, group or machine")?;
+            done(subject)
+        }
+        "manage_del" => {
+            let (subject, machine) = (text(v, "subject"), text(v, "machine"));
+            let before = st.managers.len();
+            st.managers
+                .retain(|g| !(g.subject == subject && g.machine == machine));
+            if st.managers.len() == before {
+                return Err("management grant not found");
+            }
+            done(subject)
+        }
+        "policy_set" => {
+            let target = text(v, "machine");
+            if target != ALL_MACHINES {
+                name(v, "machine")?;
+            }
+            let key = text(v, "key");
+            let value = openvnc_security::policy::parse_text(key, text(v, "value"))
+                .map_err(|_| "setting not allowed, or invalid value")?;
+            st.set_policy(target, key, value)
+                .map_err(|_| "unknown machine")?;
+            done(target)
+        }
+        "policy_unset" => {
+            let target = text(v, "machine");
+            if !st.unset_policy(target, text(v, "key")) {
+                return Err("setting not found");
+            }
+            done(target)
         }
         "client_set" => {
             let login = name(v, "login")?;
@@ -322,6 +361,29 @@ impl App {
                        "perms": g.perms.iter().cloned().collect::<Vec<_>>().join(",")})
             })
             .collect();
+        let managers: Vec<Value> = st
+            .managers
+            .iter()
+            .map(|g| json!({"subject": g.subject, "machine": g.machine}))
+            .collect();
+        let policies: Vec<Value> = st
+            .policies
+            .iter()
+            .flat_map(|(target, p)| {
+                p.iter().map(move |(k, v)| {
+                    let value = match v {
+                        Value::String(s) => s.clone(),
+                        Value::Array(a) => a
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        other => other.to_string(),
+                    };
+                    json!({"machine": target, "key": k, "value": value})
+                })
+            })
+            .collect();
         let clients: Vec<Value> = st
             .clients
             .iter()
@@ -345,6 +407,8 @@ impl App {
                 "groups": st.groups.iter().map(|g| json!({"group": g})).collect::<Vec<_>>(),
                 "machines": machines,
                 "grants": grants,
+                "managers": managers,
+                "policies": policies,
                 "clients": clients,
             }),
         )
