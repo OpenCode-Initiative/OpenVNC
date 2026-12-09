@@ -36,7 +36,9 @@ configure them).
    3. short-lived ticket (JWT) <+                 machine ----- audit events -----> central (optional)
 ```
 
-- The **central server** holds users, groups, machines and grants, and issues
+- The **central server** (OpenVNC CentralServer, packages
+  `OpenVNC-CentralServer-<version>-<os>-<arch>.<ext>`) is the corporate gateway:
+  it connects to Active Directory, holds users, groups, machines and grants, and issues
   tickets: ES256 JWTs valid for 120 s by default, bound to one machine and
   carrying its permissions.
 - Each **machine** runs `openvnc-host` and trusts the central server as an

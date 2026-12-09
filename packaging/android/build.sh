@@ -26,4 +26,4 @@ export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 cd "$ROOT/clients/android"
 cargo apk build --release
 mkdir -p "$DIST"
-cp "${CARGO_TARGET_DIR:-$ROOT/target}"/release/apk/OpenVNC.apk "$DIST/OpenVNC-$VER-android.apk"
+cp "${CARGO_TARGET_DIR:-$ROOT/target}"/release/apk/OpenVNC.apk "$DIST/OpenVNC-$VER-android-universal.apk"

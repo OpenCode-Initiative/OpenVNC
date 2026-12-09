@@ -1,10 +1,13 @@
-; OpenVNC Host and Viewer installer for Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.11.0 openvnc.iss
+; OpenVNC (viewer, host and config) installer for Windows (Inno Setup 6).
+;   ISCC.exe /DBinDir=<folder with the exes> /DAppVersion=0.11.0 /DAppArch=x86_64|arm64 openvnc.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
 #ifndef AppVersion
   #define AppVersion "0.11.0"
+#endif
+#ifndef AppArch
+  #define AppArch "x86_64"
 #endif
 
 [Setup]
@@ -15,9 +18,14 @@ AppPublisher=OpenCode Initiative
 DefaultDirName={autopf}\OpenVNC
 DefaultGroupName=OpenVNC
 PrivilegesRequired=admin
+#if AppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=OpenVNC-Host-and-Viewer-{#AppVersion}-windows-x64
+#endif
+OutputBaseFilename=OpenVNC-{#AppVersion}-windows-{#AppArch}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

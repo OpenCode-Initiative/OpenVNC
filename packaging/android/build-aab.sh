@@ -35,7 +35,7 @@ grep -q '^has_code = true' "$MAN" || { echo "could not set has_code in $MAN" >&2
 W="$(mktemp -d)"
 trap 'mv -f "$MAN.aab-orig" "$MAN"; rm -rf "$W"' EXIT
 bash "$ROOT/packaging/android/build.sh" "$VER" "$W/apk"
-APK="$W/apk/OpenVNC-$VER-android.apk"
+APK="$W/apk/OpenVNC-$VER-android-universal.apk"
 
 # APK -> bundle module (proto resources, manifest under manifest/)
 "$BT/aapt2" convert --output-format proto -o "$W/proto.apk" "$APK"
@@ -53,7 +53,7 @@ javac --release 8 -cp "$JAR" -d "$W/j/c" "$W/j/org/opencode/openvnc/Keep.java"
 "$BT/d8" --release --min-api 26 --output "$W/base/dex" "$W/j/c/org/opencode/openvnc/Keep.class"
 
 (cd "$W/base" && zip -qr "$W/base.zip" .)
-OUT="$DIST/OpenVNC-$VER-arm64.aab"
+OUT="$DIST/OpenVNC-$VER-android-universal.aab"
 java -jar "$BUNDLETOOL" build-bundle --modules="$W/base.zip" --output="$OUT" --overwrite
 jarsigner -keystore "$CARGO_APK_RELEASE_KEYSTORE" \
   -storepass:env CARGO_APK_RELEASE_KEYSTORE_PASSWORD \

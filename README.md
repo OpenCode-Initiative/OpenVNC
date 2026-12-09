@@ -98,7 +98,7 @@ OpenVNC is growing into a single viewer for every kind of remote connection.
 | `openvnc` | Command line client: `info`, `screenshot`, `type`, `native`, `central-login`. |
 | `openvnc-host` | Reference server. RFB on port 5900 and the native protocol on 5901. On Windows it runs as the `OpenVNCServer` service with a tray icon. |
 | `openvnc-config` | Setup wizard and settings screen for the server (Windows, Linux, macOS). |
-| `openvnc-server` | Optional on-premises central server: users, groups, machines, grants, AD and Kerberos. |
+| `openvnc-server` | **OpenVNC CentralServer**: optional corporate gateway. Connects to Active Directory and centralizes users, groups, machines and access permissions. |
 
 Repository layout:
 
@@ -115,10 +115,27 @@ Repository layout:
 
 Download the package for your platform from the
 [releases page](https://github.com/OpenCode-Initiative/OpenVNC/releases).
+Every file follows one of two names:
+
+| File | What it is | Who needs it |
+|---|---|---|
+| `OpenVNC-<version>-<os>-<arch>.<ext>` | **OpenVNC**: the viewer, the host (shares this computer's screen) and the configuration tool | Everyone |
+| `OpenVNC-CentralServer-<version>-<os>-<arch>.<ext>` | **OpenVNC CentralServer**: the corporate gateway. Connects to Active Directory (LDAPS and Kerberos) and centralizes users, groups, machines, access permissions and audit | Companies only, installed once on a server |
+
+`<os>` is `windows`, `linux`, `macos` or `android`; `<arch>` is `x86_64`,
+`arm64` or `universal` (a single file for every architecture). For example
+`OpenVNC-1.2.0-windows-x86_64.exe` or `OpenVNC-CentralServer-1.2.0-linux-x86_64.deb`.
+Check the downloads against `SHA256SUMS.txt`.
+
+Home users and small teams only need **OpenVNC**. The **CentralServer** is
+optional: install it when a company wants people to sign in with their AD
+account and wants one place to decide who can reach which machine, with which
+permissions (see [docs/central.md](docs/central.md) and the
+[Active Directory manual](docs/manual-active-directory.md)).
 
 ### Windows
 
-Run `OpenVNC-Host-and-Viewer-X-windows-x64.exe` (requires administrator rights). The installer:
+Run `OpenVNC-X-windows-x86_64.exe` (requires administrator rights). The installer:
 
 - copies `openvnc-desktop.exe`, `openvnc.exe`, `openvnc-host.exe` and
   `openvnc-config.exe` to `C:\Program Files\OpenVNC`;
@@ -133,9 +150,9 @@ Uninstalling stops and removes the service and the firewall rules.
 
 ### Linux
 
-- Debian and Ubuntu: `sudo apt install ./OpenVNC-Host-and-Viewer-X-linux-amd64.deb`
-- Any distribution: extract `OpenVNC-Host-and-Viewer-X-linux-x86_64.tar.gz`, or run the
-  AppImage.
+- Debian and Ubuntu: `sudo apt install ./OpenVNC-X-linux-x86_64.deb`
+- Any distribution: extract `OpenVNC-X-linux-x86_64.tar.gz`, or run
+  `OpenVNC-X-linux-x86_64.AppImage`.
 
 The packages install `openvnc-desktop`, `openvnc-host` and `openvnc-config`
 in `/usr/bin` with desktop entries. The server is not started automatically on
@@ -148,7 +165,7 @@ on a real desktop yet (see
 
 ### macOS
 
-Open `OpenVNC-Host-and-Viewer-X-macos-x86_64.dmg` and drag the apps to Applications. Grant
+Open `OpenVNC-X-macos-universal.dmg` and drag the apps to Applications. Grant
 **Screen Recording** and **Accessibility** permissions to the server when
 macOS asks (System Settings, Privacy and Security).
 
@@ -156,7 +173,7 @@ macOS asks (System Settings, Privacy and Security).
 
 Get it on
 [Google Play](https://play.google.com/store/apps/details?id=org.opencode.openvnc),
-or install `OpenVNC-X-android.apk` (allow installation from this source when
+or install `OpenVNC-X-android-universal.apk` (allow installation from this source when
 asked). The app is the same client as the desktop version, with a virtual
 mouse and the system keyboard.
 

@@ -20,6 +20,17 @@ while IFS=$'\x1f' read -r -d $'\x1e' SHA H B; do
 done < <(git log --no-merges --format='%H%x1f%s%x1f%b%x1e' "$RANGE")
 out() { [ -n "${SEC[$1]}" ] && printf '### %s\n\n%s\n' "$2" "${SEC[$1]}"; return 0; }
 echo "## OpenVNC $VER"; echo
+cat <<D
+### Downloads
+
+| File | What it is |
+|---|---|
+| \`OpenVNC-$VER-<os>-<arch>.<ext>\` | **OpenVNC**: the viewer, the host (shares this computer's screen) and the configuration tool. Everyone needs it. |
+| \`OpenVNC-CentralServer-$VER-<os>-<arch>.<ext>\` | **OpenVNC CentralServer**: the corporate gateway. Connects to Active Directory and centralizes users, machines, access permissions and audit. Optional: companies install it once, on a server. |
+
+\`<os>\` is \`windows\`, \`linux\`, \`macos\` or \`android\`; \`<arch>\` is \`x86_64\`, \`arm64\` or \`universal\`. Check the files against \`SHA256SUMS.txt\`.
+
+D
 out break "Breaking changes"
 out feat "Features"
 out fix "Bug fixes"

@@ -8,12 +8,18 @@ make release    # requires a clean tree: creates the vVERSION tag, pushes, runs 
 make linux      # a single platform (windows, linux, macos, android, ios)
 ```
 
+Package names: `OpenVNC-<version>-<os>-<arch>.<ext>` (viewer, host and config) and
+`OpenVNC-CentralServer-<version>-<os>-<arch>.<ext>` (corporate gateway: Active
+Directory, centralized access and permissions). `<arch>` is `x86_64`, `arm64` or
+`universal`, detected from the build machine by `packaging/arch.sh` (override
+with `PKG_ARCH`).
+
 | Platform | Output | Built on | Requirements |
 |---|---|---|---|
-| Windows | `OpenVNC-Host-and-Viewer-X-windows-x64.exe`, `OpenVNC-Central-Server-X-windows-x64.exe` | local | Rust MSVC, Inno Setup 6 |
-| Linux x86_64 | `OpenVNC-Host-and-Viewer-X-linux-x86_64.tar.gz` / `.AppImage`, `OpenVNC-Host-and-Viewer-X-linux-amd64.deb`, same for `OpenVNC-Central-Server` | local container | podman or docker |
-| macOS x86_64 | `OpenVNC-Host-and-Viewer-X-macos-x86_64.dmg` | remote Mac over SSH | `packaging/macos/remote.env` (see `.example`), SSH key authorized on the Mac, Rust on the Mac |
-| Android | `OpenVNC-X-android.apk` | local | client `clients/android` (to do), NDK, `cargo-apk` |
-| iOS | `OpenVNC-X-ios.ipa` | remote Mac | client `clients/ios` (to do), full Xcode, Apple Developer account |
+| Windows | `OpenVNC-X-windows-<arch>.exe`, `OpenVNC-CentralServer-X-windows-<arch>.exe` | local | Rust MSVC, Inno Setup 6 |
+| Linux | `OpenVNC-X-linux-<arch>.tar.gz` / `.deb` / `.AppImage`, same for `OpenVNC-CentralServer` | local container | podman or docker |
+| macOS | `OpenVNC-X-macos-universal.dmg` (CI), `OpenVNC-X-macos-<arch>.dmg` (single architecture), `OpenVNC-CentralServer-X-macos-universal.dmg` | remote Mac over SSH or CI | `packaging/macos/remote.env` (see `.example`), SSH key authorized on the Mac, Rust on the Mac |
+| Android | `OpenVNC-X-android-universal.apk` (`.aab` for Google Play) | local | NDK, `cargo-apk` |
+| iOS | `OpenVNC-X-ios-arm64.ipa` | remote Mac | client `clients/ios` (to do), full Xcode, Apple Developer account |
 
-Android and iOS are skipped with a warning while the mobile clients do not exist.
+iOS is skipped with a warning while the iOS client does not exist.

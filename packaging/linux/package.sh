@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Runs inside the container: builds and produces .tar.gz and .deb in /out.
 set -euo pipefail
+source /work/packaging/arch.sh
 : "${VER:?}"
 mkdir -p /out
 cd /work
 cargo build --release --locked -p openvnc-desktop -p openvnc-host -p openvnc-config
 R="$CARGO_TARGET_DIR/release"
 BINS="openvnc-desktop openvnc-host openvnc-config"
+ARCH="$(pkg_arch)"
 
 # .tar.gz
-T="OpenVNC-Host-and-Viewer-$VER-linux-x86_64"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
+T="OpenVNC-$VER-linux-$ARCH"; rm -rf "/tmp/$T"; mkdir -p "/tmp/$T"
 for b in $BINS; do install -m755 "$R/$b" "/tmp/$T/"; done
 cp LICENSE* README* "/tmp/$T/" 2>/dev/null || true
 tar -C /tmp -czf "/out/$T.tar.gz" "$T"
@@ -34,7 +36,7 @@ Package: openvnc
 Version: $VER
 Section: net
 Priority: optional
-Architecture: amd64
+Architecture: $(deb_arch "$ARCH")
 Maintainer: OpenCode Initiative
 Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, debconf | debconf-2.0
 Description: OpenVNC, VNC-compatible remote access
@@ -44,4 +46,4 @@ cp packaging/linux/deb/templates packaging/linux/deb/config packaging/linux/deb/
   packaging/linux/deb/postrm "$P/DEBIAN/"
 chmod 644 "$P/DEBIAN/templates"
 chmod 755 "$P/DEBIAN/config" "$P/DEBIAN/postinst" "$P/DEBIAN/postrm"
-dpkg-deb --root-owner-group --build "$P" "/out/OpenVNC-Host-and-Viewer-${VER}-linux-amd64.deb"
+dpkg-deb --root-owner-group --build "$P" "/out/OpenVNC-${VER}-linux-${ARCH}.deb"

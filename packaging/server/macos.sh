@@ -1,5 +1,5 @@
 #!/bin/bash
-# OpenVNC Central Server for macOS: universal binary and launchd service in a .dmg.
+# OpenVNC CentralServer (corporate gateway) for macOS: universal binary and launchd service in a .dmg.
 # Usage: macos.sh VERSION   (SRC, OUT and ST as in packaging/macos/build-dmg.sh)
 set -euo pipefail
 V="${1:?usage: macos.sh VERSION}"
@@ -16,7 +16,7 @@ lipo -create "$TGT/aarch64-apple-darwin/release/openvnc-server" \
 codesign --force -s - "$ST/openvnc-server"
 cat > "$ST/install.command" <<'I'
 #!/bin/sh
-# Installs OpenVNC Server as a system service.
+# Installs OpenVNC CentralServer as a system service.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 data="/Library/Application Support/OpenVNC Server"
@@ -29,7 +29,7 @@ sudo /usr/local/bin/openvnc-server --config "$data/server.toml" init
 sudo install -m 644 "$here/org.opencode-initiative.openvnc-server.plist" /Library/LaunchDaemons/
 sudo launchctl bootout system/org.opencode-initiative.openvnc-server 2>/dev/null || true
 sudo launchctl bootstrap system /Library/LaunchDaemons/org.opencode-initiative.openvnc-server.plist
-printf 'Allow incoming connections to OpenVNC Server in the macOS firewall? [y/N] '
+printf 'Allow incoming connections to OpenVNC CentralServer in the macOS firewall? [y/N] '
 read -r answer || answer=n
 case "$answer" in
   [Yy]*)
@@ -37,7 +37,7 @@ case "$answer" in
     sudo "$fw" --add /usr/local/bin/openvnc-server
     sudo "$fw" --unblockapp /usr/local/bin/openvnc-server ;;
 esac
-echo "OpenVNC Server is running on https://127.0.0.1:5899"
+echo "OpenVNC CentralServer is running on https://127.0.0.1:5899"
 I
 chmod 755 "$ST/install.command"
 cat > "$ST/org.opencode-initiative.openvnc-server.plist" <<'P'
@@ -47,7 +47,7 @@ cat > "$ST/org.opencode-initiative.openvnc-server.plist" <<'P'
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 </dict></plist>
 P
-D="$OUT/OpenVNC-Central-Server-$V-macos-universal.dmg"; rm -f "$D"
-hdiutil create -volname "OpenVNC Central Server $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
+D="$OUT/OpenVNC-CentralServer-$V-macos-universal.dmg"; rm -f "$D"
+hdiutil create -volname "OpenVNC CentralServer $V" -srcfolder "$ST" -ov -format UDZO "$D" >/dev/null
 hdiutil verify "$D" >/dev/null
 echo "$D"

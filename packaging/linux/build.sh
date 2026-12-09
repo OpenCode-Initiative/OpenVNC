@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux x86_64 packages (.tar.gz and .deb), built in a container (podman or docker).
+# Linux packages (x86_64 or arm64, the architecture of this machine) (.tar.gz and .deb), built in a container (podman or docker).
 # Usage: build.sh VERSION DIST
 set -euo pipefail
 VER="$1"; mkdir -p "$2"; DIST="$(cd "$2" && pwd)"
@@ -25,4 +25,4 @@ git ls-files -z --cached --others --exclude-standard \
       -e CARGO_TARGET_DIR=/target -e VER="$VER" \
       "$IMG" bash -c "$INNER" \
   | tar -xf - -C "$DIST"
-ls -la "$DIST"/openvnc*"$VER"*
+ls -la "$DIST"/OpenVNC-"$VER"-linux-*

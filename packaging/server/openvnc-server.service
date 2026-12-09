@@ -1,5 +1,5 @@
 [Unit]
-Description=OpenVNC Server
+Description=OpenVNC CentralServer (corporate access gateway)
 After=network-online.target
 Wants=network-online.target
 

@@ -1,7 +1,9 @@
-# OpenVNC central server (on-premises)
+# OpenVNC CentralServer (on-premises)
 
-`openvnc-server` is a server run by the company itself that holds users,
-groups, machines and permissions. It does not depend on the internet or the
+**OpenVNC CentralServer** (binary `openvnc-server`, packages
+`OpenVNC-CentralServer-<version>-<os>-<arch>.<ext>`) is the corporate gateway:
+it connects to Active Directory and centralizes access and permissions. It is
+run by the company itself and holds users, groups, machines and permissions. It does not depend on the internet or the
 cloud: it runs on a machine in the internal network, speaks only HTTPS and
 has its own CA.
 

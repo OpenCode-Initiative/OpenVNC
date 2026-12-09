@@ -1,23 +1,32 @@
-; OpenVNC Central Server (management server) installer for Windows (Inno Setup 6).
-;   ISCC.exe /DBinDir=<folder with the exe> /DAppVersion=0.11.0 windows.iss
+; OpenVNC CentralServer (corporate gateway: Active Directory, centralized access and
+; permissions) installer for Windows (Inno Setup 6).
+;   ISCC.exe /DBinDir=<folder with the exe> /DAppVersion=0.11.0 /DAppArch=x86_64|arm64 windows.iss
 #ifndef BinDir
   #define BinDir "..\..\target\release"
 #endif
 #ifndef AppVersion
   #define AppVersion "0.11.0"
 #endif
+#ifndef AppArch
+  #define AppArch "x86_64"
+#endif
 
 [Setup]
 AppId={{B3A7C1E4-52D9-4F0B-9C68-2A7D5E1F8B34}
-AppName=OpenVNC Central Server
+AppName=OpenVNC CentralServer
 AppVersion={#AppVersion}
 AppPublisher=OpenCode Initiative
 DefaultDirName={autopf}\OpenVNC Server
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+#if AppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputBaseFilename=OpenVNC-Central-Server-{#AppVersion}-windows-x64
+#endif
+OutputBaseFilename=OpenVNC-CentralServer-{#AppVersion}-windows-{#AppArch}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -115,6 +124,6 @@ begin
   if not Ok then
   begin
     Failed := True;
-    SuppressibleMsgBox('The OpenVNC Server service could not be configured.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('The OpenVNC CentralServer service could not be configured.', mbError, MB_OK, IDOK);
   end;
 end;
