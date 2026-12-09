@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +80,55 @@ jobs:
         with:
           workspaces: .
       - run: cargo test --workspace --all-targets
+
+  package-arm64:
+    # Builds the arm64 release packages to check them before the merge. Nothing
+    # is uploaded: release.yml builds and publishes the real ones.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        if: runner.os == 'Windows'
+        with:
+          key: package-arm64
+      - name: Linux packages (.tar.gz, .deb, .AppImage)
+        if: runner.os == 'Linux'
+        env:
+          ENGINE: docker
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          export APPIMAGETOOL="$RUNNER_TEMP/appimagetool"
+          bash packaging/linux/build.sh 0.0.0 dist
+          bash packaging/linux/appimage.sh 0.0.0 dist
+          bash packaging/server/linux.sh 0.0.0 dist
+          ls -la dist
+          for f in OpenVNC-0.0.0-linux-arm64.{tar.gz,deb,AppImage} OpenVNC-CentralServer-0.0.0-linux-arm64.{tar.gz,deb,AppImage}; do
+            test -s "dist/$f" || { echo "missing $f"; exit 1; }
+          done
+      - name: Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Windows installers (.exe)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          bash packaging/windows/build.sh 0.0.0 dist
+          bash packaging/server/windows.sh 0.0.0 dist
+          ls -la dist
+          test -s dist/OpenVNC-0.0.0-windows-arm64.exe
+          test -s dist/OpenVNC-CentralServer-0.0.0-windows-arm64.exe
 
   android-apk:
     runs-on: ubuntu-latest
