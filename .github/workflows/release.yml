@@ -48,7 +48,13 @@ jobs:
 
   windows:
     needs: version
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, arch: x86_64 }
+          - { runner: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
@@ -62,7 +68,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-windows
+          key: release-windows-${{ matrix.arch }}
       - name: Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress -y
@@ -72,14 +78,20 @@ jobs:
         run: bash packaging/server/windows.sh "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg-windows
+          name: pkg-windows-${{ matrix.arch }}
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 1
 
   linux:
     needs: version
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,7 +106,7 @@ jobs:
       - name: appimagetool
         run: |
           curl -fsSL -o /usr/local/bin/appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$(uname -m).AppImage"
           chmod +x /usr/local/bin/appimagetool
       - name: .AppImage
         run: bash packaging/linux/appimage.sh "${{ needs.version.outputs.version }}" dist
@@ -104,7 +116,7 @@ jobs:
         run: bash packaging/server/linux.sh "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg-linux
+          name: pkg-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.deb
