@@ -380,6 +380,25 @@ require_central = true
   `"reason":"require_central"` (on native, also with the requested `method`).
   The password is never recorded.
 
+### Managing the machine with AD accounts (`central_manage`, `central_policy`)
+
+Instead of sharing the admin password, let the central server say who may open
+the settings or stop the server, and which settings each machine uses:
+
+```toml
+central_url = "https://central.company.local"
+central_machine_id = "m-0042"
+central_secret_env = "OPENVNC_CENTRAL_SECRET"
+central_manage = true    # settings and "Stop the server": central sign-in
+central_policy = true    # settings from `openvnc-server policy`
+```
+
+On the central server, `openvnc-server manage-grant --group support
+--machine '*'` and `openvnc-server policy set --machine '*' view_only true`.
+Each attempt to manage is audited with the AD account. Keep an admin password
+as the emergency route for when the central server is down. Details in
+[central.md](central.md#managing-machines-from-the-central-server).
+
 ## 7. Windows service
 
 The installer creates the **OpenVNCServer** service (LocalSystem, automatic
@@ -435,7 +454,9 @@ Tray and helper talk only over a local named pipe
 - "Open OpenVNC client" and "Settings..." open as the user. "Stop the server"
   opens `openvnc-config.exe --stop`, as the user: without elevation it asks for
   UAC and reopens elevated; the elevated copy checks the admin password (if
-  any) and stops the service with `sc.exe stop`. A declined UAC prompt, or a
+  any) or, with `central_manage = true`, a sign-in to the central server with
+  an account allowed to manage the machine, and stops the service with
+  `sc.exe stop`. A declined UAC prompt, or a
   failure to stop, shows a clear error (no pretending it stopped).
 
 Who can talk to the pipe (protection against tray impersonation):

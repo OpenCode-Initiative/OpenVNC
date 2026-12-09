@@ -7,6 +7,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod gate;
 #[path = "../../../clients/desktop/src/logview.rs"]
 mod logview;
 #[path = "../../../clients/desktop/src/theme.rs"]
@@ -32,6 +33,13 @@ fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
         .join("OpenVNC")
+}
+
+/// State directory of the server described by `t`.
+fn state_dir(t: &toml::Table) -> PathBuf {
+    t.get("state_dir")
+        .and_then(|v| v.as_str())
+        .map_or_else(|| data_dir().join("state"), PathBuf::from)
 }
 
 fn config_path() -> PathBuf {
@@ -421,9 +429,11 @@ struct App {
     table: toml::Table,
     wizard: bool,
     page: Page,
-    /// Protected settings screen: admin password not yet checked.
-    locked: bool,
-    unlock: String,
+    /// Protected settings screen: admin password or central sign-in not yet
+    /// given.
+    gate: Option<gate::Gate>,
+    /// Settings the central server imposes (`central_policy`).
+    managed: Vec<String>,
     // remote password
     pw: String,
     pw2: String,
@@ -520,13 +530,18 @@ impl App {
         let port = get_str(&table, "listen")
             .and_then(|l| l.rsplit_once(':').map(|(_, p)| p.to_string()))
             .unwrap_or_else(|| "5900".into());
-        let locked = !wizard && table.contains_key("admin_password_hash");
+        let gate = if wizard {
+            None
+        } else {
+            gate::Gate::new(&table, "settings")
+        };
+        let managed = gate::managed_keys(&table, &state_dir(&table));
         let autostart = autostart_enabled().unwrap_or(true);
         Ok(App {
             wizard,
             page: Page::Intro,
-            locked,
-            unlock: String::new(),
+            gate,
+            managed,
             pw: String::new(),
             pw2: String::new(),
             show_pw: false,
@@ -1590,23 +1605,15 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.locked {
+        if let Some(g) = &mut self.gate {
+            let mut open = false;
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("OpenVNC Config");
-                ui.label("Enter the admin password.");
-                let r = secret(ui, &mut self.unlock, false, "admin password");
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Sign in").clicked() || enter {
-                    let h = get_str(&self.table, "admin_password_hash").unwrap_or_default();
-                    if passhash::verify(self.unlock.as_bytes(), &h) {
-                        self.locked = false;
-                    } else {
-                        self.msg = Some((false, "wrong password".into()));
-                    }
-                    self.unlock.clear();
-                }
-                show_msg(ui, &self.msg);
+                open = g.ui(ui);
             });
+            if open {
+                self.gate = None;
+            }
             return;
         }
         if self.done {
@@ -1747,6 +1754,16 @@ impl eframe::App for App {
             if self.task.is_some() {
                 ui.disable();
             }
+            if !self.wizard && !self.managed.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "Managed by the central server (what is set here is replaced): {}",
+                        self.managed.join(", ")
+                    ),
+                );
+                ui.add_space(6.0);
+            }
             egui::ScrollArea::vertical().show(ui, |ui| self.page_ui(ui, ctx));
         });
     }
@@ -1772,11 +1789,7 @@ impl App {
     /// ID written by the server the first time it started.
     fn computer_id(&self) -> Option<String> {
         use openvnc_security::discovery;
-        let state = self
-            .table
-            .get("state_dir")
-            .and_then(|v| v.as_str())
-            .map_or_else(|| data_dir().join("state"), PathBuf::from);
+        let state = state_dir(&self.table);
         let text = std::fs::read_to_string(state.join("machine-id")).ok()?;
         discovery::parse_id(text.trim()).map(|id| discovery::format_id(&id))
     }
@@ -1902,10 +1915,10 @@ fn show_msg(ui: &mut egui::Ui, msg: &Option<(bool, String)>) {
     }
 }
 
-/// `--stop`: checks the admin password and stops the server.
+/// `--stop`: checks the admin password or the central sign-in and stops the
+/// server.
 struct Stop {
-    hash: String,
-    pw: String,
+    gate: gate::Gate,
     msg: Option<(bool, String)>,
 }
 
@@ -1913,19 +1926,11 @@ impl eframe::App for Stop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Stop OpenVNC Server");
-            ui.label("Enter the admin password.");
-            let r = secret(ui, &mut self.pw, false, "admin password");
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Stop").clicked() || enter {
-                if passhash::verify(self.pw.as_bytes(), &self.hash) {
-                    match stop_server() {
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.msg = Some((false, format!("{e:#}"))),
-                    }
-                } else {
-                    self.msg = Some((false, "wrong password".into()));
+            if self.gate.ui(ui) {
+                match stop_server() {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.msg = Some((false, format!("{e:#}"))),
                 }
-                self.pw.clear();
             }
             show_msg(ui, &self.msg);
         });
@@ -1988,7 +1993,7 @@ fn main() -> eframe::Result {
         Err(e) => return fail(format!("{}: {e:#}", Path::new(&config_path()).display())),
     };
     if stop {
-        let Some(hash) = get_str(&app.table, "admin_password_hash") else {
+        let Some(gate) = gate::Gate::new(&app.table, "stop") else {
             return match stop_server() {
                 Ok(()) => Ok(()),
                 Err(e) => fail(format!("{e:#}")),
@@ -1996,14 +2001,10 @@ fn main() -> eframe::Result {
         };
         return eframe::run_native(
             "OpenVNC",
-            window("OpenVNC: stop", [440.0, 210.0]),
+            window("OpenVNC: stop", [520.0, 360.0]),
             Box::new(|cc| {
                 ui_style(&cc.egui_ctx);
-                Ok(Box::new(Stop {
-                    hash,
-                    pw: String::new(),
-                    msg: None,
-                }))
+                Ok(Box::new(Stop { gate, msg: None }))
             }),
         );
     }
@@ -2101,8 +2102,8 @@ mod tests {
         App {
             wizard: true,
             page: Page::Intro,
-            locked: false,
-            unlock: String::new(),
+            gate: None,
+            managed: Vec::new(),
             pw: String::new(),
             pw2: String::new(),
             show_pw: false,

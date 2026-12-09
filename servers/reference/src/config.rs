@@ -195,6 +195,15 @@ pub struct Config {
     /// are refused (and audited). Requires `oidc_issuer`, `oidc_client_id`
     /// and `central_machine_id`.
     pub require_central: bool,
+    /// Takes settings from the central server (`openvnc-server policy`) over
+    /// this file; only a fixed list of keys can come from there. Requires
+    /// `central_url`, `central_machine_id` and the machine secret.
+    pub central_policy: bool,
+    /// Opening OpenVNC Config and stopping the server require signing in to
+    /// the central server with an account allowed to manage this machine
+    /// (`openvnc-server manage-grant`), instead of the admin password.
+    /// Requires `central_url`, `central_machine_id` and the machine secret.
+    pub central_manage: bool,
 }
 
 /// X509Plain user that authenticates with the remote access password.
@@ -260,6 +269,8 @@ impl Default for Config {
             central_secret: None,
             central_secret_env: None,
             require_central: false,
+            central_policy: false,
+            central_manage: false,
         }
     }
 }
@@ -442,6 +453,14 @@ impl Config {
                 anyhow::bail!("central_url requires central_machine_id and central_secret");
             }
         }
+        for (on, key) in [
+            (self.central_policy, "central_policy"),
+            (self.central_manage, "central_manage"),
+        ] {
+            if on && (self.central_url.is_none() || self.central_machine_id.is_none()) {
+                anyhow::bail!("{key} requires central_url and central_machine_id");
+            }
+        }
         if self.pairing && !self.tls {
             anyhow::bail!("pairing requires tls (the token only travels inside TLS)");
         }
@@ -620,6 +639,24 @@ mod tests {
             require_central: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn central_policy_and_manage_need_the_central_server() {
+        for key in ["central_policy", "central_manage"] {
+            let mut c = Config::from_toml(&format!("{key} = true")).unwrap();
+            let e = c.validate(&Some("x".into())).unwrap_err().to_string();
+            assert!(e.contains(key), "{e}");
+            let mut c = central_cfg();
+            c.central_url = Some("https://central.example".into());
+            c.central_secret = Some("s".into());
+            c.central_policy = key == "central_policy";
+            c.central_manage = key == "central_manage";
+            c.validate(&Some("x".into())).unwrap();
+        }
+        // off by default: an older file keeps working as before
+        let c = Config::from_toml("").unwrap();
+        assert!(!c.central_policy && !c.central_manage);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod negotiate;
 pub mod oidc;
 pub mod pairing;
 pub mod passhash;
+pub mod policy;
 
 use des::cipher::{BlockEncrypt, KeyInit};
 use des::Des;

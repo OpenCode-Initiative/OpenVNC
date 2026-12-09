@@ -150,6 +150,15 @@ impl Central {
         format!("Bearer {}", s.token.as_str())
     }
 
+    /// Ends the session on the central server (best effort).
+    pub fn logout(&self, s: &Session) {
+        let _ = self
+            .agent
+            .post(&format!("{}/api/logout", self.base))
+            .set("Authorization", &Self::bearer(s))
+            .call();
+    }
+
     /// Machines allowed for the session user.
     pub fn machines(&self, s: &Session) -> Result<Vec<Machine>, Error> {
         let v: Value = self
@@ -235,6 +244,60 @@ impl Central {
         })
     }
 
+    /// Optional features the central server announces in its discovery
+    /// document (`openvnc_features`): `manage`, `policy`. Empty for a
+    /// central server that predates them.
+    pub fn features(&self) -> Result<Vec<String>, Error> {
+        let v: Value = self
+            .agent
+            .get(&format!("{}/.well-known/openid-configuration", self.base))
+            .call()
+            .map_err(|e| api_err("discovery", e))?
+            .into_json()
+            .map_err(|e| Error(format!("discovery: {e}")))?;
+        Ok(parse_features(&v))
+    }
+
+    /// Asks whether the session user may manage `machine` (`action`:
+    /// `settings` or `stop`). The central server records the answer in its
+    /// audit log. Use only when [`Central::features`] lists `manage`.
+    pub fn manage(&self, s: &Session, machine: &str, action: &str) -> Result<Manager, Error> {
+        let v: Value = self
+            .agent
+            .post(&format!("{}/api/manage", self.base))
+            .set("Authorization", &Self::bearer(s))
+            .send_json(serde_json::json!({"machine": machine, "action": action}))
+            .map_err(|e| api_err("management", e))?
+            .into_json()
+            .map_err(|e| Error(format!("management: {e}")))?;
+        if v.get("allowed").and_then(Value::as_bool) != Some(true) {
+            return Err(Error("management: not allowed".into()));
+        }
+        let t = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        Ok(Manager {
+            user: t("user"),
+            display: t("display"),
+        })
+    }
+
+    /// Settings the central server imposes on this machine
+    /// (`GET /api/policy`), already checked with [`crate::policy::clean`].
+    /// Use only when [`Central::features`] lists `policy`.
+    pub fn policy(&self, machine: &str, secret: &str) -> Result<crate::policy::Policy, Error> {
+        let v: Value = self
+            .agent
+            .get(&format!("{}/api/policy", self.base))
+            .set("Authorization", &format!("Machine {machine} {secret}"))
+            .call()
+            .map_err(|e| api_err("policy", e))?
+            .into_json()
+            .map_err(|e| Error(format!("policy: {e}")))?;
+        let settings = v
+            .get("settings")
+            .ok_or_else(|| Error("policy: response has no settings".into()))?;
+        Ok(crate::policy::clean(settings).0)
+    }
+
     /// Sends audit lines (one JSON per line) authenticated by the machine
     /// secret.
     pub fn send_audit(&self, machine: &str, secret: &str, lines: &str) -> Result<(), Error> {
@@ -261,6 +324,28 @@ pub struct ControlState {
     pub message: Option<String>,
     /// Blocked logins.
     pub blocked: Vec<String>,
+}
+
+/// Who was allowed to manage the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manager {
+    /// Account id (`jdoe@corp.local` or a local user).
+    pub user: String,
+    /// Display name (`COMPANY\jdoe`), may be empty.
+    pub display: String,
+}
+
+/// `openvnc_features` of a discovery document.
+pub fn parse_features(v: &Value) -> Vec<String> {
+    v.get("openvnc_features")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Session from the `/api/login` or `/api/login/negotiate` response.
@@ -339,6 +424,13 @@ mod tests {
         assert!(session_from_json(&serde_json::json!({}), "x", "login").is_err());
         let s = session_from_json(&serde_json::json!({"session": "t"}), "x", "login").unwrap();
         assert_eq!((s.user.as_str(), s.display), ("x", None));
+    }
+
+    #[test]
+    fn features_of_old_and_new_central_servers() {
+        assert!(parse_features(&serde_json::json!({"issuer": "https://c"})).is_empty());
+        let v = serde_json::json!({"openvnc_features": ["manage", "policy", 3]});
+        assert_eq!(parse_features(&v), vec!["manage", "policy"]);
     }
 
     #[test]

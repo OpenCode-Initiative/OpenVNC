@@ -59,6 +59,20 @@ pub struct Grant {
     pub ask: Option<bool>,
 }
 
+/// Who may manage a machine (open its settings and stop its server) by
+/// signing in to the central server. Kept apart from [`Grant`]: managing never
+/// gives access to the screen and never goes in a ticket.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ManageGrant {
+    /// `user:<name>` or `group:<name>`.
+    pub subject: String,
+    /// Machine id, or [`ALL_MACHINES`].
+    pub machine: String,
+}
+
+/// Target of a manage grant or a policy that covers every machine.
+pub const ALL_MACHINES: &str = "*";
+
 /// Effective permissions of a user on a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effective {
@@ -130,6 +144,13 @@ pub struct Store {
     /// Orders to the machines.
     #[serde(default)]
     pub control: Control,
+    /// Who may manage which machine.
+    #[serde(default)]
+    pub managers: Vec<ManageGrant>,
+    /// Settings imposed on the machines, by machine id or [`ALL_MACHINES`]
+    /// (checked with `openvnc_security::policy`).
+    #[serde(default)]
+    pub policies: BTreeMap<String, openvnc_security::policy::Policy>,
 }
 
 /// Writes `data` to `p` atomically. `private`: 0600 on Unix.
@@ -292,6 +313,103 @@ impl Store {
         got.len() == want.len() && got.bytes().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
     }
 
+    /// Whether `user` (with its central groups) may manage `machine`.
+    /// The machine must exist.
+    pub fn can_manage_for(&self, user: &str, groups: &[String], machine: &str) -> bool {
+        self.machines.contains_key(machine)
+            && self.managers.iter().any(|m| {
+                (m.machine == machine || m.machine == ALL_MACHINES)
+                    && match m.subject.split_once(':') {
+                        Some(("user", n)) => n == user,
+                        Some(("group", n)) => {
+                            groups.iter().any(|g| g == n) && self.groups.contains(n)
+                        }
+                        _ => false,
+                    }
+            })
+    }
+
+    /// Like [`Store::can_manage_for`] for a local user (disabled: never).
+    pub fn can_manage(&self, user: &str, machine: &str) -> bool {
+        self.users.get(user).is_some_and(|u| !u.disabled)
+            && self.can_manage_for(user, &self.groups_of(user), machine)
+    }
+
+    /// Lets `subject` manage `machine` (or every machine with `*`).
+    pub fn grant_manage(&mut self, subject: &str, machine: &str) -> Result<()> {
+        self.check_subject(subject)?;
+        if machine != ALL_MACHINES && !self.machines.contains_key(machine) {
+            bail!("machine does not exist: {machine}");
+        }
+        let g = ManageGrant {
+            subject: subject.to_owned(),
+            machine: machine.to_owned(),
+        };
+        if !self.managers.contains(&g) {
+            self.managers.push(g);
+        }
+        Ok(())
+    }
+
+    /// Removes what refers to a deleted user or group (`user:x`, `group:x`).
+    pub fn forget_subject(&mut self, subject: &str) {
+        self.grants.retain(|g| g.subject != subject);
+        self.managers.retain(|g| g.subject != subject);
+    }
+
+    /// Removes what refers to a deleted machine.
+    pub fn forget_machine(&mut self, id: &str) {
+        self.grants.retain(|g| g.machine != id);
+        self.managers.retain(|g| g.machine != id);
+        self.policies.remove(id);
+    }
+
+    /// Settings for `machine`: those for every machine, then its own on top.
+    pub fn policy_for(&self, machine: &str) -> openvnc_security::policy::Policy {
+        let mut p = self.policies.get(ALL_MACHINES).cloned().unwrap_or_default();
+        if let Some(own) = self.policies.get(machine) {
+            p.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        // a value stored by hand that is no longer accepted is not sent
+        p.retain(|k, v| openvnc_security::policy::check(k, v).is_ok());
+        p
+    }
+
+    /// Sets `key` in the policy of `target` (machine id or `*`).
+    pub fn set_policy(&mut self, target: &str, key: &str, value: serde_json::Value) -> Result<()> {
+        if target != ALL_MACHINES && !self.machines.contains_key(target) {
+            bail!("machine does not exist: {target}");
+        }
+        openvnc_security::policy::check(key, &value).map_err(anyhow::Error::msg)?;
+        self.policies
+            .entry(target.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value);
+        Ok(())
+    }
+
+    /// Removes `key` from the policy of `target`. Returns whether it was set.
+    pub fn unset_policy(&mut self, target: &str, key: &str) -> bool {
+        let Some(p) = self.policies.get_mut(target) else {
+            return false;
+        };
+        let had = p.remove(key).is_some();
+        if p.is_empty() {
+            self.policies.remove(target);
+        }
+        had
+    }
+
+    fn check_subject(&self, subject: &str) -> Result<()> {
+        match subject.split_once(':') {
+            Some(("user", n)) if self.users.contains_key(n) => Ok(()),
+            // AD identity (`user@domain`): not stored in `users`
+            Some(("user", n)) if is_ad_identity(n) => Ok(()),
+            Some(("group", n)) if self.groups.contains(n) => Ok(()),
+            _ => bail!("subject does not exist: {subject}"),
+        }
+    }
+
     /// Adds or replaces the grant of `subject` on `machine`.
     pub fn grant(
         &mut self,
@@ -300,13 +418,7 @@ impl Store {
         perms: BTreeSet<String>,
         ask: Option<bool>,
     ) -> Result<()> {
-        match subject.split_once(':') {
-            Some(("user", n)) if self.users.contains_key(n) => {}
-            // AD identity (`user@domain`): not stored in `users`
-            Some(("user", n)) if is_ad_identity(n) => {}
-            Some(("group", n)) if self.groups.contains(n) => {}
-            _ => bail!("subject does not exist: {subject}"),
-        }
+        self.check_subject(subject)?;
         if !self.machines.contains_key(machine) {
             bail!("machine does not exist: {machine}");
         }
@@ -416,6 +528,84 @@ mod tests {
         );
         assert_eq!(s.effective_for("maria@corp.local", &[], "pc-99"), None);
         assert!(parse_perms("").is_err());
+    }
+
+    #[test]
+    fn managing_is_apart_from_screen_access() {
+        let mut s = base();
+        s.machines.insert(
+            "pc-02".into(),
+            Machine {
+                name: "PC 02".into(),
+                address: "10.0.0.2".into(),
+                port: 5902,
+                fingerprint: None,
+                secret_sha256: sha256_hex(b"other"),
+            },
+        );
+        assert!(!s.can_manage("alice", "pc-01"));
+        s.grant_manage("user:alice", "pc-01").unwrap();
+        s.grant_manage("user:alice", "pc-01").unwrap();
+        assert_eq!(s.managers.len(), 1, "no duplicates");
+        assert!(s.can_manage("alice", "pc-01"));
+        assert!(!s.can_manage("alice", "pc-02"));
+        // managing gives no screen access and no ticket permission
+        assert_eq!(s.effective("alice", "pc-01"), None);
+        // group on every machine, AD identity with groups from the mapping
+        s.grant_manage("group:support", ALL_MACHINES).unwrap();
+        assert!(s.can_manage("alice", "pc-02"));
+        assert!(!s.can_manage("bob", "pc-02"));
+        assert!(s.can_manage_for("jose@corp.local", &["support".into()], "pc-02"));
+        assert!(!s.can_manage_for("jose@corp.local", &["ghost".into()], "pc-02"));
+        assert!(!s.can_manage_for("jose@corp.local", &["support".into()], "pc-99"));
+        s.grant_manage("user:maria@corp.local", "pc-02").unwrap();
+        assert!(s.can_manage_for("maria@corp.local", &[], "pc-02"));
+        assert!(s.grant_manage("user:zeca", "pc-01").is_err());
+        assert!(s.grant_manage("group:support", "pc-99").is_err());
+        // a disabled local user loses it
+        s.users.get_mut("alice").unwrap().disabled = true;
+        assert!(!s.can_manage("alice", "pc-01"));
+        // deleting the subject or the machine removes the grants
+        s.forget_subject("group:support");
+        assert!(!s.can_manage_for("jose@corp.local", &["support".into()], "pc-02"));
+        s.forget_machine("pc-02");
+        assert!(s.managers.iter().all(|m| m.machine != "pc-02"));
+    }
+
+    #[test]
+    fn policy_for_every_machine_and_per_machine() {
+        use serde_json::json;
+        let mut s = base();
+        assert!(s.policy_for("pc-01").is_empty());
+        s.set_policy(ALL_MACHINES, "view_only", json!(true))
+            .unwrap();
+        s.set_policy(ALL_MACHINES, "idle_timeout_secs", json!(600))
+            .unwrap();
+        s.set_policy("pc-01", "view_only", json!(false)).unwrap();
+        let p = s.policy_for("pc-01");
+        assert_eq!(p["view_only"], json!(false), "the machine wins");
+        assert_eq!(p["idle_timeout_secs"], json!(600));
+        assert!(s
+            .set_policy("pc-01", "auth_command", json!(["sh"]))
+            .is_err());
+        assert!(s.set_policy("pc-01", "max_clients", json!(0)).is_err());
+        assert!(s.set_policy("pc-99", "view_only", json!(true)).is_err());
+        // a bad value written by hand is never sent
+        s.policies
+            .get_mut("pc-01")
+            .unwrap()
+            .insert("listen".into(), json!("0.0.0.0:5900"));
+        assert!(!s.policy_for("pc-01").contains_key("listen"));
+        assert!(s.unset_policy("pc-01", "view_only"));
+        assert!(s.unset_policy("pc-01", "listen"));
+        assert!(!s.policies.contains_key("pc-01"));
+        assert!(!s.unset_policy("pc-01", "view_only"));
+        s.set_policy("pc-01", "lan_only", json!(true)).unwrap();
+        s.forget_machine("pc-01");
+        assert!(!s.policies.contains_key("pc-01"));
+        // an older database without the new fields still loads
+        let old: Store = serde_json::from_str(r#"{"users": {}, "grants": []}"#).unwrap();
+        assert!(old.managers.is_empty() && old.policies.is_empty());
     }
 
     #[test]

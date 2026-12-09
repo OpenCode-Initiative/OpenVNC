@@ -20,6 +20,7 @@ mod inputlock;
 mod lockout;
 mod native;
 mod notice;
+mod policy;
 mod setup;
 mod tray;
 mod trayipc;
@@ -339,39 +340,27 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         let file = path.context("setup needs --config <file>")?;
         return setup::run(&file, args);
     }
-    let mut cfg = match &path {
+    let text = match &path {
         Some(p) => {
             tracing::info!(config = %p.display(), "using configuration");
-            Config::from_toml(
-                &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
-            )
-            .with_context(|| format!("configuration {}", p.display()))?
+            Some(std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?)
         }
         None => {
             tracing::info!("no configuration file found; using defaults");
-            Config::default()
+            None
         }
     };
+    let mut cfg = match &text {
+        Some(t) => Config::from_toml(t).with_context(|| {
+            format!(
+                "configuration {}",
+                path.as_deref().unwrap_or_else(|| "".as_ref()).display()
+            )
+        })?,
+        None => Config::default(),
+    };
     cfg.source = path;
-    if let Some(l) = cli.listen {
-        cfg.listen = l;
-    }
-    if let Some(c) = cli.capture {
-        cfg.capture = c;
-    }
-    if let Some(f) = cli.max_fps {
-        cfg.max_fps = f;
-    }
-    cfg.allow_no_auth |= cli.allow_no_auth;
-    cfg.tls |= cli.tls;
-    cfg.require_tls |= cli.require_tls;
-    cfg.pairing |= cli.pairing;
-    if cli.native.is_some() {
-        cfg.native_listen = cli.native;
-    }
-    if cli.state_dir.is_some() {
-        cfg.state_dir = cli.state_dir.clone();
-    }
+    apply_cli(&mut cfg, &cli);
     match &cli.cmd {
         Some(Cmd::Pair { op }) => return pair_cmd(&cfg, op),
         Some(Cmd::Fingerprint) => {
@@ -398,6 +387,25 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         }
     }
     cfg.validate(&password)?;
+    let mut applied = None;
+    if let (true, Some(text)) = (cfg.central_policy, &text) {
+        if let Some(p) = policy::at_start(&cfg) {
+            match policy::overlay(text, &p).and_then(|mut c| {
+                c.source = cfg.source.clone();
+                apply_cli(&mut c, &cli);
+                c.validate(&password)?;
+                Ok(c)
+            }) {
+                Ok(c) => {
+                    tracing::info!(keys = p.len(), "central settings applied");
+                    cfg = c;
+                    applied = Some(p);
+                }
+                // the file alone still works: better than not starting
+                Err(e) => tracing::warn!("central settings ignored: {e:#}"),
+            }
+        }
+    }
     if cfg.require_central {
         // central ticket only: the configured password is never offered
         password = None;
@@ -418,13 +426,16 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     let tray = cli.tray && !cli.session_helper;
     let helper = cli.session_helper;
     let admin = cfg.admin_password_hash.is_some();
+    // stopping from the tray goes through OpenVNC Config, which asks for the
+    // admin password or a central sign-in
+    let tray_admin = admin || cfg.central_manage;
     let outbox = cfg.state_dir().join("outbox");
     rt.block_on(async move {
         let listener = TcpListener::bind(cfg.listen).await?;
         tracing::info!(addr = %listener.local_addr()?, capture = ?cfg.capture, "listening");
         files::set_sending(cfg.files_send);
         if tray {
-            tray::spawn(listener.local_addr()?.port(), cfg.name.clone(), admin);
+            tray::spawn(listener.local_addr()?.port(), cfg.name.clone(), tray_admin);
         }
         if helper {
             tray::set_helper_mode();
@@ -440,8 +451,31 @@ fn real_main(cli: Cli, path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
         }
         #[cfg(not(windows))]
         let _ = outbox;
-        run(listener, cfg, password).await
+        run(listener, cfg, password, applied).await
     })
+}
+
+/// Command line options over the configuration file.
+fn apply_cli(cfg: &mut Config, cli: &Cli) {
+    if let Some(l) = cli.listen {
+        cfg.listen = l;
+    }
+    if let Some(c) = cli.capture {
+        cfg.capture = c;
+    }
+    if let Some(f) = cli.max_fps {
+        cfg.max_fps = f;
+    }
+    cfg.allow_no_auth |= cli.allow_no_auth;
+    cfg.tls |= cli.tls;
+    cfg.require_tls |= cli.require_tls;
+    cfg.pairing |= cli.pairing;
+    if cli.native.is_some() {
+        cfg.native_listen = cli.native;
+    }
+    if cli.state_dir.is_some() {
+        cfg.state_dir = cli.state_dir.clone();
+    }
 }
 
 /// Ensures a single tray instance per session (named mutex). The handle
@@ -617,7 +651,12 @@ fn start_audit_retention(cfg: &Config, audit: Arc<AuditLog>) -> std::io::Result<
 }
 
 /// Starts capture and input, and accepts connections forever.
-async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> anyhow::Result<()> {
+async fn run(
+    listener: TcpListener,
+    cfg: Config,
+    password: Option<String>,
+    central_settings: Option<policy::Policy>,
+) -> anyhow::Result<()> {
     let password = password.filter(|_| !cfg.require_central);
     let capture: Box<dyn ScreenCapture> = match cfg.capture {
         CaptureKind::TestPattern => {
@@ -665,6 +704,17 @@ async fn run(listener: TcpListener, cfg: Config, password: Option<String>) -> an
     }
     if let Err(e) = start_control(&cfg) {
         tracing::warn!("orders of the central server disabled: {e:#}");
+    }
+    if cfg.central_policy {
+        let helper = cfg!(windows) && userctx::is_session_helper();
+        if let Err(e) = policy::watch(
+            &cfg,
+            central_settings.unwrap_or_default(),
+            helper,
+            audit.clone(),
+        ) {
+            tracing::warn!("central settings not followed: {e:#}");
+        }
     }
     if let Err(e) = start_audit_forward(&cfg, &audit) {
         tracing::warn!("audit forwarding to the central server disabled: {e}");
@@ -1613,7 +1663,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let pw = pw.map(String::from);
-        tokio::spawn(async move { run(l, cfg, pw).await });
+        tokio::spawn(async move { run(l, cfg, pw, None).await });
         addr
     }
 

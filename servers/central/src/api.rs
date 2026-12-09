@@ -689,6 +689,8 @@ impl App {
             "response_types_supported": ["id_token"],
             "subject_types_supported": ["public"],
             "claims_supported": ["sub", "preferred_username", "groups", "openvnc_machine", "openvnc_perms", "openvnc_ask"],
+            // additions after 1.x: `POST /api/manage` and `GET /api/policy`
+            "openvnc_features": FEATURES,
         })
     }
 
@@ -786,6 +788,8 @@ impl App {
             ("POST", "/api/audit") => self.api_audit_in(r),
             ("GET", "/api/audit") => self.api_audit_out(r),
             ("GET", "/api/control") => self.api_control(r),
+            ("POST", "/api/manage") => self.api_manage(r),
+            ("GET", "/api/policy") => self.api_policy(r),
             ("POST", "/oauth/device") => self.device_start(r),
             ("POST", "/oauth/token") => self.device_token(r),
             ("GET", "/device") => {
@@ -1081,6 +1085,64 @@ impl App {
                 "blocked": blocked,
             }),
         )
+    }
+
+    /// May the session user manage this machine? Body:
+    /// `{"machine": id, "action": "settings" | "stop"}`. Every answer is
+    /// audited.
+    fn api_manage(&self, r: &Request) -> Response {
+        let who = match self.session_user(r) {
+            Auth::Ok(w) => w,
+            Auth::Fail(e) => return e,
+        };
+        let v = match Self::json_body(r) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let machine = v.get("machine").and_then(Value::as_str).unwrap_or("");
+        let action = v.get("action").and_then(Value::as_str).unwrap_or("");
+        if !valid_name(machine) {
+            return Response::error(400, "invalid machine");
+        }
+        if !MANAGE_ACTIONS.contains(&action) {
+            return Response::error(400, "invalid action");
+        }
+        let st = self.store();
+        let allowed = if who.via == "local" {
+            st.can_manage(&who.user, machine)
+        } else {
+            st.can_manage_for(&who.user, &who.groups, machine)
+        };
+        self.rec(
+            "central_manage",
+            &[
+                ("user", &who.user),
+                ("via", who.via),
+                ("machine", machine),
+                ("action", action),
+                ("ip", &r.peer.to_string()),
+                ("result", if allowed { "allowed" } else { "denied" }),
+            ],
+        );
+        if !allowed {
+            return Response::error(403, "not allowed to manage this machine");
+        }
+        Response::json(200, &manage_reply(&who.user, &who.display))
+    }
+
+    /// Settings imposed on a machine: `Authorization: Machine <id> <secret>`.
+    fn api_policy(&self, r: &Request) -> Response {
+        let credential = r
+            .header("authorization")
+            .and_then(|h| h.strip_prefix("Machine "))
+            .and_then(|h| h.trim().split_once(' '));
+        let st = self.store();
+        match credential {
+            Some((id, secret)) if valid_name(id) && st.machine_secret_ok(id, secret.trim()) => {
+                Response::json(200, &policy_reply(&st.policy_for(id)))
+            }
+            _ => Response::error(401, "invalid machine credential"),
+        }
     }
 
     /// `Authorization: Machine <id> <secret>`.
@@ -1458,6 +1520,20 @@ fn clean_catalog(v: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Optional features announced in the discovery document. Append only.
+const FEATURES: [&str; 2] = ["manage", "policy"];
+
+/// Actions of `POST /api/manage`. Append only.
+const MANAGE_ACTIONS: [&str; 2] = ["settings", "stop"];
+
+fn manage_reply(user: &str, display: &str) -> Value {
+    json!({"allowed": true, "user": user, "display": display})
+}
+
+fn policy_reply(p: &openvnc_security::policy::Policy) -> Value {
+    json!({ "settings": p })
+}
+
 fn known(p: &str) -> bool {
     matches!(
         p,
@@ -1473,6 +1549,8 @@ fn known(p: &str) -> bool {
             | "/api/ticket"
             | "/api/audit"
             | "/api/control"
+            | "/api/manage"
+            | "/api/policy"
             | "/oauth/device"
             | "/oauth/token"
             | "/device"
@@ -1499,6 +1577,31 @@ fn page(title: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frozen: hosts and config apps of every later version read these.
+    #[test]
+    fn frozen_manage_and_policy_documents() {
+        assert_eq!(
+            serde_json::to_string(&manage_reply("maria@corp.local", "CORP\\maria")).unwrap(),
+            r#"{"allowed":true,"display":"CORP\\maria","user":"maria@corp.local"}"#
+        );
+        let mut p = openvnc_security::policy::Policy::new();
+        p.insert("view_only".into(), json!(true));
+        p.insert("idle_timeout_secs".into(), json!(600));
+        assert_eq!(
+            serde_json::to_string(&policy_reply(&p)).unwrap(),
+            r#"{"settings":{"idle_timeout_secs":600,"view_only":true}}"#
+        );
+        assert_eq!(FEATURES, ["manage", "policy"]);
+        assert_eq!(MANAGE_ACTIONS, ["settings", "stop"]);
+        assert!(known("/api/manage") && known("/api/policy"));
+        // what the client library makes of them
+        let f = openvnc_security::central::parse_features(&json!({ "openvnc_features": FEATURES }));
+        assert_eq!(f, ["manage", "policy"]);
+        let (back, dropped) = openvnc_security::policy::clean(&policy_reply(&p)["settings"]);
+        assert_eq!(back, p);
+        assert!(dropped.is_empty());
+    }
 
     #[test]
     fn local_ad_precedence() {
