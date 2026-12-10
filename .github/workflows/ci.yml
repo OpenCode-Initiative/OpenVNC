@@ -195,10 +195,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo +nightly fuzz build
+      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
       - run: |
-          cargo +nightly fuzz run rfb_feed -- -max_total_time=60
-          cargo +nightly fuzz run codecs -- -max_total_time=60
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu rfb_feed -- -max_total_time=60
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu codecs -- -max_total_time=60
 
   interop-tigervnc:
     runs-on: ubuntu-latest
