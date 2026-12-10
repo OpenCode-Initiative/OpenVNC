@@ -340,7 +340,7 @@ jobs:
           rm -rf "$GNUPGHOME" "$V"
           echo "SHA256SUMS.txt signed by $GPG_FINGERPRINT"
       - name: Build provenance attestation
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'dist/*'
       - name: Tag and release
