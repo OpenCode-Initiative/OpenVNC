@@ -3,7 +3,8 @@ name: CI
 # Test-only pipeline. It runs only on pull requests open against main: it
 # lints, builds and tests everything, but publishes nothing (no release, no
 # release candidate, no uploaded artifacts). Releases come only from the merge
-# of a PR into main (see release.yml).
+# of a PR into main (see release.yml). Jobs only restore the Rust cache:
+# cache.yml saves it on every push to main, so PRs never fill the quota.
 on:
   pull_request:
     branches: [main]
@@ -30,7 +31,7 @@ jobs:
     # Conventional Commits: PR title (becomes the commit on squash) and PR commits
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -49,7 +50,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -58,13 +59,15 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: clippy
+          save-if: false
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -74,11 +77,13 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: test
+          save-if: false
       - run: cargo test --workspace --all-targets
 
   package-arm64:
@@ -93,7 +98,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         if: runner.os == 'Windows'
@@ -135,14 +140,15 @@ jobs:
     env:
       NDK_VERSION: 27.2.12479018
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          key: android
+          shared-key: android
+          save-if: false
       - name: Android SDK and NDK
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -150,7 +156,9 @@ jobs:
           "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-apk@0.10.0
       - name: Build the APK (test only, not uploaded)
         env:
           # the CI APK is for testing: no warnings as errors (NDK deps)
@@ -162,7 +170,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: Cargo.toml
@@ -172,28 +180,36 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-audit --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - run: cargo audit
 
   fuzz-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo +nightly install cargo-fuzz --locked
-      - run: cargo +nightly fuzz build
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
       - run: |
-          cargo +nightly fuzz run rfb_feed -- -max_total_time=60
-          cargo +nightly fuzz run codecs -- -max_total_time=60
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu rfb_feed -- -max_total_time=60
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu codecs -- -max_total_time=60
 
   interop-tigervnc:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: test
+          save-if: false
       - run: sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server
       - name: Xvnc without password
         run: |
@@ -213,9 +229,13 @@ jobs:
   interop-tightvnc:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: test
+          save-if: false
       - run: sudo apt-get update && sudo apt-get install -y tightvncserver xfonts-base
       - name: Xtightvnc without password
         run: |
@@ -240,7 +260,11 @@ jobs:
     runs-on: ubuntu-latest
     container: docker.io/library/rust:1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-release
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends \
             xvfb tigervnc-viewer tigervnc-tools tigervnc-standalone-server \
@@ -253,7 +277,11 @@ jobs:
     runs-on: ubuntu-latest
     container: docker.io/library/rust:1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-release
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends             tigervnc-standalone-server tigervnc-tools
       - run: cargo build --release -p openvnc-host -p openvnc-cli
@@ -264,7 +292,11 @@ jobs:
     runs-on: ubuntu-latest
     container: docker.io/library/rust:1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-wayland
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends \
             libpipewire-0.3-dev clang libclang-dev pkg-config \
@@ -281,7 +313,7 @@ jobs:
   x11-shm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y xvfb x11-xserver-utils x11-apps x11proto-dev
       - name: MIT-SHM vs GetImage on Xvfb 1920x1080
         run: bash ci/x11/run.sh
@@ -289,9 +321,13 @@ jobs:
   macos-build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-clippy
+          save-if: false
       - run: cargo clippy -p openvnc-platform -p openvnc-host --all-targets -- -D warnings
       - run: cargo test -p openvnc-platform

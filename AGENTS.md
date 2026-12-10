@@ -67,5 +67,7 @@ Architecture decisions are recorded in `docs/adr/`.
 - CI runs only on pull requests open against `main` (automatically, on open
   and on every push). It only tests: no release, no release candidate, no
   uploaded artifacts. Only the merge of a PR into `main` generates a release
-  (use `[skip release]` in the PR description to skip it).
+  (use `[skip release]` in the PR description to skip it). Pushes to `main`
+  also run `cache.yml`, which only compiles to warm the Rust cache that the
+  PR jobs restore (PR jobs never save caches).
 - Never log passwords, tokens or screen content.

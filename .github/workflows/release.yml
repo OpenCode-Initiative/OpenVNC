@@ -32,7 +32,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       sha: ${{ steps.v.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -59,7 +59,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Release version
@@ -76,7 +76,7 @@ jobs:
         run: bash packaging/windows/build.sh "${{ needs.version.outputs.version }}" dist
       - name: Server installer (.exe)
         run: bash packaging/server/windows.sh "${{ needs.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-windows-${{ matrix.arch }}
           path: dist/*.exe
@@ -93,7 +93,7 @@ jobs:
           - { runner: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Release version
@@ -114,7 +114,7 @@ jobs:
         env:
           ENGINE: docker
         run: bash packaging/server/linux.sh "${{ needs.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-linux-${{ matrix.arch }}
           path: |
@@ -128,7 +128,7 @@ jobs:
     needs: version
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Release version
@@ -153,7 +153,7 @@ jobs:
           OUT: ${{ github.workspace }}/dist
           ST: ${{ runner.temp }}/server-stage
         run: bash packaging/server/macos.sh "${{ needs.version.outputs.version }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-macos
           path: dist/*.dmg
@@ -166,7 +166,7 @@ jobs:
     env:
       NDK_VERSION: 27.2.12479018
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Release version
@@ -185,7 +185,9 @@ jobs:
           "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-apk@0.10.0
       - name: APK version
         run: sed -i -E '0,/^version = ".*"/s//version = "${{ needs.version.outputs.version }}"/' clients/android/Cargo.toml
       - name: Signing key (if configured)
@@ -202,7 +204,7 @@ jobs:
           fi
       - name: .apk
         run: bash packaging/android/build.sh "${{ needs.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-android
           path: dist/*.apk
@@ -218,7 +220,7 @@ jobs:
           echo "$BT_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
           BUNDLETOOL="$RUNNER_TEMP/bundletool.jar" \
             bash packaging/android/build-aab.sh "${{ needs.version.outputs.version }}" dist-play
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.CARGO_APK_RELEASE_KEYSTORE != ''
         with:
           name: play-android
@@ -233,7 +235,7 @@ jobs:
     env:
       HAS_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Release version
@@ -274,7 +276,7 @@ jobs:
       - name: .ipa
         if: steps.pre.outputs.ok == 'true'
         run: bash packaging/ios/build.sh "${{ needs.version.outputs.version }}" dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.pre.outputs.ok == 'true'
         with:
           name: pkg-ios
@@ -288,11 +290,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           path: dist
@@ -324,7 +326,7 @@ jobs:
     env:
       PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - name: Check prerequisites
@@ -336,7 +338,7 @@ jobs:
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.pre.outputs.ok == 'true'
         with:
           name: play-android
