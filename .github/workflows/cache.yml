@@ -1,0 +1,115 @@
+name: Cache
+
+# Warms the Rust build cache on every push to main. It only compiles: no tests,
+# no release, no artifacts. The CI jobs on pull requests restore these caches
+# (same shared-key and environment) and never save their own, so every new PR
+# starts warm and PRs do not fill the 10 GB cache quota.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: clippy
+      - run: cargo clippy --workspace --all-targets
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: test
+      - run: cargo test --workspace --all-targets --no-run
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: android
+      - name: Android SDK and NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-apk@0.10.0
+      - name: Build the APK (same environment as the CI job)
+        env:
+          RUSTFLAGS: ""
+        run: bash packaging/android/build.sh "$(cat VERSION)" dist
+
+  container-release:
+    runs-on: ubuntu-latest
+    container: docker.io/library/rust:1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-release
+      - run: cargo build --release -p openvnc-host -p openvnc-cli
+
+  container-wayland:
+    runs-on: ubuntu-latest
+    container: docker.io/library/rust:1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-wayland
+      - run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev clang libclang-dev pkg-config
+      - run: rustup component add clippy
+      - run: cargo clippy -p openvnc-platform -p openvnc-host --features openvnc-host/wayland --all-targets
+      - run: cargo build --release -p openvnc-host --features wayland
+
+  macos-clippy:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-clippy
+      - run: cargo clippy -p openvnc-platform -p openvnc-host --all-targets

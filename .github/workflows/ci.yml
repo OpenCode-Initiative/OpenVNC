@@ -3,7 +3,8 @@ name: CI
 # Test-only pipeline. It runs only on pull requests open against main: it
 # lints, builds and tests everything, but publishes nothing (no release, no
 # release candidate, no uploaded artifacts). Releases come only from the merge
-# of a PR into main (see release.yml).
+# of a PR into main (see release.yml). Jobs only restore the Rust cache:
+# cache.yml saves it on every push to main, so PRs never fill the quota.
 on:
   pull_request:
     branches: [main]
@@ -65,6 +66,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: clippy
+          save-if: false
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -79,6 +82,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+          shared-key: test
+          save-if: false
       - run: cargo test --workspace --all-targets
 
   package-arm64:
@@ -142,7 +147,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          key: android
+          shared-key: android
+          save-if: false
       - name: Android SDK and NDK
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -150,7 +156,9 @@ jobs:
           "$SDKM" --install "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION" >/dev/null
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-apk@0.10.0
       - name: Build the APK (test only, not uploaded)
         env:
           # the CI APK is for testing: no warnings as errors (NDK deps)
@@ -174,7 +182,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-audit --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - run: cargo audit
 
   fuzz-build:
@@ -182,7 +192,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo +nightly install cargo-fuzz --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
       - run: cargo +nightly fuzz build
       - run: |
           cargo +nightly fuzz run rfb_feed -- -max_total_time=60
@@ -194,6 +206,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: test
+          save-if: false
       - run: sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server
       - name: Xvnc without password
         run: |
@@ -216,6 +232,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: test
+          save-if: false
       - run: sudo apt-get update && sudo apt-get install -y tightvncserver xfonts-base
       - name: Xtightvnc without password
         run: |
@@ -241,6 +261,10 @@ jobs:
     container: docker.io/library/rust:1
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-release
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends \
             xvfb tigervnc-viewer tigervnc-tools tigervnc-standalone-server \
@@ -254,6 +278,10 @@ jobs:
     container: docker.io/library/rust:1
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-release
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends             tigervnc-standalone-server tigervnc-tools
       - run: cargo build --release -p openvnc-host -p openvnc-cli
@@ -265,6 +293,10 @@ jobs:
     container: docker.io/library/rust:1
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: container-wayland
+          save-if: false
       - run: |
           apt-get update && apt-get install -y --no-install-recommends \
             libpipewire-0.3-dev clang libclang-dev pkg-config \
@@ -293,5 +325,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-clippy
+          save-if: false
       - run: cargo clippy -p openvnc-platform -p openvnc-host --all-targets -- -D warnings
       - run: cargo test -p openvnc-platform
