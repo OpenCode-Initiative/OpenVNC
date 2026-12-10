@@ -37,7 +37,7 @@ Version: $VER
 Section: net
 Priority: optional
 Architecture: $(deb_arch "$ARCH")
-Maintainer: OpenCode Initiative
+Maintainer: Ferrazio <contact@ferrazio.com>
 Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, debconf | debconf-2.0
 Description: OpenVNC, VNC-compatible remote access
  OpenVNC Host and Viewer: the viewer, the host and the configuration tool.

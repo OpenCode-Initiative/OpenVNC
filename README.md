@@ -450,4 +450,6 @@ Releases are generated only when a pull request is merged into `main`.
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE). © OpenCode Initiative. Developed by Ferrazio.
+
+Release files are signed by Ferrazio; see [docs/verify.md](docs/verify.md) to check a download.

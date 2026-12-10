@@ -31,7 +31,7 @@ Version: $VER
 Section: net
 Priority: optional
 Architecture: $(deb_arch "$ARCH")
-Maintainer: OpenCode Initiative
+Maintainer: Ferrazio <contact@ferrazio.com>
 Depends: libc6, adduser
 Description: OpenVNC CentralServer, the corporate access gateway
  Optional on-premises gateway of OpenVNC for companies: connects to Active
