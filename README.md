@@ -443,6 +443,10 @@ Fuzzing: `cd fuzz && cargo +nightly fuzz run rfb_feed` (targets `rfb_feed`,
 
 ## Contributing
 
+Questions, ideas and show-and-tell go to
+[GitHub Discussions](https://github.com/OpenCode-Initiative/OpenVNC/discussions); issues are for
+confirmed bugs and planned work.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).
 Every change goes in through a pull request against `main`; CI runs
 automatically on the pull request and only tests (nothing is published).
