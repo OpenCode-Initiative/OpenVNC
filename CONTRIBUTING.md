@@ -1,6 +1,8 @@
 # Contributing
 
-1. Open/discuss an issue before large changes.
+1. Ask questions and float ideas in
+   [Discussions](https://github.com/OpenCode-Initiative/OpenVNC/discussions); open or discuss an issue
+   before large changes.
 2. Fork and branch from `main`.
 3. Run locally, in `core/`:
    ```sh

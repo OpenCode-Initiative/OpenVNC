@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help
+    url: https://github.com/OpenCode-Initiative/OpenVNC/discussions/categories/q-a
+    about: Ask how to install, configure or use OpenVNC in Discussions (Q&A).
+  - name: Idea or suggestion
+    url: https://github.com/OpenCode-Initiative/OpenVNC/discussions/categories/ideas
+    about: Discuss an idea in Discussions before opening a feature request.
+  - name: Security vulnerability
+    url: https://github.com/OpenCode-Initiative/OpenVNC/blob/main/SECURITY.md
+    about: Follow SECURITY.md to report vulnerabilities privately. Do not open a public issue.
