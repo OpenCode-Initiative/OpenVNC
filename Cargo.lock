@@ -2942,7 +2942,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "openvnc-android"
-version = "0.11.0"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2968,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-cli"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2986,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-client"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "flate2",
  "openvnc-codecs",
@@ -3004,7 +3004,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-codecs"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "criterion",
  "flate2",
@@ -3017,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-config"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "eframe",
@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-core"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-desktop"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3062,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-ffi"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "openvnc-core",
  "openvnc-protocol",
@@ -3070,14 +3070,14 @@ dependencies = [
 
 [[package]]
 name = "openvnc-framebuffer"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "openvnc-core",
 ]
 
 [[package]]
 name = "openvnc-host"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-platform"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "ashpd",
  "cpal",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-protocol"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "openvnc-core",
  "tokio",
@@ -3131,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-rfb"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "openvnc-codecs",
  "openvnc-core",
@@ -3143,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-security"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "argon2",
  "base64",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-server"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "openvnc-transport"
-version = "0.0.1"
+version = "0.15.2"
 dependencies = [
  "openvnc-core",
  "quinn",
