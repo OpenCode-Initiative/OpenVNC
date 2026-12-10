@@ -37,10 +37,23 @@ async fn fake_server(listener: TcpListener, drop_after_first: bool) {
         let mut r = [0u8; 10];
         s.read_exact(&mut r).await.unwrap();
         assert_eq!(&r[..2], &[3, 1]);
-        // key from the UI
-        let mut k = [0u8; 8];
-        s.read_exact(&mut k).await.unwrap();
-        assert_eq!(k[0], 4);
+        // key from the UI; the client may send more update requests first
+        loop {
+            let mut ty = [0u8; 1];
+            s.read_exact(&mut ty).await.unwrap();
+            match ty[0] {
+                3 => {
+                    let mut rest = [0u8; 9];
+                    s.read_exact(&mut rest).await.unwrap();
+                }
+                4 => {
+                    let mut rest = [0u8; 7];
+                    s.read_exact(&mut rest).await.unwrap();
+                    break;
+                }
+                other => panic!("unexpected client message {other}"),
+            }
+        }
         if drop_after_first {
             drop(s);
             continue;
