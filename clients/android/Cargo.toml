@@ -2,7 +2,7 @@
 name = "openvnc-android"
 description = "OpenVNC client for Android (same GUI as the desktop, with a virtual mouse)."
 # APK version (the root Cargo.toml still says 0.0.1); tracks VERSION
-version = "0.11.0"
+version = "1.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -49,11 +49,11 @@ workspace = true
 package = "org.opencode.openvnc"
 resources = "res"
 apk_name = "OpenVNC"
-build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
-target_sdk_version = 34
+target_sdk_version = 36
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
@@ -65,6 +65,7 @@ name = "android.permission.ACCESS_NETWORK_STATE"
 label = "OpenVNC"
 icon = "@mipmap/ic_launcher"
 allow_backup = false
+has_code = true
 
 [package.metadata.android.application.activity]
 # rotating does not recreate the activity (the session stays open); follows the sensor like
