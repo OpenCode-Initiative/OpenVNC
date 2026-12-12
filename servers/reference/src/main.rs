@@ -663,7 +663,10 @@ async fn run(
             let (w, h) = cfg.test_pattern_size;
             Box::new(TestPattern::new(w, h))
         }
-        CaptureKind::Native => openvnc_platform::native_capture()?,
+        CaptureKind::Native => {
+            openvnc_platform::set_state_dir(&cfg.state_dir());
+            openvnc_platform::native_capture()?
+        }
     };
     tracing::info!(backend = capture.name(), size = ?capture.size(), "capture");
     let max_fps = match cfg.quality {

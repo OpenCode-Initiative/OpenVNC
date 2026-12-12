@@ -1,16 +1,22 @@
 //! Wayland backend: capture through the ScreenCast portal + PipeWire and input
 //! through the RemoteDesktop portal (feature `wayland`).
 //!
-//! The compositor shows the portal permission dialog on the first
-//! call. It first tries a RemoteDesktop session (screen + keyboard and
-//! mouse); if the portal does not offer RemoteDesktop (e.g. xdg-desktop-portal-wlr),
-//! it falls back to plain ScreenCast and input is unavailable.
+//! The compositor shows the portal permission dialog on the first call. If the
+//! user lets it remember the choice, the portal returns a restore token, kept
+//! in the state directory, and the next runs do not ask again.
+//!
+//! It first tries a RemoteDesktop session (screen + keyboard and mouse); if the
+//! portal does not offer RemoteDesktop (e.g. xdg-desktop-portal-wlr), it falls
+//! back to plain ScreenCast and input is unavailable.
 //!
 //! Threads: one with a tokio runtime for the portal D-Bus (serves the
 //! input commands) and one with the PipeWire main loop, which leaves the
 //! latest frame in a shared buffer.
 
+use std::io::Write as _;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use ashpd::desktop::remote_desktop::{Axis, DeviceType, KeyState, RemoteDesktop};
@@ -67,6 +73,59 @@ fn portal() -> Result<Arc<Portal>> {
         .map_err(err)
 }
 
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn set_state_dir(dir: &Path) {
+    let _ = STATE_DIR.set(dir.to_owned());
+}
+
+/// The portal keeps the two permissions apart, so each has its own token:
+/// the capture only fallback must not replace the one with input.
+const REMOTE_DESKTOP_TOKEN: &str = "wayland-remote-desktop-token";
+const SCREEN_CAST_TOKEN: &str = "wayland-screen-cast-token";
+
+fn stored_token(name: &str) -> Option<String> {
+    read_token(&STATE_DIR.get()?.join(name))
+}
+
+fn read_token(path: &Path) -> Option<String> {
+    let token = std::fs::read_to_string(path).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+/// Replaces the stored token, readable only by the user. Each token works
+/// once, so `None` (permission not remembered) removes the old one.
+fn write_token(path: &Path, token: Option<&str>) -> std::io::Result<()> {
+    let Some(token) = token else {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?
+        .write_all(token.as_bytes())?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Stores the token of a session that started. It is never logged.
+fn remember(name: &str, token: Option<&str>) {
+    if let Some(dir) = STATE_DIR.get() {
+        if let Err(e) = write_token(&dir.join(name), token) {
+            tracing::warn!(%e, "screen sharing permission not stored");
+        }
+    }
+}
+
 struct Started {
     node: u32,
     fd: OwnedFd,
@@ -89,15 +148,18 @@ async fn open_session(
         }
     };
     if let Some(rd) = rd {
+        let token = stored_token(REMOTE_DESKTOP_TOKEN);
         let attempt = async {
             let session = rd.create_session().await?;
             rd.select_devices(
                 &session,
                 DeviceType::Keyboard | DeviceType::Pointer,
-                None,
-                PersistMode::DoNot,
+                token.as_deref(),
+                PersistMode::ExplicitlyRevoked,
             )
             .await?;
+            // in a RemoteDesktop session the permission is kept by
+            // `select_devices`; the portal refuses it here
             sc.select_sources(
                 &session,
                 CursorMode::Embedded,
@@ -108,6 +170,7 @@ async fn open_session(
             )
             .await?;
             let resp = rd.start(&session, None).await?.response()?;
+            remember(REMOTE_DESKTOP_TOKEN, resp.restore_token());
             let node = resp
                 .streams()
                 .and_then(|s| s.first())
@@ -150,14 +213,15 @@ async fn open_session(
         }
     }
     // 2) plain ScreenCast
+    let token = stored_token(SCREEN_CAST_TOKEN);
     let session = sc.create_session().await.map_err(|e| e.to_string())?;
     sc.select_sources(
         &session,
         CursorMode::Embedded,
         SourceType::Monitor.into(),
         false,
-        None,
-        PersistMode::DoNot,
+        token.as_deref(),
+        PersistMode::ExplicitlyRevoked,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -166,6 +230,7 @@ async fn open_session(
         .await
         .and_then(|r| r.response())
         .map_err(|e| e.to_string())?;
+    remember(SCREEN_CAST_TOKEN, resp.restore_token());
     let node = resp
         .streams()
         .first()
@@ -531,5 +596,27 @@ impl InputInjector for PortalInjector {
         }
         self.buttons = ev.buttons;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn restore_token_is_private_and_replaced() {
+        let dir = std::env::temp_dir().join(format!("openvnc-token-{}", std::process::id()));
+        let path = dir.join("state").join(REMOTE_DESKTOP_TOKEN);
+        assert_eq!(read_token(&path), None);
+        write_token(&path, None).unwrap();
+        write_token(&path, Some("first")).unwrap();
+        write_token(&path, Some("second")).unwrap();
+        assert_eq!(read_token(&path).as_deref(), Some("second"));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        write_token(&path, None).unwrap();
+        assert_eq!(read_token(&path), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

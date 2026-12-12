@@ -230,15 +230,38 @@ fn unix_capture() -> Result<Box<dyn ScreenCapture>> {
     Ok(Box::new(x11::X11Capture::new()?))
 }
 
-/// Wayland when there is `WAYLAND_DISPLAY` and no `DISPLAY` (XWayland), or
-/// when `OPENVNC_CAPTURE=wayland` forces it.
+/// Whether the session is Wayland. `OPENVNC_CAPTURE` (`wayland` or `x11`) wins.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn wayland_session() -> bool {
-    match std::env::var("OPENVNC_CAPTURE").as_deref() {
-        Ok("wayland") => true,
-        Ok("x11") => false,
-        _ => std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    let var = |name| std::env::var(name).ok();
+    is_wayland(
+        var("OPENVNC_CAPTURE").as_deref(),
+        var("XDG_SESSION_TYPE").as_deref(),
+        var("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()),
+    )
+}
+
+/// `DISPLAY` is not considered: Wayland desktops also set it, for XWayland,
+/// whose root window cannot be captured.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_wayland(forced: Option<&str>, session_type: Option<&str>, wayland_display: bool) -> bool {
+    match (forced, session_type) {
+        (Some("wayland"), _) => true,
+        (Some("x11"), _) => false,
+        (_, Some("wayland")) => true,
+        (_, Some("x11")) => false,
+        _ => wayland_display,
     }
+}
+
+/// Directory where the backends keep state between runs (on Wayland, the
+/// screen sharing permission). Call it before opening the capture; without
+/// it nothing is stored.
+pub fn set_state_dir(dir: &std::path::Path) {
+    #[cfg(all(unix, not(target_os = "macos"), feature = "wayland"))]
+    wayland::set_state_dir(dir);
+    #[cfg(not(all(unix, not(target_os = "macos"), feature = "wayland")))]
+    let _ = dir;
 }
 
 /// Native injector for the current OS, if any.
@@ -287,6 +310,22 @@ fn unsupported<T>(what: &str) -> Result<T> {
 mod tests {
     use super::*;
     use openvnc_framebuffer::DEFAULT_MAX_BYTES;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn detects_wayland_sessions() {
+        // GNOME and KDE, whatever DISPLAY says
+        assert!(is_wayland(None, Some("wayland"), true));
+        // a service may not have WAYLAND_DISPLAY, and the portal does not need it
+        assert!(is_wayland(None, Some("wayland"), false));
+        // compositor started by hand
+        assert!(is_wayland(None, None, true));
+        assert!(is_wayland(None, Some("tty"), true));
+        assert!(!is_wayland(None, Some("x11"), true));
+        assert!(!is_wayland(None, None, false));
+        assert!(is_wayland(Some("wayland"), Some("x11"), false));
+        assert!(!is_wayland(Some("x11"), Some("wayland"), true));
+    }
 
     #[test]
     fn test_pattern_moves() {
