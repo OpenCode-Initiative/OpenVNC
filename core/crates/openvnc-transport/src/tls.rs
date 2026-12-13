@@ -147,6 +147,30 @@ impl KnownHosts {
         writeln!(f, "{host} {fp}")?;
         Ok(())
     }
+
+    /// Replaces the fingerprint of `host`, only if the stored one is still
+    /// `old`. Returns whether it changed. For use after the user explicitly
+    /// confirmed the new certificate, never automatically.
+    pub fn replace(&self, host: &str, old: &str, new: &str) -> Result<bool> {
+        let (old, new) = (normalize_fingerprint(old)?, normalize_fingerprint(new)?);
+        if self.get(host)?.as_deref() != Some(old.as_str()) {
+            return Ok(false);
+        }
+        let mut out = String::new();
+        for line in std::fs::read_to_string(&self.path)?.lines() {
+            match line.trim().split_once(char::is_whitespace) {
+                Some((h, _)) if h == host => out.push_str(&format!("{host} {new}")),
+                _ => out.push_str(line),
+            }
+            out.push('\n');
+        }
+        // written aside and renamed: a crash never leaves a partial list
+        let mut tmp = self.path.clone().into_os_string();
+        tmp.push(".tmp");
+        std::fs::write(&tmp, out)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(true)
+    }
 }
 
 /// Client trust policy.
@@ -555,6 +579,26 @@ mod tests {
             },
         };
         assert!(pair(&other, &tls, "h:1").await.is_err());
+    }
+
+    #[test]
+    fn replace_changes_only_the_confirmed_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KnownHosts::new(dir.path().join("kh"));
+        let fp = |b: &str| normalize_fingerprint(&b.repeat(32)).unwrap();
+        let (a, b, c) = (fp("aa"), fp("bb"), fp("cc"));
+        std::fs::write(store.path(), "# note\n").unwrap();
+        store.add("h:5900", &a).unwrap();
+        store.add("other:5900", &a).unwrap();
+        // the stored one is not what the user saw: nothing changes
+        assert!(!store.replace("h:5900", &c, &b).unwrap());
+        assert!(!store.replace("missing:1", &a, &b).unwrap());
+        assert!(store.replace("h:5900", &a, &b).unwrap());
+        assert_eq!(store.get("h:5900").unwrap(), Some(b));
+        assert_eq!(store.get("other:5900").unwrap(), Some(a));
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert!(text.starts_with("# note\n"));
+        assert_eq!(text.lines().count(), 3);
     }
 
     #[tokio::test]
