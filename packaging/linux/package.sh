@@ -5,8 +5,12 @@ source /work/packaging/arch.sh
 : "${VER:?}"
 mkdir -p /out
 cd /work
-cargo build --release --locked -p openvnc-desktop -p openvnc-host -p openvnc-config
+cargo build --release --locked -p openvnc-desktop -p openvnc-host -p openvnc-config \
+  --features openvnc-host/wayland
 R="$CARGO_TARGET_DIR/release"
+# without it the host cannot capture Wayland sessions, the default on most desktops
+readelf -d "$R/openvnc-host" | grep -q 'libpipewire-0\.3' \
+  || { echo "openvnc-host was built without Wayland support"; exit 1; }
 BINS="openvnc-desktop openvnc-host openvnc-config"
 ARCH="$(pkg_arch)"
 
@@ -38,7 +42,7 @@ Section: net
 Priority: optional
 Architecture: $(deb_arch "$ARCH")
 Maintainer: OpenCode Initiative
-Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, debconf | debconf-2.0
+Depends: libc6, libx11-6, libxcb1, libxkbcommon0, libgl1, libpipewire-0.3-0, debconf | debconf-2.0
 Description: OpenVNC, VNC-compatible remote access
  OpenVNC Host and Viewer: the viewer, the host and the configuration tool.
 C

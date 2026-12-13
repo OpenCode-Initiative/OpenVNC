@@ -158,10 +158,17 @@ The packages install `openvnc-desktop`, `openvnc-host` and `openvnc-config`
 in `/usr/bin` with desktop entries. The server is not started automatically on
 Linux: run it from your session or from a service manager (see
 [Running the server](#running-the-server)). Screen capture supports X11 (with
-MIT-SHM) and Wayland (through the desktop portal and PipeWire). Wayland
-capture and input through the portal on GNOME and KDE have not been verified
-on a real desktop yet (see
-[TD-003](docs/technical-debt/platform/TD-003-wayland-portal-real-frames.md)).
+MIT-SHM) and Wayland (through the desktop portal and PipeWire). The session type
+is detected; set `OPENVNC_CAPTURE` to `wayland` or `x11` to force one.
+
+On Wayland the desktop asks for permission to share the screen the first time
+the host starts. If you let it remember the choice, the next starts do not ask
+again. KDE and GNOME status:
+[TD-003](docs/technical-debt/platform/TD-003-wayland-portal-real-frames.md).
+
+`openvnc-host` needs the PipeWire library (`libpipewire-0.3`), also on X11. The
+`.deb` installs it; with the `.tar.gz` or the AppImage, install it from your
+distribution if it is missing.
 
 ### macOS
 
