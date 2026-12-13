@@ -196,7 +196,141 @@ enum TrustIssue {
     /// New host under TOFU: ask to confirm the fingerprint.
     Unknown(String),
     /// Certificate differs from the known one: block.
-    Changed(String),
+    Changed(ChangedCert),
+}
+
+/// A computer whose certificate is not the one saved on this device.
+#[derive(Default)]
+struct ChangedCert {
+    old: String,
+    new: String,
+    /// What the user typed to connect (shown, and used to reconnect).
+    label: String,
+    /// Address the saved certificate belongs to.
+    address: String,
+    /// The saved certificate came from a first connection, so the user may
+    /// replace it here (never a fingerprint or CA set in the connection).
+    replaceable: bool,
+    /// The user stated that the change is expected.
+    confirmed: bool,
+}
+
+impl ChangedCert {
+    /// Entries of `known_hosts` for this computer: its address and its ID.
+    fn entries(&self) -> Vec<String> {
+        let id = openvnc_security::discovery::parse_id(&self.label).map(|id| format!("id:{id}"));
+        std::iter::once(self.address.clone()).chain(id).collect()
+    }
+
+    fn at(mut self, address: &str, label: &str, security: Security) -> Self {
+        self.address = address.to_string();
+        self.label = label.to_string();
+        self.replaceable = security == Security::Tofu
+            && !self.new.is_empty()
+            && KnownHosts::default_path()
+                .map(KnownHosts::new)
+                .is_some_and(|store| {
+                    self.entries()
+                        .iter()
+                        .any(|e| matches!(store.get(e), Ok(Some(fp)) if fp == self.old))
+                });
+        self
+    }
+
+    /// Saves the new certificate in place of the old one.
+    fn trust_new(&self) -> anyhow::Result<()> {
+        let store = KnownHosts::new(
+            KnownHosts::default_path()
+                .ok_or_else(|| anyhow::anyhow!("no directory for known_hosts"))?,
+        );
+        for e in self.entries() {
+            store.replace(&e, &self.old, &self.new)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq, Debug)]
+enum ChangedChoice {
+    None,
+    Close,
+    Trust,
+}
+
+/// Keeps a dialog inside the screen, phones included.
+fn fit_dialog(ctx: &egui::Context, ui: &mut egui::Ui) {
+    ui.set_max_width((ctx.screen_rect().width() - 48.0).min(400.0));
+}
+
+/// Explains, in plain words, that the computer is not the one saved.
+fn changed_dialog(ctx: &egui::Context, c: &mut ChangedCert) -> ChangedChoice {
+    let mut choice = ChangedChoice::None;
+    egui::Window::new("Connection blocked")
+        .id(egui::Id::new("certificate_changed"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            fit_dialog(ctx, ui);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.screen_rect().height() - 110.0).max(80.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} does not look like the same computer as before.",
+                            c.label
+                        ))
+                        .strong(),
+                    );
+                    ui.add_space(6.0);
+                    if c.replaceable {
+                        ui.label(
+                            "This is normal if the computer was replaced or reinstalled, if \
+                             OpenVNC was set up again on it, or if another computer now uses \
+                             this address.",
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            "If you did not expect any change, do not connect: someone may be \
+                             trying to see your password and your screen.",
+                        );
+                    } else {
+                        ui.label(
+                            "Its certificate is not the one required by this connection. Ask \
+                             whoever manages that computer before you change the security \
+                             settings of the connection.",
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.collapsing("Technical details", |ui| {
+                        for (name, fp) in [("Expected", &c.old), ("Received", &c.new)] {
+                            ui.label(format!("{name} certificate (SHA-256):"));
+                            ui.label(egui::RichText::new(fp).monospace().small());
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if c.replaceable {
+                        ui.checkbox(&mut c.confirmed, "I know why it changed");
+                        ui.add_space(6.0);
+                    }
+                    ui.vertical_centered(|ui| {
+                        let width = ui.available_width();
+                        if ui.add(theme::primary("Do not connect", width)).clicked() {
+                            choice = ChangedChoice::Close;
+                        }
+                        if c.replaceable {
+                            ui.add_space(4.0);
+                            let trust = egui::Button::new("Update certificate and continue")
+                                .corner_radius(10.0)
+                                .min_size(egui::vec2(width, 44.0));
+                            if ui.add_enabled(c.confirmed, trust).clicked() {
+                                choice = ChangedChoice::Trust;
+                            }
+                        }
+                    });
+                });
+        });
+    choice
 }
 
 /// Opens the native channel (files, monitors) planned for `remote`, once;
@@ -252,9 +386,37 @@ fn disconnect_reason(r: &str, had_password: bool, got_frame: bool) -> String {
     format!("disconnected: {r}")
 }
 
+impl TrustIssue {
+    /// Completes the failure with the connection it happened on.
+    fn at(self, address: &str, label: &str, security: Security) -> Self {
+        match self {
+            TrustIssue::Changed(c) => TrustIssue::Changed(c.at(address, label, security)),
+            other => other,
+        }
+    }
+}
+
 fn trust_issue(reason: &str) -> Option<TrustIssue> {
-    if reason.contains("CERTIFICATE CHANGED") {
-        return Some(TrustIssue::Changed(reason.to_string()));
+    // text sent by the server is never a verdict of our own TLS check
+    if reason.contains("server refused: ") {
+        return None;
+    }
+    if let Some(i) = reason.find("CERTIFICATE CHANGED") {
+        let after = |mark: &str| {
+            reason[i..]
+                .split_once(mark)
+                .map(|(_, r)| {
+                    r.chars()
+                        .take_while(|c| c.is_ascii_hexdigit() || *c == ':')
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        };
+        return Some(TrustIssue::Changed(ChangedCert {
+            old: after("expected "),
+            new: after("got "),
+            ..Default::default()
+        }));
     }
     let i = reason.find("unknown host")?;
     let fp = reason[i..]
@@ -619,6 +781,7 @@ struct SsoWait {
     rx: std::sync::mpsc::Receiver<SsoMsg>,
     code: Option<(String, String, u64)>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    address: String,
     label: String,
     security: Security,
     tls_arg: String,
@@ -943,6 +1106,7 @@ impl App {
                 }
             },
         };
+        let address = addr.clone();
         let no = NativeOptions {
             address: addr,
             tls,
@@ -977,6 +1141,7 @@ impl App {
             rx,
             code: None,
             cancel,
+            address,
             label: self.host.trim().to_string(),
             security: self.security,
             tls_arg: self.tls_arg.trim().to_string(),
@@ -1015,7 +1180,7 @@ impl App {
                     tracing::info!("SSO canceled: {e}");
                 }
                 Err(e) => match trust_issue(&e) {
-                    Some(t) => self.trust = Some(t),
+                    Some(t) => self.trust = Some(t.at(&w.address, &w.label, w.security)),
                     None => self.error = Some(format!("SSO: {e}")),
                 },
             }
@@ -1167,7 +1332,8 @@ impl App {
                     }
                     SessionEvent::Disconnected { reason, .. } if trust_issue(&reason).is_some() => {
                         // a trust failure is never retried silently
-                        self.trust = trust_issue(&reason);
+                        self.trust = trust_issue(&reason)
+                            .map(|t| t.at(&remote.title, &remote.label, remote.security));
                         drop_tab = true;
                         break;
                     }
@@ -1396,11 +1562,12 @@ impl App {
 
     /// TLS trust dialogs. Returns true if a dialog is open.
     fn trust_dialog(&mut self, ctx: &egui::Context) -> bool {
-        let Some(issue) = &self.trust else {
+        let Some(issue) = &mut self.trust else {
             return false;
         };
         let mut close = false;
         let mut accept = false;
+        let mut reconnect = false;
         match issue {
             TrustIssue::Unknown(fp) => {
                 // the name is only what the computer announced on the local
@@ -1420,6 +1587,7 @@ impl App {
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .show(ctx, |ui| {
+                        fit_dialog(ctx, ui);
                         match &seen {
                             Some((name, _)) if !name.trim().is_empty() => {
                                 ui.heading(name.trim());
@@ -1453,30 +1621,28 @@ impl App {
                         });
                     });
             }
-            TrustIssue::Changed(reason) => {
-                egui::Window::new("SERVER CERTIFICATE CHANGED")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ctx, |ui| {
-                        ui.colored_label(egui::Color32::RED, "Connection blocked.");
-                        ui.label("The certificate presented is not the same as on the previous connection. This may be an attack (man-in-the-middle) or a legitimate certificate change.");
-                        ui.add_space(6.0);
-                        ui.monospace(reason);
-                        ui.add_space(6.0);
-                        if let Some(p) = KnownHosts::default_path() {
-                            ui.label(format!("If the change was legitimate, confirm with the administrator and remove the host line from {}.", p.display()));
-                        }
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
-                    });
-            }
+            TrustIssue::Changed(c) => match changed_dialog(ctx, c) {
+                ChangedChoice::None => {}
+                ChangedChoice::Close => close = true,
+                ChangedChoice::Trust => match c.trust_new() {
+                    Ok(()) => {
+                        self.logs
+                            .record("certificate_replaced", &[("computer", &c.label)]);
+                        // only the certificate just shown is accepted now
+                        reconnect = c.label == self.host.trim();
+                        close = !reconnect;
+                    }
+                    Err(e) => {
+                        self.error = Some(format!("Could not save the new certificate: {e:#}"));
+                        close = true;
+                    }
+                },
+            },
         }
-        if accept {
+        if accept || reconnect {
             self.trust = None;
             self.password = std::mem::take(&mut self.pending_password);
-            self.connect_with(ctx, true);
+            self.connect_with(ctx, accept);
         } else if close {
             self.trust = None;
             self.pending_password.clear();
@@ -3246,11 +3412,45 @@ mod tests {
     }
 
     #[test]
+    fn changed_certificate_dialog_fits_small_screens() {
+        for size in [[320.0, 568.0], [360.0, 780.0], [780.0, 360.0]] {
+            for replaceable in [true, false] {
+                let ctx = egui::Context::default();
+                ui_style(&ctx);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+                let mut c = ChangedCert {
+                    old: vec!["aa"; 32].join(":"),
+                    new: vec!["bb"; 32].join(":"),
+                    label: "a-computer-with-a-really-long-name.example.com".into(),
+                    replaceable,
+                    ..Default::default()
+                };
+                for _ in 0..4 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        assert_eq!(changed_dialog(ctx, &mut c), ChangedChoice::None);
+                    });
+                }
+                let r = ctx
+                    .memory(|m| m.area_rect(egui::Id::new("certificate_changed")))
+                    .unwrap();
+                assert!(screen.contains_rect(r), "{r:?} outside {screen:?}");
+            }
+        }
+    }
+
+    #[test]
     fn detects_trust_failures() {
         let r = "tls: unknown host h:5900 (fingerprint AA:BB); verify and accept explicitly";
         assert!(matches!(trust_issue(r), Some(TrustIssue::Unknown(f)) if f == "AA:BB"));
-        let r = "CERTIFICATE CHANGED: expected AA, got BB";
-        assert!(matches!(trust_issue(r), Some(TrustIssue::Changed(_))));
+        let r = "tls: unexpected error: CERTIFICATE CHANGED: expected aa:01, got bb:02";
+        assert!(matches!(trust_issue(r), Some(TrustIssue::Changed(c))
+            if c.old == "aa:01" && c.new == "bb:02" && !c.replaceable));
+        // a server cannot open this dialog with its own text
+        assert!(trust_issue(&format!("server refused: {r}")).is_none());
         assert!(trust_issue("connection refused").is_none());
     }
 
